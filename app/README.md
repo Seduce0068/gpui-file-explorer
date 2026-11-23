@@ -1,4 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 user <contributor@example.com> -->
 
 # GPUI File Explorer — デスクトップ試作
 
