@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- SPDX-FileCopyrightText: 2026 user <contributor@example.com> -->
+<!-- SPDX-FileCopyrightText: 2026 Developer <developer@example.com> -->
 
 # gpui-file-explorer
 
