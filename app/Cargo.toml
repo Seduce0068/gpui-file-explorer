@@ -34,7 +34,7 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 # `app/src/trash_view.rs` provides matching no-op fallbacks. The gate mirrors
 # the crate's own cfg (default `freedesktop` feature is enabled for the dep).
 [target.'cfg(any(target_os = "windows", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))'.dependencies]
-trash = "5.3"
+trash = "5.4"
 
 # NF02: Win32 FFI は gfe-win32 crate に隔離する。app 側の
 # `#![forbid(unsafe_code)]` は維持したまま、Windows のみで依存を追加する。
