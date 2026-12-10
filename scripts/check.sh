@@ -34,7 +34,8 @@
 #   Pass --no-release (or --fast, which implies it) to skip this separate build.
 #
 # Supply-chain gates:
-#   - cargo audit: RustSec advisory check for app/ and poc/
+#   - cargo audit: RustSec advisory check against the root Cargo.lock
+#     (virtual workspace; subcrate lockfiles are stale-lock errors)
 #   - cargo deny check: full check for app/ and poc/ (both declare license)
 #     - see deny.toml
 #   - cargo vet check: only when <project>/supply-chain/config.toml exists
@@ -76,7 +77,7 @@ Release verification (app/ only):
   Enabled by default; disabled by --no-release (and implied by --fast).
 
 Supply-chain gates:
-  - cargo audit: RustSec advisory check for app/ and poc/
+  - cargo audit: RustSec advisory check against the root Cargo.lock
   - cargo deny check: full check for app/ and poc/ (both declare a license)
     - see deny.toml
   - cargo vet check: only when <project>/supply-chain/config.toml exists
@@ -260,8 +261,11 @@ run_audit_check() {
 		fi
 	done
 	if ! command -v cargo-audit >/dev/null 2>&1; then
-		# BI09: CI runs cargo audit only for app/ (rust-gates audit: true);
-		# poc/ has no cargo-audit step, so a fixed "CI runs it" claim is wrong.
+		# BI09: CI runs cargo audit at the workspace root in the
+		# supply-chain job (cargo audit --file Cargo.lock). The shared
+		# rust-gates audit step runs in working_directory (app/) without
+		# --file, so it cannot load the root lockfile and is disabled
+		# (audit: false in ci.yml).
 		echo "cargo-audit is not installed; skipping the advisory check for ${project_dir}."
 		record_missing_tool cargo-audit
 		return
