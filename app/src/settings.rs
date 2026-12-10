@@ -4435,7 +4435,10 @@ mod tests {
             loaded.windows[0].tabs[0].back,
             vec![PathBuf::from("/tmp/kept")]
         );
-        assert_eq!(loaded.windows[1].tabs[0].cwd, PathBuf::from("/home/testuser"));
+        assert_eq!(
+            loaded.windows[1].tabs[0].cwd,
+            PathBuf::from("/home/testuser")
+        );
         assert!(loaded.show_hidden);
         assert_eq!(loaded.bookmarks, vec![PathBuf::from("/home/testuser")]);
         assert!(!loaded.read_only && loaded.load_error.is_none());

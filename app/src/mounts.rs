@@ -266,7 +266,12 @@ overlay /var/lib/docker/overlay2/abc overlay rw 0 0
             .collect();
         assert_eq!(
             paths,
-            vec!["/", "/boot/efi", "/media/testuser/USB Drive", "/mnt/timeshift"]
+            vec![
+                "/",
+                "/boot/efi",
+                "/media/testuser/USB Drive",
+                "/mnt/timeshift"
+            ]
         );
         assert_eq!(mounts[0].fs_type, "ext4");
         assert_eq!(mounts[2].fs_type, "exfat");
@@ -406,7 +411,12 @@ overlay /var/lib/docker/overlay2/abc overlay rw 0 0
                 .iter()
                 .map(|mount| mount.path.display().to_string())
                 .collect::<Vec<_>>(),
-            vec!["/", "/boot/efi", "/media/testuser/USB Drive", "/mnt/timeshift"]
+            vec![
+                "/",
+                "/boot/efi",
+                "/media/testuser/USB Drive",
+                "/mnt/timeshift"
+            ]
         );
 
         let _ = std::fs::remove_dir_all(&dir);
