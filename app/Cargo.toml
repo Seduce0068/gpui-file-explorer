@@ -14,7 +14,7 @@ readme = "README.md"
 # GPUI 非依存ロジックは core crate へ移動済み。既存の `crate::model` 等は
 # app 側の薄い re-export モジュール経由で参照する。
 gpui-file-explorer-core = { version = "0.1.0", path = "../core" }
-gpui-kit = "=0.9.1"
+gpui-kit = "=0.13.0"
 alphanumeric-sort = "1.5"
 notify = "8.2"
 notify-debouncer-full = "0.7"
