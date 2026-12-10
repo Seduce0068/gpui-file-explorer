@@ -11,6 +11,6 @@
 | [デュアルペイン UI](adr-20261122-dual-pane-ui.md) | draft | PaneState 抽出による左右2画面の段階的導入（未承認） |
 | [日本語照合](adr-20261123-japanese-collation.md) | draft | ICU4X collator による五十音順（未承認） |
 | [OS ファイルクリップボード](adr-20261123-os-file-clipboard.md) | draft | CF_HDROP / text-uri-list の相互運用（未承認） |
-| [Windows ネイティブ API 戦略](adr-20261123-windows-native-api-strategy.md) | draft | Win32 FFI 隔離（gfe-win32）と WinUI 3 不採用（未承認） |
+| [Windows ネイティブ API 戦略](adr-20261123-windows-native-api-strategy.md) | approved（2026-11-23） | Win32 FFI 隔離（gfe-win32）と WinUI 3 不採用 |
 
-承認済みはモバイル ADR のみ。他4件は設計判断として保留中。
+承認済みはモバイル ADR・Windows ネイティブ API 戦略 ADR の2件。他3件は設計判断として保留中。

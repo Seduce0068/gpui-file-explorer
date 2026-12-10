@@ -2,12 +2,11 @@
 [package]
 name = "gpui-file-explorer"
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.100"
-license = "AGPL-3.0-or-later"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "A cross-platform file explorer prototype built with GPUI (gpui-kit)"
 repository = "https://github.com/Seduce0068/gpui-file-explorer"
-homepage = "https://github.com/Seduce0068/gpui-file-explorer"
 readme = "README.md"
 
 [dependencies]
@@ -28,7 +27,7 @@ chrono = "0.4"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 
-# `trash` 5.3.0 only builds where its platform backend exists. Its `os_limited`
+# `trash` 5.4 only builds where its platform backend exists. Its `os_limited`
 # API is gated to Windows or Freedesktop Unix, and macOS / iOS / Android have
 # no backend at all. Keep it out of those targets so the app compiles there;
 # `app/src/trash_view.rs` provides matching no-op fallbacks. The gate mirrors

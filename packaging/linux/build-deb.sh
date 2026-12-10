@@ -694,7 +694,7 @@ Version: ${deb_version}
 Section: utils
 Priority: optional
 Architecture: ${arch}
-Maintainer: Developer <developer@example.com>
+Maintainer: Seduce0068 <32996406+Seduce0068@users.noreply.github.com>
 Installed-Size: ${installed_size}
 Depends: ${depends}
 Recommends: libfontconfig1, desktop-file-utils
