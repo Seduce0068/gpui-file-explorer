@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- SPDX-FileCopyrightText: 2026 Developer <developer@example.com> -->
+<!-- SPDX-FileCopyrightText: 2026 Seduce0068 <32996406+Seduce0068@users.noreply.github.com> -->
 
 # GPUI File Explorer — デスクトップ試作
 
 Rust + [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) 系スタック
-（`gpui-kit` 0.9.1 = GPUI snapshot + GPUI Component + Lucide assets）で作った
+（`gpui-kit` 0.13 = GPUI snapshot + GPUI Component + Lucide assets）で作った
 ファイルエクスプローラの**試作**です。まず Linux / KDE Plasma / Wayland で動くことを
 目標にしつつ、コードはクロスプラットフォーム設計（`std::fs` + `dirs` + `trash`）です。
 
@@ -23,13 +23,9 @@ Android / iOS は要件化のみで未実装です。
 
 - Kubuntu 2026.04 / KDE Plasma 6 / Wayland（ネイティブ Wayland ウィンドウ）
 - NVIDIA GPU / rustc 1.99.1 / cargo 1.99.1（**検証済みツールチェーン**）
-- Rust バージョン: `app/Cargo.toml` の `rust-version = "1.92"` が宣言 MSRV（下限）。
-  実検証では `cargo +1.92.0 check --locked --workspace --all-targets` が
-  依存クレート `gpui-pre-util 0.3.12` の不安定機能 `slice_as_array`（E0658）で
-  失敗したため、1.92 へのピン留めは意図的に行っていません。
-  実機検証済みは rustc / cargo 1.99.1（ルート `README.md` の「前提」を参照）。
+- Rust バージョン: ルート `Cargo.toml` の `[workspace.package].rust-version = "1.100"` が宣言 MSRV（下限、`gpui-kit 0.13` 対応）。
   テスト範囲は app クレートのテストのみ（データ層は core。全体は cargo test --workspace）。
-- `gpui-kit 0.9.1` → `gpui-pre 0.3.12` + `gpui-pre-platform 0.3.12`（lib 名 `gpui`）
+- `gpui-kit 0.13.0` → `gpui-pre 0.3.16` / `gpui-fast 0.1.22` + `gpui-pre-platform 0.3.16`（lib 名 `gpui`）
 
 ## ビルド
 
@@ -599,7 +595,6 @@ bash packaging/linux/build-deb.sh
       `app/native-libs/` は `dev-setup.sh` のホスト生成物のため対象外です。
 
   満たさない場合は再ビルドを促すため、`--skip-build` を外して再実行してください。
-  `app/Cargo.lock` は workspace 化前の残骸で未使用（正本はルート `Cargo.lock`）。
 - 失敗時に前回の `.deb` が残って誤配布されることを防ぐため、開始時に
   出力先の `.deb` を削除します。成功したときだけ同じパスへ生成されます。
 - `--verify` は既存ステージのドキュメント・`.desktop`・hicolor アイコンを
