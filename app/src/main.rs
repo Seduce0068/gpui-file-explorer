@@ -14412,7 +14412,7 @@ fn main() {
             .and_then(|saved| saved.as_window_bounds())
             .filter(|candidate| bounds_visible(&candidate.get_bounds(), cx));
         let bounds = window_bounds
-            .unwrap_or_else(|| WindowBounds::centered(size(px(1100.0), px(700.0)), cx));
+            .unwrap_or_else(|| WindowBounds::centered(None, size(px(1100.0), px(700.0)), cx));
         let options = WindowOptions {
             window_bounds: Some(bounds),
             titlebar: Some(TitlebarOptions {
@@ -14425,7 +14425,7 @@ fn main() {
             ..Default::default()
         };
 
-        if let Err(error) = gpui_kit::open_window(options, cx, |window, cx| {
+        let open_task = gpui_kit::open_window(options, cx, |window, cx| {
             let view = cx.new(Explorer::new);
             // `Explorer::new` only receives a `Context`, which has no window,
             // so the OS appearance observer is installed here (window level).
@@ -14475,13 +14475,19 @@ fn main() {
             });
             focus_handle.focus(window, cx);
             view
-        }) {
-            // A missing display / compositor is a normal failure on headless
-            // hosts; report it instead of panicking with a backtrace.
-            tracing::error!(%error, "failed to open window");
-            cx.quit();
-            return;
-        }
+        });
+        // gpui-kit 0.13 made `open_window` asynchronous. Keep the previous
+        // failure behaviour (log, then quit) in the spawned task; dropping
+        // the task would cancel the window request.
+        cx.spawn(async move |cx| {
+            if let Err(error) = open_task.await {
+                // A missing display / compositor is a normal failure on
+                // headless hosts; report it instead of panicking.
+                tracing::error!(%error, "failed to open window");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
 
         cx.activate(true);
     });

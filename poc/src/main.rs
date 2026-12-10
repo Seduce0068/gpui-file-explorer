@@ -397,13 +397,15 @@ fn main() {
             ..Default::default()
         };
 
+        // gpui-kit 0.13 made `open_window` asynchronous and returns a task;
+        // log failures instead of panicking via `expect`.
         gpui_kit::open_window(options, cx, |window, cx| {
             let view = cx.new(Explorer::new);
             let focus_handle = view.read(cx).focus_handle.clone();
             focus_handle.focus(window, cx);
             view
         })
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
 
         cx.activate(true);
     });
