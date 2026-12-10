@@ -3,7 +3,7 @@
 name = "gfe-win32"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.92"
+rust-version = "1.100"
 license = "AGPL-3.0-or-later"
 description = "Narrowly scoped Win32 FFI boundary: logical drive enumeration and shell icon lookup."
 repository = "https://github.com/Seduce0068/gpui-file-explorer"
