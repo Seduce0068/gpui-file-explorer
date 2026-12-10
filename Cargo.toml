@@ -6,7 +6,7 @@ default-members = ["core", "app"]
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.92"
+rust-version = "1.100"
 license = "AGPL-3.0-or-later"
 
 [profile.dev]
