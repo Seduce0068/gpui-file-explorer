@@ -9,5 +9,5 @@ repository = "https://github.com/Seduce0068/gpui-file-explorer"
 homepage = "https://github.com/Seduce0068/gpui-file-explorer"
 
 [dependencies]
-gpui-kit = "=0.13.0"
+gpui-kit = "0.13"
 
