@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # 個人リポジトリ共通の再利用可能ワークフロー（rust-gates.yml）へ委譲する。
-# ゲート: fmt → check → test → clippy → cargo audit → core/win32/poc と
+# ゲート: fmt → check → test → clippy → core/win32/poc と
 # クロスターゲット（wasm32 / windows-gnu）の追加ゲート。
+# cargo audit / cargo deny / cargo vet は supply-chain ジョブで実行する。
 # GPUI 系のビルドに必要な Linux 開発パッケージのみ導入する。
 #
-# 共有ワークフローには cargo-deny / cargo-vet 用の入力が無いため
-# （2026-11 時点）、サプライチェーン監査のみ別ジョブで実行する。
+# 共有ワークフローには cargo-deny / cargo-vet 用の入力が無く（2026-11 時点）、
+# cargo audit も working_directory（app/）で `cargo audit` を実行するため、
+# virtual workspace の正本であるルート Cargo.lock を監査できない
+# （app/Cargo.lock 削除後は "Couldn't load Cargo.lock" で失敗する）。
+# そのためサプライチェーン監査は別ジョブでルート基準に実行する。
 # 共通ワークフロー側に入力が追加された場合は委譲して本ジョブを削除する。
 #
 # 対象外: PWA（node --test pwa/main.test.js）と Debian パッケージ検証
@@ -49,7 +53,10 @@ jobs:
         libxkbcommon-x11-dev
         libwayland-dev
         libx11-xcb-dev
-      audit: true
+      # audit: false — 共有ワークフローの監査は working_directory（app/）で
+      # `cargo audit` を実行し、app/Cargo.lock が無いため失敗する。
+      # ルート Cargo.lock を対象とする監査は supply-chain ジョブで行う。
+      audit: false
       # 共有ワークフローの wasm_targets 入力は `rustup target add` の
       # カンマ区切りリスト（wasm32 等）。win32 の Windows GNU ターゲットも
       # ここで導入し、下の extra_gates のクロスチェックで使う。
@@ -87,17 +94,19 @@ jobs:
       - name: 監査ツールの導入
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
         with:
-          # cargo-audit は gates ジョブ（audit: true）で実行済み。
           tool: |
+            cargo-audit
             cargo-deny
             cargo-vet
 
+      # virtual workspace の正本はルート Cargo.lock のみ。app/ 等の
+      # サブクレートから実行すると Cargo.lock を見つけられないため、
+      # --file で明示する（scripts/check.sh の run_audit_check と同基準）。
+      - name: 依存監査（cargo audit / workspace）
+        run: cargo audit --file Cargo.lock
+
       - name: 依存監査（cargo deny / workspace）
         run: cargo deny check
-
-      # poc/ の脆弱性監査は上の cargo deny advisories で実施。cargo-audit は
-      # gates ジョブ（app/、audit: true）のみで導入・実行するため、ここでは
-      # 呼ばない（tool 未導入で exit 101 になる）。
 
       - name: 依存監査（cargo vet、store が存在する場合のみ）
         working-directory: app
