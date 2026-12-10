@@ -253,6 +253,12 @@ fi
 
 run_audit_check() {
 	local project_dir="$1"
+	for stale_lock in "${repo_root}/app/Cargo.lock" "${repo_root}/poc/Cargo.lock"; do
+		if [ -f "${stale_lock}" ]; then
+			echo "ERROR: stale subcrate lockfile found: ${stale_lock} (workspace uses root Cargo.lock)" >&2
+			return 1
+		fi
+	done
 	if ! command -v cargo-audit >/dev/null 2>&1; then
 		# BI09: CI runs cargo audit only for app/ (rust-gates audit: true);
 		# poc/ has no cargo-audit step, so a fixed "CI runs it" claim is wrong.
@@ -260,8 +266,8 @@ run_audit_check() {
 		record_missing_tool cargo-audit
 		return
 	fi
-	echo "==> ${project_dir}: cargo audit"
-	(cd "${project_dir}" && cargo audit)
+	echo "==> ${project_dir}: cargo audit --file ${repo_root}/Cargo.lock"
+	cargo audit --file "${repo_root}/Cargo.lock"
 }
 
 run_deny_check() {

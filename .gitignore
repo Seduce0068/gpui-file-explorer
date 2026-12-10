@@ -1,7 +1,9 @@
 # Build artifacts
-/target
-target/
 **/target/
+
+# Subcrate lockfiles (virtual workspace uses root Cargo.lock)
+/app/Cargo.lock
+/poc/Cargo.lock
 
 # Local machine-specific build shims (created by scripts/dev-setup.sh)
 app/native-libs/

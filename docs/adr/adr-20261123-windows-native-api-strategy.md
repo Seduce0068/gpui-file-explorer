@@ -15,7 +15,7 @@ generated:
 verified:
   by: "research-winui"
   at: "2026-11-23T14:16:14+09:00"
-status: draft
+status: approved
 ---
 
 ## コンテキスト

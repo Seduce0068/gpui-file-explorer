@@ -92,13 +92,7 @@ jobs:
             cargo-deny
             cargo-vet
 
-      - name: 依存監査（cargo deny / app）
-        working-directory: app
-        run: cargo deny check
-
-      - name: 依存監査（cargo deny / poc）
-        working-directory: poc
-        # app/ と同じく全チェックを実行（poc/ も Cargo.toml に license を宣言済み）。
+      - name: 依存監査（cargo deny / workspace）
         run: cargo deny check
 
       # poc/ の脆弱性監査は上の cargo deny advisories で実施。cargo-audit は

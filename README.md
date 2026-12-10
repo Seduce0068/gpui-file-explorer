@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- SPDX-FileCopyrightText: 2026 Developer <developer@example.com> -->
+<!-- SPDX-FileCopyrightText: 2026 Seduce0068 <32996406+Seduce0068@users.noreply.github.com> -->
 
 # gpui-file-explorer
 
@@ -9,7 +9,7 @@
 GPUI（Zed の UI フレームワーク）でクロスプラットフォームなファイルエクスプローラーを
 自作するための**調査レポート・設計書・動く試作**をまとめたリポジトリです。
 
-- 対象スタック: `gpui-kit = "=0.9.1"`（内部で `gpui-pre 0.3.12` = Zed GPUI snapshot + `gpui-pre-platform` + `gpui-component` + Lucide assets）
+- 対象スタック: `gpui-kit = "0.13"`（`Cargo.lock` 解決版 `0.13.0`、内部で `gpui-pre 0.3.16` / `gpui-fast 0.1.22` + `gpui-component` + Lucide assets）
 - 第一ターゲット: Linux / KDE Plasma / Wayland（Kubuntu 2026.04 で実機検証）。コードは Windows/macOS を見据えた設計
 - ライセンス: **AGPL-3.0-or-later**（[LICENSE](LICENSE)、第三者表示は [app/NOTICE.md](app/NOTICE.md)）
 
@@ -32,25 +32,16 @@ cargo test           # app クレートのテストのみ（データ層・監�
 （`core` / `app` / `poc` / `win32` を含む workspace 全体が対象。上の `cargo test` は
 app クレートのみ）。
 
-前提: Rust 1.92+、Vulkan 対応 GPU ドライバ、Wayland または X11。
-Rust の 1.92 は [`app/Cargo.toml`](app/Cargo.toml) の `rust-version` に宣言した
-**MSRV（下限）** です。ただし、実検証したところ
-`cargo +1.92.0 check --locked --workspace --all-targets` は依存クレート
-`gpui-pre-util 0.3.12` の不安定機能 `slice_as_array`（E0658）で失敗します。
-そのため `rust-toolchain.toml` で 1.92 へピン留めすると CI が壊れるため、
-**意図的にピン留めしていません**。実機で検証済みのツールチェーンは
-rustc / cargo 1.99.1（[app/README.md](app/README.md) の「検証環境」を参照）。
+前提: Rust 1.100+、Vulkan 対応 GPU ドライバ、Wayland または X11。
+Rust の 1.100 はルート [`Cargo.toml`](Cargo.toml) の `[workspace.package].rust-version`
+に宣言した **MSRV（下限）** です（`gpui-kit 0.13` 対応のため引き上げ済み）。
 CI は共通ワークフローの `rust_toolchain` 入力（既定 `stable`）を使い、
 fmt / clippy は同ワークフローが `rustfmt` / `clippy` コンポーネントを明示導入するため
 バージョンのばらつきは抑えられています。必要パッケージは
 [app/README.md](app/README.md) の「ビルド」を参照してください
 （`libxkbcommon-x11-dev` が無い環境向けの回避スクリプトを同梱）。
 
-`Cargo.lock` はリポジトリ直下・`app/`・`poc/` の 3 箇所に存在しますが、
-virtual workspace で実際に解決に使われるのは**ルートの `Cargo.lock` のみ**です。
-`app/Cargo.lock` と `poc/Cargo.lock` は workspace 化前の残骸で**未使用**
-（方針により削除せず、ビルド入力には使いません。`build-deb.sh` の
-`--skip-build` 時は古い残骸が更新されていないか警告のみ行います）。
+`Cargo.lock` は virtual workspace の正本として**リポジトリ直下の `Cargo.lock` のみ**を管理しています（`app/Cargo.lock` と `poc/Cargo.lock` は削除済み、`.gitignore` で再混入を防止）。
 
 ## キーマップの上書き
 

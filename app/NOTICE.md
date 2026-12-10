@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- SPDX-FileCopyrightText: 2026 Developer <developer@example.com> -->
+<!-- SPDX-FileCopyrightText: 2026 Seduce0068 <32996406+Seduce0068@users.noreply.github.com> -->
 
 # NOTICE — GPUI File Explorer prototype
 
@@ -12,16 +12,17 @@ project's source code.
 
 | Component | Version | License | Upstream |
 |---|---|---|---|
-| `gpui-kit` (facade crate) | 0.9.1 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
-| `gpui-component` | 0.9.1 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
-| `gpui-kit-assets` | 0.9.1 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
-| `gpui-pre` (package name; lib name `gpui`) | 0.3.12 | Apache-2.0 | https://github.com/zed-industries/zed (snapshot `zed@d2a4fb6`) |
-| `gpui-pre-platform` | 0.3.12 | Apache-2.0 | https://github.com/zed-industries/zed |
-| `gpui-base`, `gpui-pre-macros`, `gpui-pre-scheduler`, `gpui-pre-linux`, … | 0.3.12 / 0.9.1 | Apache-2.0 | same projects as above |
+| `gpui-kit` (facade crate) | 0.13.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
+| `gpui-component` | 0.13.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
+| `gpui-kit-assets` | 0.13.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
+| `gpui-base` | 0.13.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
+| `gpui-fast` | 0.1.22 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
+| `gpui-pre` (package name; lib name `gpui`) | 0.3.16 | Apache-2.0 | https://github.com/zed-industries/zed |
+| `gpui-pre-platform` | 0.3.16 | Apache-2.0 | https://github.com/zed-industries/zed |
 
-`gpui-kit` re-exports GPUI (`gpui-pre`), GPUI Component and the bundled asset
-crate as a single dependency. `gpui-pre` is a packaging of a Zed GPUI snapshot
-under the Apache-2.0 license; this prototype does not modify those crates.
+`gpui-kit` re-exports GPUI (`gpui-pre` / `gpui-fast`), GPUI Component and the
+bundled asset crate as a single dependency. Those crates are distributed under
+the Apache-2.0 license; this prototype does not modify them.
 
 ## Icons
 
@@ -34,22 +35,24 @@ binary through `gpui_kit::assets::AllAssets`:
 
 No OS-native file icons are extracted or redistributed.
 
-## Direct dependencies of this prototype
+## Direct dependencies of this workspace
 
 | Crate | Version | License | Purpose |
 |---|---|---|---|
-| `gpui-kit` | 0.9.1 | Apache-2.0 | UI framework (GPUI + components + assets) |
+| `gpui-kit` | 0.13.0 | Apache-2.0 | UI framework (GPUI + components + assets) |
 | `alphanumeric-sort` | 1.5.8 | MIT | natural (human) name sort |
 | `notify` | 8.2.2 | CC0-1.0 | filesystem notification backend |
 | `notify-debouncer-full` | 0.7.0 | MIT OR Apache-2.0 | debouncing watcher events |
-| `trash` | 5.3.0 | MIT | move files to the system trash (freedesktop trash spec) |
-| `serde` | 1.0.x | MIT OR Apache-2.0 | settings (de)serialization |
-| `serde_json` | 1.0.x | MIT OR Apache-2.0 | JSON settings file |
+| `trash` | 5.4.0 | MIT | move files to the system trash (freedesktop trash spec / Windows) |
+| `serde` | 1.0.229 | MIT OR Apache-2.0 | settings (de)serialization |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | JSON settings file |
 | `dirs` | 6.0.0 | MIT OR Apache-2.0 | XDG / platform config & standard directories |
 | `async-channel` | 2.5.0 | Apache-2.0 OR MIT | watcher thread → UI task signalling |
-| `chrono` | 0.4.x | MIT OR Apache-2.0 | local-time formatting of mtimes |
-| `tracing` | 0.1.x | MIT | structured event macros (already transitive via gpui) |
-| `tracing-subscriber` | 0.3.x | MIT OR Apache-2.0 | level/timestamp formatting, `RUST_LOG` filtering |
+| `chrono` | 0.4.45 | MIT OR Apache-2.0 | local-time formatting of mtimes |
+| `tracing` | 0.1.44 | MIT | structured event macros (already transitive via gpui) |
+| `tracing-subscriber` | 0.3.23 | MIT OR Apache-2.0 | level/timestamp formatting, `RUST_LOG` filtering |
+| `wasm-bindgen` (wasm32 target) | 0.2.130 | MIT OR Apache-2.0 | Rust/JS bindings for `gfe_core` PWA/WASM target |
+| `windows-sys` (Windows target) | 0.61.2 | MIT OR Apache-2.0 | Win32 FFI bindings isolated in `gfe-win32` |
 
 ## Transitive dependencies
 

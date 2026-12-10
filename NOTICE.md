@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- SPDX-FileCopyrightText: 2026 Developer <developer@example.com> -->
+<!-- SPDX-FileCopyrightText: 2026 Seduce0068 <32996406+Seduce0068@users.noreply.github.com> -->
 
 # NOTICE — GPUI File Explorer
 
@@ -15,8 +15,8 @@ version 3 or later** (`AGPL-3.0-or-later`). See [LICENSE](LICENSE).
   the repository-root `deny.toml`: 0BSD, AGPL-3.0-or-later, Apache-2.0
   (including `Apache-2.0 WITH LLVM-exception`), BSD-2-Clause, BSD-3-Clause,
   BSL-1.0, CC0-1.0, ISC, MIT, MIT-0, MPL-2.0, Unicode-3.0, Unlicense and Zlib.
-  The main components are `gpui-kit` / `gpui-pre` / `gpui-component` /
-  `gpui-base` (Apache-2.0), the Lucide icon set (ISC) and `notify` (CC0-1.0);
+  The main components are `gpui-kit` / `gpui-pre` / `gpui-fast` /
+  `gpui-component` / `gpui-base` (Apache-2.0), the Lucide icon set (ISC) and `notify` (CC0-1.0);
   the remaining crates use the other identifiers listed above.
 
 When distributing a binary built from this repository, AGPLv3 requires you to
