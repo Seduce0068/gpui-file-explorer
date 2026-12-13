@@ -67,7 +67,7 @@ mod platform {
 
     /// Blocking: call from the background executor, never from render/UI code.
     pub fn restore(items: Vec<TrashItem>) -> Result<(), String> {
-        let platform_items = items.into_iter().map(to_platform_item).collect();
+        let platform_items: Vec<_> = items.into_iter().map(to_platform_item).collect();
         trash::os_limited::restore_all(platform_items).map_err(|error| error.to_string())
     }
 
