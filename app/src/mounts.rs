@@ -231,6 +231,7 @@ pub fn parse_mounts_bytes(data: &[u8]) -> Vec<MountPoint> {
 /// Parse `/proc/mounts` UTF-8 text into visible, last-wins de-duplicated,
 /// sorted mounts.
 #[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 pub fn parse_mounts(text: &str) -> Vec<MountPoint> {
     parse_mounts_bytes(text.as_bytes())
 }
