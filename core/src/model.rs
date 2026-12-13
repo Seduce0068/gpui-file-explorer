@@ -16,6 +16,7 @@ pub use crate::error::{AppError, BoxedCause, FsErrorKind};
 pub type FsError = AppError;
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -40,6 +41,11 @@ pub struct Entry {
     pub path: PathBuf,
     pub is_dir: bool,
     pub is_symlink: bool,
+    /// Whether the path resolved (following symlinks) to a regular file when
+    /// this entry was built. Cached at construction so renderers never stat:
+    /// thumbnail loaders must refuse FIFOs/sockets/devices before any read,
+    /// which would otherwise block forever on a pipe named `*.png`.
+    pub is_file: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
 }
@@ -65,6 +71,7 @@ impl Entry {
             .unwrap_or(false);
         let metadata = std::fs::metadata(&path).ok();
         let is_dir = metadata.as_ref().map(|meta| meta.is_dir()).unwrap_or(false);
+        let is_file = metadata.as_ref().is_some_and(|meta| meta.is_file());
         let size = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
         let modified = metadata.and_then(|meta| meta.modified().ok());
         Some(Entry {
@@ -74,26 +81,21 @@ impl Entry {
             path,
             is_dir,
             is_symlink,
+            is_file,
             size,
             modified,
         })
     }
 
-    /// Whether this path resolves to a **regular** file.
+    /// Whether this path resolves to a **regular** file, as cached in
+    /// [`Entry::is_file`] at construction time.
     ///
-    /// `std::fs::metadata` follows symlinks and reports `false` for FIFOs,
-    /// Unix sockets and device nodes as well as directories. Thumbnail
-    /// renderers must consult this before handing a path to `gpui_kit::img`:
-    /// that loader performs an unbounded `fs::read`, which blocks forever on a
-    /// named pipe/socket even when `metadata.len()` is `0` and the 8 MiB guard
-    /// passes. This is a stat (not a read), so it cannot block on FIFOs.
-    ///
-    /// Deliberately a method rather than a cached `Entry` field: adding a
-    /// field would break every `Entry { .. }` literal in modules outside this
-    /// change's scope. Callers only pay for the stat after the cheap extension,
-    /// size and symlink checks have already passed (see `thumbnail_eligible`).
-    pub fn is_file(&self) -> bool {
-        std::fs::metadata(&self.path).is_ok_and(|meta| meta.is_file())
+    /// Kept as a method for callers that already phrased the check this way;
+    /// it performs no filesystem access. The value follows symlinks and is
+    /// `false` for FIFOs, Unix sockets and device nodes as well as
+    /// directories, exactly like the `metadata.is_file()` it was built from.
+    pub fn is_regular_file(&self) -> bool {
+        self.is_file
     }
 }
 
@@ -158,6 +160,7 @@ pub fn entry_for_path(path: &Path) -> Option<Entry> {
     let is_symlink = link_metadata.file_type().is_symlink();
     let metadata = std::fs::metadata(path).ok();
     let is_dir = metadata.as_ref().is_some_and(|meta| meta.is_dir());
+    let is_file = metadata.as_ref().is_some_and(|meta| meta.is_file());
     let size = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
     let modified = metadata.and_then(|meta| meta.modified().ok());
     Some(Entry {
@@ -167,6 +170,7 @@ pub fn entry_for_path(path: &Path) -> Option<Entry> {
         path: path.to_path_buf(),
         is_dir,
         is_symlink,
+        is_file,
         size,
         modified,
     })
@@ -274,11 +278,15 @@ impl Selection {
     }
 
     /// Drop paths that no longer exist in the current listing.
+    ///
+    /// Runs in O(entries + selected): the keep-set borrows the listing paths
+    /// instead of probing the slice linearly for every selected path.
     pub fn retain(&mut self, entries: &[PathBuf]) {
-        self.paths.retain(|path| entries.contains(path));
-        self.path_set = self.paths.iter().cloned().collect();
+        let keep: HashSet<&PathBuf> = entries.iter().collect();
+        self.paths.retain(|path| keep.contains(path));
+        self.path_set.retain(|path| keep.contains(path));
         if let Some(anchor) = &self.anchor {
-            if !entries.contains(anchor) {
+            if !keep.contains(anchor) {
                 self.anchor = self.paths.first().cloned();
             }
         }
@@ -742,6 +750,7 @@ pub fn fingerprint(entries: &[Entry]) -> u64 {
         entry.name.hash(&mut hasher);
         entry.is_dir.hash(&mut hasher);
         entry.is_symlink.hash(&mut hasher);
+        entry.is_file.hash(&mut hasher);
         entry.size.hash(&mut hasher);
         entry.modified.and_then(unix_time_parts).hash(&mut hasher);
     }
@@ -1033,6 +1042,7 @@ mod tests {
             sort_key: name.to_lowercase(),
             path: PathBuf::from("/tmp").join(name),
             is_dir,
+            is_file: false,
             is_symlink: false,
             size,
             modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(modified_secs)),
@@ -1714,17 +1724,17 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
 
         let socket_entry = entry_for_path(&socket_path).expect("socket entry");
-        assert!(!socket_entry.is_file(), "socket must not be a regular file");
+        assert!(!socket_entry.is_file, "socket must not be a regular file");
         assert_eq!(socket_entry.size, 0);
-        assert!(!socket_entry.is_file());
+        assert!(!socket_entry.is_file);
 
         let regular_path = dir.join("regular.png");
         fs::write(&regular_path, b"png").unwrap();
         let regular_entry = entry_for_path(&regular_path).expect("regular entry");
-        assert!(regular_entry.is_file());
+        assert!(regular_entry.is_file);
 
         // A directory is not a file either (follows the same metadata rule).
-        assert!(!entry_for_path(&dir).expect("dir entry").is_file());
+        assert!(!entry_for_path(&dir).expect("dir entry").is_file);
 
         drop(listener);
         fs::remove_dir_all(&dir).unwrap();

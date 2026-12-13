@@ -641,6 +641,7 @@ mod tests {
             sort_key: name.to_lowercase(),
             path: PathBuf::from(name),
             is_dir,
+            is_file: false,
             is_symlink,
             size: 0,
             modified: None,

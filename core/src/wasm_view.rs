@@ -136,6 +136,9 @@ impl EntryInput {
             sort_key,
             path: Path::new(&path).to_path_buf(),
             is_dir: self.is_dir,
+            // JS supplies no file-type probe, so a non-dir, non-link row is
+            // taken to be a regular file (mirrors the `is_dir` default).
+            is_file: !self.is_dir && !self.is_symlink,
             is_symlink: self.is_symlink,
             size: self.size,
             modified: ms_to_modified(self.modified_ms),
@@ -156,6 +159,7 @@ mod tests {
             sort_key: name.to_lowercase(),
             path: PathBuf::from(path),
             is_dir: false,
+            is_file: false,
             is_symlink: false,
             size: 12,
             modified,

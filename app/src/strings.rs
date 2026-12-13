@@ -2548,6 +2548,7 @@ mod tests {
             sort_key: name.to_lowercase(),
             path: std::path::PathBuf::from(name),
             is_dir,
+            is_file: false,
             is_symlink,
             size: 0,
             modified: None,
@@ -4397,22 +4398,26 @@ mod preview_safety_source_guard_tests {
     use crate::strings::PREVIEW_IMAGE_FALLBACK_LABEL;
 
     #[test]
-    fn thumbnail_guard_uses_the_entry_is_file_predicate() {
+    fn thumbnail_guard_uses_the_cached_entry_is_file_flag() {
         let main_source = include_str!("main.rs");
         assert!(
             main_source.contains(
-                "preview::is_thumbnailable(&entry.name_text, entry.is_symlink, entry.is_file())"
+                "preview::is_thumbnailable(&entry.name_text, entry.is_symlink, entry.is_file)"
             ),
-            "thumbnail_eligible must pass the metadata-based is_file guard"
+            "thumbnail_eligible must pass the cached is_file flag, not a fresh stat"
+        );
+        assert!(
+            !main_source.contains("entry.is_file())"),
+            "#45: thumbnail_eligible must not stat per row via a method call"
         );
         let model_source = include_str!("../../core/src/model.rs");
         assert!(
-            model_source.contains("pub fn is_file(&self) -> bool"),
-            "Entry must expose the safe is_file predicate"
+            model_source.contains("pub is_file: bool"),
+            "Entry must cache the regular-file flag at construction"
         );
         assert!(
             model_source.contains("meta.is_file()"),
-            "Entry::is_file must be derived from metadata"
+            "the cached is_file flag must be derived from construction-time metadata"
         );
         let preview_source = include_str!("preview.rs");
         assert!(

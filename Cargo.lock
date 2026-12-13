@@ -2533,6 +2533,7 @@ dependencies = [
  "gfe-win32",
  "gpui-file-explorer-core",
  "gpui-kit",
+ "libc",
  "notify 8.2.2",
  "notify-debouncer-full",
  "serde",
