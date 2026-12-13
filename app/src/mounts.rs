@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Volume/mount discovery for the sidebar.
 //!
-//! Linux-first and dependency-free: `/proc/mounts` is parsed, pseudo
-//! filesystems and system mounts are filtered out, and duplicate mount points
-//! are collapsed. Other platforms return an empty list for now (documented in
-//! the README); they can be added later without changing the UI.
+//! Linux-first and dependency-free: `/proc/mounts` is parsed from raw bytes
+//! (preserving non-UTF-8 mount paths on Unix), pseudo filesystems and system
+//! mounts are filtered out, and duplicate mount points are collapsed last-wins.
+//! Other platforms return an empty list for now (documented in the README);
+//! they can be added later without changing the UI.
 //!
 //! Windows drive discovery now lives in the `gfe-win32` crate: every `unsafe`
 //! Win32 call (`GetLogicalDrives`, `GetVolumeInformationW`) is isolated there so
@@ -106,31 +107,37 @@ fn fs_is_visible(fs_type: &str) -> bool {
 }
 
 /// System mount points that would only add noise to the sidebar.
+/// Operates on raw bytes so non-UTF-8 mount paths are checked without lossy
+/// conversion.
 #[cfg(any(target_os = "linux", test))]
-fn path_is_visible(path: &str) -> bool {
-    if path == "/" {
+fn path_is_visible_bytes(path: &[u8]) -> bool {
+    if path == b"/" {
         return true;
     }
-    const HIDDEN_PREFIXES: &[&str] = &[
-        "/proc",
-        "/sys",
-        "/dev",
-        "/snap",
-        "/run/credentials",
-        "/var/lib/docker",
-        "/var/lib/containers",
+    const HIDDEN_PREFIXES: &[&[u8]] = &[
+        b"/proc",
+        b"/sys",
+        b"/dev",
+        b"/snap",
+        b"/run/credentials",
+        b"/var/lib/docker",
+        b"/var/lib/containers",
     ];
-    !HIDDEN_PREFIXES
-        .iter()
-        .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
+    !HIDDEN_PREFIXES.iter().any(|prefix| {
+        path == *prefix || (path.starts_with(prefix) && path.get(prefix.len()) == Some(&b'/'))
+    })
+}
+
+#[cfg(test)]
+fn path_is_visible(path: &str) -> bool {
+    path_is_visible_bytes(path.as_bytes())
 }
 
 /// Decode the octal escapes used by `/proc/mounts` (`\040` = space,
-/// `\011` = tab, `\012` = newline, `\134` = backslash).
+/// `\011` = tab, `\012` = newline, `\134` = backslash) into raw bytes.
 #[cfg(any(target_os = "linux", test))]
-fn unescape_mount_field(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(value.len());
+fn unescape_mount_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'\\' && index + 3 < bytes.len() {
@@ -152,60 +159,99 @@ fn unescape_mount_field(value: &str) -> String {
         out.push(bytes[index]);
         index += 1;
     }
-    // Decode once at the end so multi-byte UTF-8 paths are not mangled by
-    // treating each byte as a separate char.
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
-/// Parse `/proc/mounts` content into visible, de-duplicated, sorted mounts.
+#[cfg(test)]
+fn unescape_mount_field(value: &str) -> String {
+    String::from_utf8_lossy(&unescape_mount_bytes(value.as_bytes())).into_owned()
+}
+
+/// Convert raw decoded mount path bytes into a `PathBuf`, preserving arbitrary
+/// non-UTF-8 bytes on Unix via `OsString::from_vec`.
 #[cfg(any(target_os = "linux", test))]
-pub fn parse_mounts(text: &str) -> Vec<MountPoint> {
+fn path_from_mount_bytes(bytes: Vec<u8>) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(OsString::from_vec(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+/// Parse raw `/proc/mounts` bytes into visible, last-wins de-duplicated,
+/// sorted mounts.
+#[cfg(any(target_os = "linux", test))]
+pub fn parse_mounts_bytes(data: &[u8]) -> Vec<MountPoint> {
     let mut mounts: Vec<MountPoint> = Vec::new();
-    for line in text.lines() {
-        let mut fields = line.split_whitespace();
+    for line in data.split(|byte| *byte == b'\n') {
+        let mut fields = line
+            .split(|byte| byte.is_ascii_whitespace())
+            .filter(|field| !field.is_empty());
         let Some(source) = fields.next() else {
             continue;
         };
-        let Some(path) = fields.next() else {
+        let Some(raw_path) = fields.next() else {
             continue;
         };
-        let Some(fs_type) = fields.next() else {
+        let Some(raw_fs_type) = fields.next() else {
             continue;
         };
-        let path = unescape_mount_field(path);
-        if !path_is_visible(&path) || !fs_is_visible(fs_type) {
+        let Ok(fs_type) = std::str::from_utf8(raw_fs_type) else {
+            continue;
+        };
+        let path_bytes = unescape_mount_bytes(raw_path);
+        if !path_is_visible_bytes(&path_bytes) || !fs_is_visible(fs_type) {
             continue;
         }
-        let path = PathBuf::from(path);
-        if mounts.iter().any(|mount| mount.path == path) {
-            continue;
-        }
-        mounts.push(MountPoint {
-            source: unescape_mount_field(source),
-            path,
+        let mount = MountPoint {
+            source: String::from_utf8_lossy(&unescape_mount_bytes(source)).into_owned(),
+            path: path_from_mount_bytes(path_bytes),
             fs_type: fs_type.to_string(),
-        });
+        };
+        // Later entries in `/proc/mounts` shadow earlier mounts at the same
+        // mount point, so keep the last visible entry (last-wins).
+        if let Some(existing) = mounts
+            .iter_mut()
+            .find(|existing| existing.path == mount.path)
+        {
+            *existing = mount;
+        } else {
+            mounts.push(mount);
+        }
     }
     mounts.sort_by(|left, right| left.path.cmp(&right.path));
     mounts
 }
 
-/// Read a mounts-style file into a string.
+/// Parse `/proc/mounts` UTF-8 text into visible, last-wins de-duplicated,
+/// sorted mounts.
+#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
+pub fn parse_mounts(text: &str) -> Vec<MountPoint> {
+    parse_mounts_bytes(text.as_bytes())
+}
+
+/// Read a mounts-style file as raw bytes.
 ///
 /// Blocking: this touches the filesystem on the calling thread. UI code must
 /// offload it (e.g. `cx.background_spawn(async { mounts::list_mounts() })`).
-/// The path argument lets tests exercise the exact read-then-parse path used
-/// by [`list_mounts`] without depending on the host's mount table.
+/// Using `fs::read` instead of `read_to_string` avoids failing the entire
+/// mount table if any mount point contains non-UTF-8 bytes.
 #[cfg(target_os = "linux")]
-fn read_mounts_file(path: impl AsRef<std::path::Path>) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
+fn read_mounts_file(path: impl AsRef<std::path::Path>) -> Vec<u8> {
+    std::fs::read(path).unwrap_or_default()
 }
 
 /// List the visible mounts on the current system. Blocking: call from the
 /// background executor only — `/proc/mounts` is read on the calling thread.
 #[cfg(target_os = "linux")]
 pub fn list_mounts() -> Vec<MountPoint> {
-    parse_mounts(&read_mounts_file("/proc/mounts"))
+    parse_mounts_bytes(&read_mounts_file("/proc/mounts"))
 }
 
 /// Windows: real drive-letter discovery through the `gfe-win32` FFI boundary.
@@ -278,6 +324,41 @@ overlay /var/lib/docker/overlay2/abc overlay rw 0 0
     }
 
     #[test]
+    fn duplicate_mount_points_keep_last_entry() {
+        let text = "\
+/dev/sda1 /mnt/data ext4 rw,relatime 0 0
+/dev/sdb1 /mnt/data btrfs rw,relatime 0 0
+";
+        let mounts = parse_mounts(text);
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].path, PathBuf::from("/mnt/data"));
+        assert_eq!(mounts[0].source, "/dev/sdb1");
+        assert_eq!(mounts[0].fs_type, "btrfs");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_mounts_bytes_preserves_non_utf8_paths() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut data = Vec::new();
+        data.extend_from_slice(b"/dev/sda1 /mnt/raw-\xff-drive ext4 rw 0 0\n");
+        data.extend_from_slice(br"/dev/sdb1 /mnt/octal-\377-drive xfs rw 0 0");
+        data.push(b'\n');
+
+        let mounts = parse_mounts_bytes(&data);
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(
+            mounts[0].path.as_os_str().as_bytes(),
+            b"/mnt/octal-\xff-drive"
+        );
+        assert_eq!(
+            mounts[1].path.as_os_str().as_bytes(),
+            b"/mnt/raw-\xff-drive"
+        );
+    }
+
+    #[test]
     fn path_is_visible_rejects_hidden_paths_even_with_allowed_filesystem() {
         // Positive control: ext4 is an ALLOWED filesystem, so the hidden paths
         // below are rejected by the path filter alone (not by fs filtering).
@@ -345,7 +426,7 @@ overlay /var/lib/docker/overlay2/abc overlay rw 0 0
 
     #[test]
     fn non_linux_returns_empty() {
-        if cfg!(not(target_os = "linux")) {
+        if cfg!(not(any(target_os = "linux", target_os = "windows"))) {
             assert!(list_mounts().is_empty());
         }
     }
@@ -391,7 +472,9 @@ overlay /var/lib/docker/overlay2/abc overlay rw 0 0
     #[cfg(target_os = "linux")]
     fn read_mounts_file_feeds_the_parser() {
         // The offloaded `list_mounts()` is read-then-parse; prove the two steps
-        // still compose on a fixture instead of relying on the host mount table.
+        // still compose on a fixture (including non-UTF-8 bytes) instead of
+        // relying on the host mount table.
+        use std::os::unix::ffi::OsStrExt;
         use std::time::{SystemTime, UNIX_EPOCH};
 
         let stamp = SystemTime::now()
@@ -403,14 +486,24 @@ overlay /var/lib/docker/overlay2/abc overlay rw 0 0
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("mounts");
-        std::fs::write(&file, SAMPLE).unwrap();
+        let mut fixture = SAMPLE.as_bytes().to_vec();
+        fixture.extend_from_slice(b"/dev/sde1 /mnt/non-utf8-\xff ext4 rw 0 0\n");
+        std::fs::write(&file, &fixture).unwrap();
 
-        let mounts = parse_mounts(&read_mounts_file(&file));
+        let mounts = parse_mounts_bytes(&read_mounts_file(&file));
+        let non_utf8 = mounts
+            .iter()
+            .find(|mount| mount.source == "/dev/sde1")
+            .expect("non-UTF-8 mount point must not fail the whole mounts read");
+        assert_eq!(non_utf8.path.as_os_str().as_bytes(), b"/mnt/non-utf8-\xff");
+
+        let utf8_paths: Vec<String> = mounts
+            .iter()
+            .filter(|mount| mount.source != "/dev/sde1")
+            .map(|mount| mount.path.display().to_string())
+            .collect();
         assert_eq!(
-            mounts
-                .iter()
-                .map(|mount| mount.path.display().to_string())
-                .collect::<Vec<_>>(),
+            utf8_paths,
             vec![
                 "/",
                 "/boot/efi",
