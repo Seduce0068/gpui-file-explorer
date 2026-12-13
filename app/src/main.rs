@@ -6855,7 +6855,18 @@ impl Explorer {
             }
             match key {
                 "escape" => self.dismiss_settings_ui(cx),
-                "enter" => self.on_settings_action(SettingsUiAction::Save, cx),
+                "enter" => {
+                    let action = self
+                        .settings_ui
+                        .as_ref()
+                        .and_then(|state| state.enter_action(window));
+                    if let Some(action) = action {
+                        match action {
+                            SettingsUiAction::Cancel => self.dismiss_settings_ui(cx),
+                            other => self.on_settings_action(other, cx),
+                        }
+                    }
+                }
                 _ => {}
             }
             return;
@@ -6955,6 +6966,17 @@ impl Explorer {
         if key == "f1" {
             self.help_open = !self.help_open;
             cx.notify();
+            return;
+        }
+        if self.dir_name_filter_focused(window, cx) {
+            if key == "escape" {
+                if self.op_cancel.is_some() {
+                    self.cancel_op(cx);
+                } else {
+                    self.focus_handle.focus(window, cx);
+                    cx.notify();
+                }
+            }
             return;
         }
         if self.view == ViewSource::Search {
@@ -10412,6 +10434,13 @@ impl Explorer {
     }
 
     // ------------------------------------------------------------------- search
+
+    /// Whether the toolbar directory-view incremental name filter owns focus.
+    fn dir_name_filter_focused(&self, window: &Window, cx: &App) -> bool {
+        self.dir_name_filter
+            .as_ref()
+            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
+    }
 
     /// Whether one of the search bar's text fields currently owns the keyboard.
     /// While typing, every key except Escape belongs to the input; once the
@@ -21656,7 +21685,13 @@ mod tests {
         assert!(position("if self.fuzzy.is_some()") < position("if self.undo_history_open"));
         assert!(position("if self.undo_history_open") < position("if self.preview.is_some()"));
         assert!(position("if self.preview.is_some()") < position("if key == \"f1\""));
-        assert!(position("if key == \"f1\"") < position("if self.view == ViewSource::Search"));
+        assert!(
+            position("if key == \"f1\"") < position("if self.dir_name_filter_focused(window, cx)")
+        );
+        assert!(
+            position("if self.dir_name_filter_focused(window, cx)")
+                < position("if self.view == ViewSource::Search")
+        );
     }
 
     #[test]

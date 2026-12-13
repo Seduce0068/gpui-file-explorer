@@ -382,6 +382,26 @@ impl SettingsUiState {
         focus.focus(window, cx);
         true
     }
+
+    /// Resolve what `Enter` should trigger in the settings dialog based on
+    /// current focus (`cancel_focus`) and `read_only` mode.
+    pub fn enter_action(&self, window: &Window) -> Option<SettingsUiAction> {
+        settings_enter_action(self.cancel_focus.is_focused(window), self.read_only)
+    }
+}
+
+/// Decide what `Enter` should do in the settings dialog.
+///
+/// When the Cancel button owns focus, `Enter` cancels rather than saving.
+/// In a read-only session, `Enter` never triggers `Save`.
+pub fn settings_enter_action(cancel_focused: bool, read_only: bool) -> Option<SettingsUiAction> {
+    if cancel_focused {
+        Some(SettingsUiAction::Cancel)
+    } else if read_only {
+        None
+    } else {
+        Some(SettingsUiAction::Save)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2536,6 +2556,23 @@ mod tests {
         ] {
             assert_ne!(ro, writable);
         }
+    }
+
+    #[test]
+    fn settings_enter_action_respects_cancel_focus_and_read_only() {
+        assert_eq!(
+            settings_enter_action(false, false),
+            Some(SettingsUiAction::Save)
+        );
+        assert_eq!(
+            settings_enter_action(true, false),
+            Some(SettingsUiAction::Cancel)
+        );
+        assert_eq!(
+            settings_enter_action(true, true),
+            Some(SettingsUiAction::Cancel)
+        );
+        assert_eq!(settings_enter_action(false, true), None);
     }
 
     #[test]
