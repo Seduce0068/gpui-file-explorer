@@ -224,15 +224,19 @@ pub fn items_for_paths(items: &[TrashItem], paths: &[PathBuf]) -> Vec<TrashItem>
 /// Pure (no filesystem access): callers can take a snapshot with the blocking
 /// [`list`] on the background executor and reuse the ids here for undo
 /// bookkeeping without ever walking the trash directories on the UI thread.
-/// Paths with no matching item are skipped, matching the previous inline
-/// behaviour (an empty result simply means the undo entry stays empty).
+/// When multiple trash items share the same `original_path()`, the one with
+/// the latest `time_deleted` is chosen so undo targets the most recently
+/// trashed copy rather than an older entry that happened to appear first in
+/// the listing. Paths with no matching item are skipped, matching the previous
+/// inline behaviour (an empty result simply means the undo entry stays empty).
 pub fn record_ids(items: &[TrashItem], paths: &[PathBuf]) -> Vec<(PathBuf, OsString)> {
     paths
         .iter()
         .filter_map(|path| {
             items
                 .iter()
-                .find(|item| item.original_path() == *path)
+                .filter(|item| item.original_path() == *path)
+                .max_by_key(|item| item.time_deleted)
                 .map(|item| (path.clone(), item.id.clone()))
         })
         .collect()
@@ -353,6 +357,24 @@ mod tests {
             ]
         );
         assert!(record_ids(&items, &[]).is_empty());
+    }
+
+    #[test]
+    fn record_ids_picks_latest_time_deleted_for_duplicate_original_paths() {
+        let items = vec![
+            item("/trash/info/a-old.trashinfo", "a.txt", "/tmp/t", 100),
+            item("/trash/info/a-newest.trashinfo", "a.txt", "/tmp/t", 300),
+            item("/trash/info/a-mid.trashinfo", "a.txt", "/tmp/t", 200),
+        ];
+        let paths = vec![PathBuf::from("/tmp/t/a.txt")];
+        assert_eq!(
+            record_ids(&items, &paths),
+            vec![(
+                PathBuf::from("/tmp/t/a.txt"),
+                OsString::from("/trash/info/a-newest.trashinfo")
+            )],
+            "undo bookkeeping must pick the most recently deleted copy, not the first match"
+        );
     }
 
     #[test]
