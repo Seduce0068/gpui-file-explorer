@@ -25,6 +25,9 @@ pub const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 /// Reject images whose declared pixel count exceeds this (DoS guard: note
 /// limits are advisory in `image 0.25`, so check the header ourselves).
 pub const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
+/// Maximum thumbnail edge length (pixels). Larger images are downsampled on the
+/// background thread before being cached and handed to GPUI.
+pub const MAX_THUMBNAIL_EDGE_PX: u32 = 128;
 
 /// Width/height declared by an image header. Pure and I/O-free: callers run
 /// this on the already-read leading bytes before GPUI starts a decode.
@@ -576,6 +579,215 @@ pub fn read_image_preview(
             expected.extension()
         )),
     }
+}
+
+/// Compute aspect-ratio-preserving thumbnail dimensions bounded by `max_edge`
+/// on both axes. Smaller images are kept at their original size (no upscaling).
+pub fn thumbnail_target_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+    if width == 0 || height == 0 || max_edge == 0 {
+        return (0, 0);
+    }
+    if width <= max_edge && height <= max_edge {
+        return (width, height);
+    }
+    let long = u64::from(width.max(height));
+    let scale = |v: u32| -> u32 {
+        let scaled = (u64::from(v) * u64::from(max_edge) + long / 2) / long;
+        scaled.clamp(1, u64::from(max_edge)) as u32
+    };
+    if width >= height {
+        (max_edge, scale(height))
+    } else {
+        (scale(width), max_edge)
+    }
+}
+
+/// Downsample a GPUI BGRA8888 pixel buffer into an RGBA8888 buffer of size
+/// `dst_w x dst_h` using area averaging (box filter).
+pub fn downsample_bgra_to_rgba(
+    bgra: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> Option<Vec<u8>> {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return None;
+    }
+    let src_w_usize = usize::try_from(src_w).ok()?;
+    let src_h_usize = usize::try_from(src_h).ok()?;
+    let dst_w_usize = usize::try_from(dst_w).ok()?;
+    let dst_h_usize = usize::try_from(dst_h).ok()?;
+    let expected_src_len = src_w_usize.checked_mul(src_h_usize)?.checked_mul(4)?;
+    if bgra.len() < expected_src_len {
+        return None;
+    }
+    let dst_len = dst_w_usize.checked_mul(dst_h_usize)?.checked_mul(4)?;
+    let mut out = vec![0u8; dst_len];
+
+    for dy in 0..dst_h_usize {
+        let y0 = dy * src_h_usize / dst_h_usize;
+        let y1 = ((dy + 1) * src_h_usize / dst_h_usize)
+            .max(y0 + 1)
+            .min(src_h_usize);
+        for dx in 0..dst_w_usize {
+            let x0 = dx * src_w_usize / dst_w_usize;
+            let x1 = ((dx + 1) * src_w_usize / dst_w_usize)
+                .max(x0 + 1)
+                .min(src_w_usize);
+            let mut sum_r = 0u64;
+            let mut sum_g = 0u64;
+            let mut sum_b = 0u64;
+            let mut sum_a = 0u64;
+            let mut count = 0u64;
+            for sy in y0..y1 {
+                let row = sy * src_w_usize;
+                for sx in x0..x1 {
+                    let idx = (row + sx) * 4;
+                    sum_b += u64::from(bgra[idx]);
+                    sum_g += u64::from(bgra[idx + 1]);
+                    sum_r += u64::from(bgra[idx + 2]);
+                    sum_a += u64::from(bgra[idx + 3]);
+                    count += 1;
+                }
+            }
+            let out_idx = (dy * dst_w_usize + dx) * 4;
+            let half = count / 2;
+            out[out_idx] = ((sum_r + half) / count) as u8;
+            out[out_idx + 1] = ((sum_g + half) / count) as u8;
+            out[out_idx + 2] = ((sum_b + half) / count) as u8;
+            out[out_idx + 3] = ((sum_a + half) / count) as u8;
+        }
+    }
+    Some(out)
+}
+
+fn png_crc32(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &byte in chunk_type.iter().chain(data.iter()) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn png_adler32(data: &[u8]) -> u32 {
+    const MOD_ADLER: u32 = 65521;
+    let mut s1 = 1u32;
+    let mut s2 = 0u32;
+    for &byte in data {
+        s1 = (s1 + u32::from(byte)) % MOD_ADLER;
+        s2 = (s2 + s1) % MOD_ADLER;
+    }
+    (s2 << 16) | s1
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    out.extend_from_slice(&png_crc32(chunk_type, data).to_be_bytes());
+}
+
+/// Encode an RGBA8888 buffer as a valid uncompressed (zlib stored-block) PNG.
+///
+/// Used on the background thread for small (<= 128x128) thumbnails so no extra
+/// external encoder crate is needed in `Cargo.toml` / `Cargo.lock`.
+pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let w = usize::try_from(width).ok()?;
+    let h = usize::try_from(height).ok()?;
+    let row_bytes = w.checked_mul(4)?;
+    if rgba.len() != row_bytes.checked_mul(h)? {
+        return None;
+    }
+
+    let raw_len = h.checked_mul(row_bytes + 1)?;
+    let mut raw = Vec::with_capacity(raw_len);
+    for y in 0..h {
+        raw.push(0); // filter type 0 (None)
+        let start = y * row_bytes;
+        raw.extend_from_slice(&rgba[start..start + row_bytes]);
+    }
+
+    let block_count = raw.len().div_ceil(65_535).max(1);
+    let mut zlib = Vec::with_capacity(2 + raw.len() + block_count * 5 + 4);
+    zlib.extend_from_slice(&[0x78, 0x01]); // zlib header (deflate, no compression)
+    let mut offset = 0usize;
+    while offset < raw.len() {
+        let end = (offset + 65_535).min(raw.len());
+        let is_final = end == raw.len();
+        let len = (end - offset) as u16;
+        zlib.push(u8::from(is_final));
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(&raw[offset..end]);
+        offset = end;
+    }
+    zlib.extend_from_slice(&png_adler32(&raw).to_be_bytes());
+
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&width.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 6; // color type: RGBA
+    ihdr[10] = 0; // compression
+    ihdr[11] = 0; // filter
+    ihdr[12] = 0; // interlace
+
+    let mut png = Vec::with_capacity(8 + 25 + 12 + zlib.len() + 12);
+    png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"IDAT", &zlib);
+    push_png_chunk(&mut png, b"IEND", &[]);
+    Some(png)
+}
+
+/// Read an image file on a background thread and downsample it to at most
+/// [`MAX_THUMBNAIL_EDGE_PX`] on its longer edge before caching/handing to GPUI.
+///
+/// Preserves every safety check of [`read_image_preview`] (`O_NOFOLLOW`, byte
+/// cap, content sniffing, declared-dimension pixel cap) and avoids uploading
+/// multi-megapixel textures for tiny list/grid thumbnails.
+pub fn read_thumbnail_image(
+    path: &Path,
+    expected: ImageFormat,
+    max_bytes: u64,
+    svg_renderer: gpui_kit::SvgRenderer,
+) -> Result<ImageBytes, String> {
+    let image = read_image_preview(path, expected, max_bytes)?;
+    let decoded = gpui_kit::Image::from_bytes(image.format, image.bytes.clone())
+        .to_image_data(svg_renderer)
+        .map_err(|error| format!("サムネイルのデコードに失敗しました: {error}"))?;
+    let size = decoded.size(0);
+    let src_w = u32::try_from(size.width.0).unwrap_or(0);
+    let src_h = u32::try_from(size.height.0).unwrap_or(0);
+    if src_w == 0 || src_h == 0 {
+        return Err("サムネイルの寸法が不正です".to_string());
+    }
+    if src_w <= MAX_THUMBNAIL_EDGE_PX && src_h <= MAX_THUMBNAIL_EDGE_PX {
+        return Ok(image);
+    }
+    let (dst_w, dst_h) = thumbnail_target_dimensions(src_w, src_h, MAX_THUMBNAIL_EDGE_PX);
+    let bgra = decoded
+        .as_bytes(0)
+        .ok_or_else(|| "サムネイルのピクセルデータを取得できませんでした".to_string())?;
+    let rgba = downsample_bgra_to_rgba(bgra, src_w, src_h, dst_w, dst_h)
+        .ok_or_else(|| "サムネイルの縮小に失敗しました".to_string())?;
+    let png = encode_rgba_png(&rgba, dst_w, dst_h)
+        .ok_or_else(|| "サムネイル PNG の生成に失敗しました".to_string())?;
+    Ok(ImageBytes {
+        format: ImageFormat::Png,
+        bytes: png,
+    })
 }
 
 /// Result of reading a text preview.
@@ -1772,5 +1984,57 @@ mod workflow_tests {
         assert_eq!(preview_key_action("enter", false), PreviewKeyAction::None);
         assert_eq!(preview_key_action("down", true), PreviewKeyAction::None);
         assert_eq!(preview_key_action("f2", false), PreviewKeyAction::None);
+    }
+
+    #[test]
+    fn thumbnail_target_dimensions_preserves_aspect_and_caps_at_max_edge() {
+        assert_eq!(thumbnail_target_dimensions(4000, 3000, 128), (128, 96));
+        assert_eq!(thumbnail_target_dimensions(3000, 4000, 128), (96, 128));
+        assert_eq!(thumbnail_target_dimensions(64, 48, 128), (64, 48));
+        assert_eq!(thumbnail_target_dimensions(128, 128, 128), (128, 128));
+        // Extreme aspect ratios never collapse to 0 px on the short edge.
+        assert_eq!(thumbnail_target_dimensions(10_000, 1, 128), (128, 1));
+        assert_eq!(thumbnail_target_dimensions(1, 10_000, 128), (1, 128));
+        assert_eq!(thumbnail_target_dimensions(0, 100, 128), (0, 0));
+    }
+
+    #[test]
+    fn downsample_bgra_to_rgba_averages_and_swaps_channels() {
+        // 2x2 BGRA image: left column pure red (B=0,G=0,R=255,A=255),
+        // right column pure blue (B=255,G=0,R=0,A=255).
+        let bgra = vec![
+            0, 0, 255, 255, 255, 0, 0, 255, // row 0
+            0, 0, 255, 255, 255, 0, 0, 255, // row 1
+        ];
+        let rgba = downsample_bgra_to_rgba(&bgra, 2, 2, 1, 1).expect("downsample 2x2->1x1");
+        assert_eq!(rgba, vec![128, 0, 128, 255]);
+        // Reject truncated buffers.
+        assert!(downsample_bgra_to_rgba(&bgra[..4], 2, 2, 1, 1).is_none());
+    }
+
+    #[test]
+    fn encode_rgba_png_produces_valid_sniffable_png_with_declared_dimensions() {
+        let rgba = vec![255u8, 128, 64, 255].repeat(32 * 24);
+        let png = encode_rgba_png(&rgba, 32, 24).expect("encode 32x24 png");
+        assert_eq!(sniff_image_format(&png), Some(ImageFormat::Png));
+        assert_eq!(
+            declared_dimensions(&png),
+            Some(ImageDimensions {
+                width: 32,
+                height: 24,
+            })
+        );
+        // Verify multi-block (>65535 raw bytes) 128x128 RGBA PNG succeeds too.
+        let large_rgba = vec![10u8, 20, 30, 255].repeat(128 * 128);
+        let large_png = encode_rgba_png(&large_rgba, 128, 128).expect("encode 128x128 png");
+        assert_eq!(sniff_image_format(&large_png), Some(ImageFormat::Png));
+        assert_eq!(
+            declared_dimensions(&large_png),
+            Some(ImageDimensions {
+                width: 128,
+                height: 128,
+            })
+        );
+        assert!(large_png.len() < 70 * 1024);
     }
 }
