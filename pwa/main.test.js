@@ -1939,3 +1939,239 @@ test('BJ09/BJ10/BJ11: runtime cache の即時 return・期限切れ削除・put 
     'pre-put eviction must be gone'
   );
 });
+
+// --- Issue #48: Modern Web Guidance & File System Access 実読込 --------------
+
+test('Issue #48: index.html と style.css が OS テキストスケールと描画遅延に準拠する', () => {
+  const html = readPwaFile('index.html');
+  assert.match(
+    html,
+    /<meta\s+name="text-scale"\s+content="scale"\s*\/?>/,
+    'index.html must declare <meta name="text-scale" content="scale" />',
+  );
+  assert.match(
+    html,
+    /id="reset-demo"/,
+    'index.html must provide a reset-demo button to return to in-memory demo mode',
+  );
+
+  const css = readPwaFile('style.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(
+    !css.includes('-webkit-text-size-adjust'),
+    'style.css must not override OS text scaling with -webkit-text-size-adjust',
+  );
+  const rowRule = css.match(/\.entry-list\s+li\s*\{[^}]*\}/);
+  assert.ok(rowRule, 'style.css must define .entry-list li rule');
+  assert.match(rowRule[0], /content-visibility\s*:\s*auto\s*;/);
+  assert.match(rowRule[0], /contain-intrinsic-size\s*:\s*auto\s+48px\s*;/);
+});
+
+test('Issue #48: readDirectoryHandleEntries は handle.entries() からディレクトリ/ファイルとメタデータを読み込む', async () => {
+  const { readDirectoryHandleEntries, serializeEntriesForCore } = require('./main.js');
+  const mockHandle = {
+    name: 'workspace',
+    async *entries() {
+      yield ['docs', { kind: 'directory', name: 'docs' }];
+      yield [
+        'readme.md',
+        {
+          kind: 'file',
+          name: 'readme.md',
+          async getFile() {
+            return { size: 1234, lastModified: 1700000000000 };
+          },
+        },
+      ];
+      yield [
+        'locked.bin',
+        {
+          kind: 'file',
+          name: 'locked.bin',
+          async getFile() {
+            throw new Error('permission denied on single file');
+          },
+        },
+      ];
+    },
+  };
+
+  const entries = await readDirectoryHandleEntries(mockHandle);
+  assert.equal(entries.length, 3);
+  assert.deepEqual(
+    entries.map((e) => ({ name: e.name, path: e.path, isDir: e.isDir, size: e.size, modified: e.modified })),
+    [
+      { name: 'docs', path: '/workspace/docs', isDir: true, size: 0, modified: undefined },
+      { name: 'readme.md', path: '/workspace/readme.md', isDir: false, size: 1234, modified: 1700000000000 },
+      { name: 'locked.bin', path: '/workspace/locked.bin', isDir: false, size: 0, modified: undefined },
+    ],
+  );
+
+  const serialized = JSON.parse(serializeEntriesForCore(entries));
+  assert.equal(serialized[1].modifiedMs, 1700000000000);
+  assert.equal('modifiedMs' in serialized[0], false);
+
+  await assert.rejects(
+    () => readDirectoryHandleEntries(null),
+    /有効なディレクトリハンドルではありません/,
+  );
+});
+
+test('Issue #48: formatPickDirectoryError と updateResetDemoUi の境界値', () => {
+  const { formatPickDirectoryError, updateResetDemoUi } = require('./main.js');
+  assert.equal(formatPickDirectoryError({ name: 'AbortError', message: 'cancelled' }), null);
+  assert.match(
+    formatPickDirectoryError({ name: 'NotAllowedError', message: 'denied' }),
+    /アクセス権限が拒否されました/,
+  );
+  assert.match(
+    formatPickDirectoryError({ name: 'SecurityError', message: 'blocked' }),
+    /アクセス権限が拒否されました/,
+  );
+  assert.match(
+    formatPickDirectoryError(new Error('disk error')),
+    /フォルダ選択に失敗: disk error/,
+  );
+
+  const btn = { hidden: true };
+  updateResetDemoUi(btn, true);
+  assert.equal(btn.hidden, false);
+  updateResetDemoUi(btn, false);
+  assert.equal(btn.hidden, true);
+  assert.doesNotThrow(() => updateResetDemoUi(null, true));
+});
+
+test('Issue #48: vm で本番 onPickDirectory → 検索 → 権限拒否フォールバック → resetToDemoMode を検証', async () => {
+  const {
+    toEntry,
+    decodeCorePayload,
+    normalizeEntries,
+    nextSearchGeneration,
+    isCurrentSearchRequest,
+    serializeEntriesForCore,
+  } = require('./main.js');
+
+  const refreshRegion = sourceRegion(
+    mainSource, 'async function refreshList() {', 'async function runSearch(query) {');
+  const searchRegion = sourceRegion(
+    mainSource, 'async function runSearch(query) {', '// --- File System Access API');
+  const fsaRegion = sourceRegion(
+    mainSource, '// --- File System Access API（対応ブラウザのみ） ----------------------------', '// --- Service Worker の更新ライフサイクル');
+
+  const statuses = [];
+  const renders = [];
+  const state = {
+    module: {
+      listEntriesFromJson: (json) => json,
+      searchInJson: (q, json) => JSON.stringify(
+        JSON.parse(json).filter((e) => e.name.toLowerCase().includes(q.toLowerCase())),
+      ),
+    },
+    viewer: {},
+    wasmReady: true,
+    entries: [],
+    searchGeneration: 0,
+    rootName: '.',
+    directoryHandle: null,
+    directoryEntries: null,
+    renderedEntries: [],
+    lastRender: { entries: [], options: {} },
+  };
+  const els = {
+    search: { value: 'old' },
+    modeNote: { hidden: false },
+    resetDemo: { hidden: true },
+  };
+
+  let pickerImpl = async () => ({
+    name: 'photos',
+    async *entries() {
+      yield ['2026', { kind: 'directory', name: '2026' }];
+      yield [
+        'sunset.jpg',
+        {
+          kind: 'file',
+          name: 'sunset.jpg',
+          async getFile() {
+            return { size: 4096, lastModified: 1765000000000 };
+          },
+        },
+      ];
+    },
+  });
+
+  const sandbox = {
+    hasDom: true,
+    state,
+    els,
+    window: {
+      showDirectoryPicker: (opts) => pickerImpl(opts),
+    },
+    supportsFileSystemAccess: () => true,
+    demoJson: () => JSON.stringify([
+      { name: 'README.md', path: '/demo/README.md', isDir: false, isSymlink: false, size: 2048 },
+    ]),
+    fillDemoIfEmpty: () => {
+      if (state.entries.length === 0) {
+        state.entries = [toEntry({ name: 'README.md', path: '/demo/README.md', is_dir: false, size: 2048 })];
+      }
+    },
+    callCore: async () => '[]',
+    toEntry,
+    decodeCorePayload,
+    normalizeEntries,
+    nextSearchGeneration,
+    isCurrentSearchRequest,
+    serializeEntriesForCore,
+    errorMessage: (e) => (e && e.message ? e.message : String(e)),
+    setStatus: (msg, level = 'info') => statuses.push({ msg, level }),
+    render: (entries, options) => {
+      state.renderedEntries = entries;
+      state.lastRender = { entries, options };
+      renders.push({ entries, options });
+    },
+  };
+
+  vm.runInNewContext(
+    `async function refreshList() {${refreshRegion}
+     async function runSearch(query) {${searchRegion}
+     ${fsaRegion}
+     this.__fns = { onPickDirectory, runSearch, resetToDemoMode };`,
+    sandbox,
+  );
+
+  // 1. フォルダ選択で実エントリを読み込み、resetDemo ボタンが表示される
+  await sandbox.__fns.onPickDirectory();
+  assert.equal(state.rootName, 'photos');
+  assert.equal(state.directoryEntries.length, 2);
+  assert.equal(els.search.value, '');
+  assert.equal(els.modeNote.hidden, true);
+  assert.equal(els.resetDemo.hidden, false);
+  assert.equal(renders.at(-1).options.heading, 'フォルダ: photos');
+  assert.equal(renders.at(-1).entries.length, 2);
+
+  // 2. 選択フォルダ内で検索が動作する
+  await sandbox.__fns.runSearch('sunset');
+  assert.equal(renders.at(-1).entries.length, 1);
+  assert.equal(renders.at(-1).entries[0].name, 'sunset.jpg');
+
+  // 3. 権限拒否時は既存状態（photos）を壊さずエラー通知だけ出す
+  pickerImpl = async () => {
+    const err = new Error('User denied');
+    err.name = 'NotAllowedError';
+    throw err;
+  };
+  await sandbox.__fns.onPickDirectory();
+  assert.equal(state.rootName, 'photos');
+  assert.equal(state.directoryEntries.length, 2);
+  assert.equal(statuses.at(-1).level, 'error');
+  assert.match(statuses.at(-1).msg, /アクセス権限が拒否されました/);
+
+  // 4. resetToDemoMode でインメモリデモモードへ復帰する
+  await sandbox.__fns.resetToDemoMode();
+  assert.equal(state.directoryHandle, null);
+  assert.equal(state.directoryEntries, null);
+  assert.equal(state.rootName, '.');
+  assert.equal(els.resetDemo.hidden, true);
+  assert.equal(renders.at(-1).options.heading, '一覧（core API）');
+  assert.equal(renders.at(-1).entries[0].name, 'README.md');
+});
