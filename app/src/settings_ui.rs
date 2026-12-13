@@ -2561,18 +2561,18 @@ mod tests {
     #[test]
     fn settings_enter_action_respects_cancel_focus_and_read_only() {
         assert_eq!(
-            settings_enter_action(false, false),
+            super::settings_enter_action(false, false),
             Some(SettingsUiAction::Save)
         );
         assert_eq!(
-            settings_enter_action(true, false),
+            super::settings_enter_action(true, false),
             Some(SettingsUiAction::Cancel)
         );
         assert_eq!(
-            settings_enter_action(true, true),
+            super::settings_enter_action(true, true),
             Some(SettingsUiAction::Cancel)
         );
-        assert_eq!(settings_enter_action(false, true), None);
+        assert_eq!(super::settings_enter_action(false, true), None);
     }
 
     #[test]
