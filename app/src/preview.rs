@@ -446,32 +446,47 @@ fn bytes_exceed_limit(len: u64, max_bytes: u64) -> bool {
 }
 
 /// Open `path` for reading without following a symlink at the final
-/// component (Unix `O_NOFOLLOW`).
+/// component (Unix `O_NOFOLLOW | O_NONBLOCK`), then verify the opened
+/// descriptor itself with `fstat`.
 ///
 /// The preceding `symlink_metadata` check in the readers is a TOCTOU race on
 /// its own: a symlink swapped in between the check and the open would be
 /// followed by a plain `File::open`. `O_NOFOLLOW` makes the open itself fail
 /// for a link, and the error is reclassified against a fresh `lstat` so the
-/// user still sees the symlink refusal instead of a raw `ELOOP`. Non-Unix
-/// platforms have no `O_NOFOLLOW` in `std`; they keep the `lstat` check only.
+/// user still sees the symlink refusal instead of a raw `ELOOP`.
+/// `O_NONBLOCK` keeps a FIFO swapped in after the `lstat` from blocking the
+/// open forever: the open succeeds at once and the `fstat` below rejects
+/// anything that is not a regular file, so a regular-file-to-FIFO swap
+/// between the path check and the read is refused rather than read.
+/// Non-Unix platforms have no `O_NOFOLLOW` in `std`; they keep the `lstat`
+/// check plus the same `fstat` regular-file verification.
 fn open_refusing_symlink(path: &Path) -> Result<std::fs::File, String> {
     #[cfg(unix)]
     let opened = {
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
     };
     #[cfg(not(unix))]
     let opened = std::fs::File::open(path);
-    opened.map_err(|error| {
+    let file = opened.map_err(|error| {
         if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
             STATUS_SYMLINK_NO_PREVIEW.to_string()
         } else {
             format!("開けません: {error}")
         }
-    })
+    })?;
+    // The fd pins the inode that was actually opened, so this `fstat`
+    // cannot be raced by a later path swap the way a path-based stat can.
+    let opened_metadata = file
+        .metadata()
+        .map_err(|error| format!("読めません: {error}"))?;
+    if !opened_metadata.is_file() {
+        return Err("ファイルではありません".to_string());
+    }
+    Ok(file)
 }
 
 /// Compose the user-visible error for an image over the byte limit.
@@ -510,6 +525,16 @@ pub fn read_image_preview(
     // The open refuses a symlink at the final component (O_NOFOLLOW on Unix),
     // closing the race between the lstat check above and the read.
     let file = open_refusing_symlink(path)?;
+    // Re-verify the size limit on the opened descriptor (`fstat`), not the
+    // path: a file swapped in after the `lstat` above is judged by the inode
+    // that is actually about to be read.
+    let opened_len = file
+        .metadata()
+        .map_err(|error| format!("読めません: {error}"))?
+        .len();
+    if bytes_exceed_limit(opened_len, max_bytes) {
+        return Err(image_too_large_error(max_bytes));
+    }
     let mut bytes = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -690,8 +715,8 @@ pub fn preview_key_action(key: &str, control: bool) -> PreviewKeyAction {
 mod image_tests {
     use super::{
         bytes_exceed_limit, declared_dimensions, image_format_for_name, image_too_large_error,
-        is_thumbnailable, pixels_exceed_limit, png_dimensions, read_image_preview,
-        sniff_image_format, ImageDimensions, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS,
+        is_thumbnailable, open_refusing_symlink, pixels_exceed_limit, png_dimensions,
+        read_image_preview, sniff_image_format, ImageDimensions, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS,
     };
     use gpui_kit::ImageFormat;
     use std::fs;
@@ -1451,6 +1476,50 @@ mod image_tests {
         );
         let error = read_image_preview(&dir, ImageFormat::Png, MAX_IMAGE_BYTES).unwrap_err();
         assert_eq!(error, "ファイルではありません");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_refusing_symlink_verifies_the_opened_file() {
+        let dir = scratch("open-refusing");
+        let file = dir.join("real.png");
+        fs::write(&file, valid_png(1, 1)).unwrap();
+        let opened = open_refusing_symlink(&file).unwrap();
+        assert!(opened.metadata().unwrap().is_file());
+        drop(opened);
+        // Directories open successfully on Unix but `fstat` refuses them.
+        assert_eq!(
+            open_refusing_symlink(&dir).unwrap_err(),
+            "ファイルではありません"
+        );
+        assert!(open_refusing_symlink(&dir.join("nope.png")).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.png");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert_eq!(
+                open_refusing_symlink(&link).unwrap_err(),
+                crate::strings::STATUS_SYMLINK_NO_PREVIEW
+            );
+            // A FIFO must be refused by the opened-descriptor check instead
+            // of blocking the open: this test completing at all proves
+            // `O_NONBLOCK` + `fstat` rejected it without waiting for a writer.
+            let fifo = dir.join("pipe.png");
+            let created = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .is_ok_and(|status| status.success());
+            if created {
+                assert_eq!(
+                    open_refusing_symlink(&fifo).unwrap_err(),
+                    "ファイルではありません"
+                );
+                assert_eq!(
+                    read_image_preview(&fifo, ImageFormat::Png, MAX_IMAGE_BYTES).unwrap_err(),
+                    "ファイルではありません"
+                );
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

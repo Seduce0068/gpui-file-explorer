@@ -2608,9 +2608,67 @@ fn thumbnail_key(entry: &Entry) -> ThumbnailKey {
     }
 }
 
-/// Upper bound on verified thumbnail images kept in memory; reaching it
-/// evicts the whole cache (with asset release) instead of growing unbounded.
+/// Upper bound on verified thumbnail images kept in memory. Reaching it
+/// evicts only the least-recently-used entries (with asset release) instead
+/// of growing unbounded; draining the whole cache would make a directory
+/// with more images than the bound reload every thumbnail on each render.
 const MAX_THUMBNAIL_CACHE_ENTRIES: usize = 128;
+/// Upper bound on remembered failed thumbnail loads, evicting the oldest
+/// remembered failure first so the set cannot grow without bound either.
+const MAX_THUMBNAIL_FAILED_ENTRIES: usize = 256;
+
+/// Move `key` to the most-recently-used end of `order`.
+fn thumbnail_order_touch(order: &mut std::collections::VecDeque<ThumbnailKey>, key: &ThumbnailKey) {
+    if let Some(position) = order.iter().position(|candidate| candidate == key) {
+        order.remove(position);
+    }
+    order.push_back(key.clone());
+}
+
+/// Insert into a thumbnail cache bounded to `max_entries`, evicting the
+/// least-recently-used entries beyond the bound. Returns every displaced
+/// value (evicted entries plus a replaced value for the same key) so the
+/// caller can release their GPUI assets.
+fn thumbnail_cache_insert_bounded<V>(
+    cache: &mut std::collections::HashMap<ThumbnailKey, V>,
+    order: &mut std::collections::VecDeque<ThumbnailKey>,
+    key: ThumbnailKey,
+    value: V,
+    max_entries: usize,
+) -> Vec<V> {
+    let mut displaced = Vec::new();
+    if let Some(replaced) = cache.insert(key.clone(), value) {
+        displaced.push(replaced);
+    }
+    thumbnail_order_touch(order, &key);
+    while cache.len() > max_entries {
+        let Some(oldest) = order.pop_front() else {
+            break;
+        };
+        if let Some(evicted) = cache.remove(&oldest) {
+            displaced.push(evicted);
+        }
+    }
+    displaced
+}
+
+/// Remember a failed thumbnail load, bounded to `max_entries` with the
+/// oldest remembered failure evicted first.
+fn thumbnail_failed_insert_bounded(
+    failed: &mut std::collections::HashSet<ThumbnailKey>,
+    order: &mut std::collections::VecDeque<ThumbnailKey>,
+    key: ThumbnailKey,
+    max_entries: usize,
+) {
+    failed.insert(key.clone());
+    thumbnail_order_touch(order, &key);
+    while failed.len() > max_entries {
+        let Some(oldest) = order.pop_front() else {
+            break;
+        };
+        failed.remove(&oldest);
+    }
+}
 
 /// Whether an entry may render a thumbnail in the list or grid.
 ///
@@ -4010,11 +4068,19 @@ struct Explorer {
     /// Verified thumbnail images keyed by file version (#45). Bytes enter
     /// only via `preview::read_image_preview` on the background executor.
     thumbnail_cache: std::collections::HashMap<ThumbnailKey, Arc<gpui_kit::Image>>,
+    /// Least-to-most-recently-used order of `thumbnail_cache` keys, kept in
+    /// sync with it so eviction drops only the oldest entry.
+    thumbnail_cache_order: std::collections::VecDeque<ThumbnailKey>,
     /// Thumbnail loads currently in flight (deduplicates spawns per key).
     thumbnail_pending: std::collections::HashSet<ThumbnailKey>,
     /// File versions whose verified load already failed; the row keeps the
     /// generic icon until the file version (size/mtime) changes.
     thumbnail_failed: std::collections::HashSet<ThumbnailKey>,
+    /// Oldest-to-newest order of `thumbnail_failed` keys for bounded eviction.
+    thumbnail_failed_order: std::collections::VecDeque<ThumbnailKey>,
+    /// Bumped whenever the caches are cleared (directory move, thumbnails
+    /// turned off); loads started before the bump are discarded on arrival.
+    thumbnail_generation: u64,
 }
 
 /// The subset of development env hooks that mutate freshly loaded settings.
@@ -4661,8 +4727,11 @@ impl Explorer {
             focus_list_on_next_render: false,
             debug,
             thumbnail_cache: std::collections::HashMap::new(),
+            thumbnail_cache_order: std::collections::VecDeque::new(),
             thumbnail_pending: std::collections::HashSet::new(),
             thumbnail_failed: std::collections::HashSet::new(),
+            thumbnail_failed_order: std::collections::VecDeque::new(),
+            thumbnail_generation: 0,
         };
 
         // Remember the directory we actually started in (also proves the
@@ -5759,6 +5828,7 @@ impl Explorer {
         // ephemeral session `save()` reports success without writing, and the
         // caller must see the dedicated notice (J01).
         self.status = settings_write_status(&self.settings, saved, true, String::new());
+        self.clear_thumbnail_caches(cx);
         self.reload(cx);
         saved
     }
@@ -6030,6 +6100,7 @@ impl Explorer {
         // skipped write (read-only / ephemeral session) instead of staying
         // silent (J01).
         self.status = settings_write_status(&self.settings, saved, true, String::new());
+        self.clear_thumbnail_caches(cx);
         self.reload(cx);
     }
 
@@ -8802,6 +8873,22 @@ impl Explorer {
         self.open_preview(path, title, cx);
     }
 
+    /// Release every verified thumbnail (with asset eviction) and forget
+    /// remembered failures. Called when the directory changes and when
+    /// thumbnails are turned off; the generation bump makes loads still in
+    /// flight for the old listing discard their result instead of
+    /// repopulating a cache that was just cleared.
+    fn clear_thumbnail_caches(&mut self, cx: &mut Context<Self>) {
+        self.thumbnail_generation = self.thumbnail_generation.wrapping_add(1);
+        self.thumbnail_pending.clear();
+        self.thumbnail_failed.clear();
+        self.thumbnail_failed_order.clear();
+        self.thumbnail_cache_order.clear();
+        for (_, cached) in self.thumbnail_cache.drain() {
+            cached.remove_asset(cx);
+        }
+    }
+
     /// Verified thumbnail for `entry` (#45), or `None` while loading/failed
     /// (the row then renders its generic icon fallback).
     ///
@@ -8818,13 +8905,16 @@ impl Explorer {
     ) -> Option<Arc<gpui_kit::Image>> {
         let key = thumbnail_key(entry);
         if let Some(image) = self.thumbnail_cache.get(&key) {
-            return Some(image.clone());
+            let image = image.clone();
+            thumbnail_order_touch(&mut self.thumbnail_cache_order, &key);
+            return Some(image);
         }
         if self.thumbnail_pending.contains(&key) || self.thumbnail_failed.contains(&key) {
             return None;
         }
         let format = preview::image_format_for_name(&entry.name_text)?;
         let path = entry.path.clone();
+        let generation = self.thumbnail_generation;
         self.thumbnail_pending.insert(key.clone());
         let background = cx.background_spawn(async move {
             preview::read_image_preview(&path, format, preview::MAX_IMAGE_BYTES)
@@ -8833,21 +8923,29 @@ impl Explorer {
             let result = background.await;
             let _ = this.update(cx, |this, cx| {
                 this.thumbnail_pending.remove(&key);
+                if generation != this.thumbnail_generation {
+                    return;
+                }
                 match result {
                     Ok(image) => {
-                        if this.thumbnail_cache.len() >= MAX_THUMBNAIL_CACHE_ENTRIES {
-                            for (_, cached) in this.thumbnail_cache.drain() {
-                                cached.remove_asset(cx);
-                            }
-                            this.thumbnail_failed.clear();
-                        }
-                        this.thumbnail_cache.insert(
+                        let displaced = thumbnail_cache_insert_bounded(
+                            &mut this.thumbnail_cache,
+                            &mut this.thumbnail_cache_order,
                             key,
                             Arc::new(gpui_kit::Image::from_bytes(image.format, image.bytes)),
+                            MAX_THUMBNAIL_CACHE_ENTRIES,
                         );
+                        for cached in displaced {
+                            cached.remove_asset(cx);
+                        }
                     }
                     Err(_) => {
-                        this.thumbnail_failed.insert(key);
+                        thumbnail_failed_insert_bounded(
+                            &mut this.thumbnail_failed,
+                            &mut this.thumbnail_failed_order,
+                            key,
+                            MAX_THUMBNAIL_FAILED_ENTRIES,
+                        );
                     }
                 }
                 cx.notify();
@@ -14269,6 +14367,9 @@ impl SettingsUiHost for Explorer {
                     cx.notify();
                     return;
                 }
+                if !self.settings.show_thumbnails {
+                    self.clear_thumbnail_caches(cx);
+                }
                 let keep = self.selected_entry().map(|entry| entry.path.clone());
                 if self.view == ViewSource::Search {
                     // AX19: a theme-only save does not change the result set or
@@ -16466,6 +16567,56 @@ mod tests {
         assert_eq!(thumbnail_key(&a), thumbnail_key(&b));
         a.size += 1;
         assert_ne!(thumbnail_key(&a), thumbnail_key(&b));
+    }
+
+    #[test]
+    fn thumbnail_cache_evicts_only_the_least_recently_used_entry() {
+        use super::{
+            thumbnail_cache_insert_bounded, thumbnail_failed_insert_bounded, thumbnail_order_touch,
+            ThumbnailKey, MAX_THUMBNAIL_FAILED_ENTRIES,
+        };
+        let key = |name: &str| ThumbnailKey {
+            path: PathBuf::from(format!("/tmp/{name}.png")),
+            size: 1,
+            modified: None,
+        };
+        let mut cache: std::collections::HashMap<ThumbnailKey, u32> =
+            std::collections::HashMap::new();
+        let mut order: std::collections::VecDeque<ThumbnailKey> = std::collections::VecDeque::new();
+        assert!(thumbnail_cache_insert_bounded(&mut cache, &mut order, key("a"), 1, 2).is_empty());
+        assert!(thumbnail_cache_insert_bounded(&mut cache, &mut order, key("b"), 2, 2).is_empty());
+        // A hit promotes `a`, so inserting `c` evicts only `b` (no full drain).
+        thumbnail_order_touch(&mut order, &key("a"));
+        let displaced = thumbnail_cache_insert_bounded(&mut cache, &mut order, key("c"), 3, 2);
+        assert_eq!(displaced, vec![2]);
+        assert_eq!(cache.len(), 2);
+        assert!(cache.contains_key(&key("a")) && cache.contains_key(&key("c")));
+        assert!(!cache.contains_key(&key("b")));
+        // Replacing a key reports the superseded value for asset release.
+        let displaced = thumbnail_cache_insert_bounded(&mut cache, &mut order, key("a"), 10, 2);
+        assert_eq!(displaced, vec![1]);
+
+        let mut failed: std::collections::HashSet<ThumbnailKey> = std::collections::HashSet::new();
+        let mut failed_order: std::collections::VecDeque<ThumbnailKey> =
+            std::collections::VecDeque::new();
+        for index in 0..MAX_THUMBNAIL_FAILED_ENTRIES + 1 {
+            thumbnail_failed_insert_bounded(
+                &mut failed,
+                &mut failed_order,
+                ThumbnailKey {
+                    path: PathBuf::from(format!("/tmp/f{index}.png")),
+                    size: 1,
+                    modified: None,
+                },
+                MAX_THUMBNAIL_FAILED_ENTRIES,
+            );
+        }
+        assert_eq!(failed.len(), MAX_THUMBNAIL_FAILED_ENTRIES);
+        assert!(!failed.contains(&ThumbnailKey {
+            path: PathBuf::from("/tmp/f0.png"),
+            size: 1,
+            modified: None,
+        }));
     }
 
     #[test]
