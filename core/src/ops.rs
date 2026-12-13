@@ -62,6 +62,10 @@ mod test_seams {
         /// Simulate a process crash immediately after the Unix `hard_link`
         /// publish and before unlinking the partial (BA05).
         pub static CRASH_AFTER_PUBLISH: Cell<bool> = const { Cell::new(false) };
+        /// Simulate a filesystem where `hard_link` is unsupported (e.g. FAT32/exFAT
+        /// returning `EPERM` or FUSE/SSHFS returning `EOPNOTSUPP`/`ENOSYS`).
+        #[cfg(unix)]
+        pub static FORCE_HARD_LINK_ERRNO: Cell<Option<i32>> = const { Cell::new(None) };
         /// Mutate the source between the copy and verification (BA01). The
         /// callback receives the source path so the test can rewrite it with
         /// a same-length, different-content payload.
@@ -579,7 +583,26 @@ fn copy_file_atomic(
         // 0-byte destination window: after a crash `dest` is either absent or
         // the fully written file. The temporary name is unlinked afterwards;
         // both names refer to the same inode until then (BA05).
-        match fs::hard_link(&partial, dest) {
+        // On filesystems that do not support hard links (FAT32/exFAT returning
+        // EPERM, or FUSE/SSHFS returning EOPNOTSUPP/ENOSYS), fall back to an
+        // O_EXCL (`create_new`) reservation followed by `fs::rename`.
+        let link_result = {
+            #[cfg(test)]
+            {
+                if let Some(errno) =
+                    test_seams::FORCE_HARD_LINK_ERRNO.with(|cell| cell.replace(None))
+                {
+                    Err(std::io::Error::from_raw_os_error(errno))
+                } else {
+                    fs::hard_link(&partial, dest)
+                }
+            }
+            #[cfg(not(test))]
+            {
+                fs::hard_link(&partial, dest)
+            }
+        };
+        match link_result {
             Ok(()) => {
                 #[cfg(test)]
                 if test_seams::CRASH_AFTER_PUBLISH.with(|flag| flag.replace(false)) {
@@ -592,6 +615,30 @@ fn copy_file_atomic(
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
                 let _ = fs::remove_file(&partial);
                 return Err(OpError::AlreadyExists(dest.to_path_buf()));
+            }
+            Err(error) if is_hard_link_unsupported(&error) => {
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(dest)
+                {
+                    Ok(reservation) => {
+                        drop(reservation);
+                        if let Err(rename_err) = fs::rename(&partial, dest) {
+                            let _ = fs::remove_file(dest);
+                            let _ = fs::remove_file(&partial);
+                            return Err(io_error(dest, rename_err));
+                        }
+                    }
+                    Err(reserve_err) if reserve_err.kind() == ErrorKind::AlreadyExists => {
+                        let _ = fs::remove_file(&partial);
+                        return Err(OpError::AlreadyExists(dest.to_path_buf()));
+                    }
+                    Err(reserve_err) => {
+                        let _ = fs::remove_file(&partial);
+                        return Err(io_error(dest, reserve_err));
+                    }
+                }
             }
             Err(error) => {
                 let _ = fs::remove_file(&partial);
@@ -644,6 +691,14 @@ fn copy_file_atomic(
     stats.files += 1;
     stats.bytes = base_bytes + bytes;
     Ok((bytes, digest))
+}
+
+/// Returns `true` when `fs::hard_link` failed because the target filesystem
+/// does not support hard links (FAT32/exFAT return `EPERM` = 1; FUSE/SSHFS/9p
+/// return `EOPNOTSUPP`/`ENOTSUP`/`ENOSYS`, mapped to `ErrorKind::Unsupported`).
+#[cfg(unix)]
+fn is_hard_link_unsupported(error: &std::io::Error) -> bool {
+    error.kind() == ErrorKind::Unsupported || error.raw_os_error() == Some(1)
 }
 
 /// Copy a symlink as a symlink (never follow it). On non-Unix platforms this
@@ -1361,11 +1416,21 @@ pub fn move_entry(
                 return Err(with_cleanup_failure(OpError::Cancelled, &dest, cleanup));
             }
             if let Err(remove_err) = remove_entry_safe(src) {
-                // AY01: the copy is complete but the source survived. Keeping
-                // `dest` as well leaves two copies of the same data and makes
-                // the UI treat the move as a partial failure: it retains the
-                // clipboard, so every Ctrl+V retry resolves a fresh
-                // `name (1)`, `name (2)`, … destination. Roll back only the
+                if src_is_dir {
+                    // For a directory tree, `remove_entry_safe(src)` unlinks
+                    // children one by one before failing. Rolling back `dest`
+                    // here would permanently destroy files already removed from
+                    // `src`. Preserve the verified `dest` and report the error.
+                    return Err(OpError::Io {
+                        path: src.to_path_buf(),
+                        message: format!(
+                            "コピーは完了し移動先（{}）は保護されましたが元ディレクトリを削除できませんでした: {remove_err}",
+                            dest.display()
+                        ),
+                    });
+                }
+                // AY01 (single file/symlink): `remove_entry_safe(src)` is a
+                // single unlink, so `src` survived intact. Roll back only the
                 // `dest` this fallback created and keep `src` as the single
                 // surviving copy, exactly like the copy/verify/cancel paths
                 // above. `with_cleanup_failure` preserves the original error
@@ -2963,6 +3028,145 @@ mod tests {
 
         let _ = fs::remove_dir_all(&src_dir);
         let _ = fs::remove_dir_all(&dest_dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn move_entry_crosses_devices_directory_partial_removal_preserves_dest() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let Some(dest_dir) = exdev_shm_dest_dir("move-dir-preserve") else {
+            return;
+        };
+        let src_parent = scratch("exdev-src-dir-preserve");
+        let bundle = src_parent.join("bundle");
+        let locked = bundle.join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        // `a.txt` sorts before `locked/`, so `remove_entry_safe` deletes
+        // `a.txt` first and then fails when attempting to unlink `locked/b.txt`.
+        write(&bundle.join("a.txt"), b"already unlinked from src");
+        write(&locked.join("b.txt"), b"stuck inside read-only subdir");
+
+        struct RestoreMode(PathBuf, u32);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+            }
+        }
+        let original_mode = fs::metadata(&locked).unwrap().permissions().mode();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let restore_mode = RestoreMode(locked.clone(), original_mode);
+
+        let err = move_entry(
+            &bundle,
+            &dest_dir,
+            ConflictPolicy::Fail,
+            &CancelFlag::new(),
+            |_| {},
+        )
+        .expect_err("partial directory source removal must return an error");
+        assert!(
+            err.to_string().contains("保護されました"),
+            "error should report that dest was preserved: {err}"
+        );
+        // `a.txt` was removed from `src` before the failure; `dest` MUST keep
+        // the complete verified copy so no data is lost.
+        assert!(!bundle.join("a.txt").exists());
+        let moved_bundle = dest_dir.join("bundle");
+        assert_eq!(
+            fs::read(moved_bundle.join("a.txt")).unwrap(),
+            b"already unlinked from src"
+        );
+        assert_eq!(
+            fs::read(moved_bundle.join("locked/b.txt")).unwrap(),
+            b"stuck inside read-only subdir"
+        );
+
+        drop(restore_mode);
+        let _ = fs::remove_dir_all(&src_parent);
+        let _ = fs::remove_dir_all(&dest_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_file_atomic_falls_back_when_hard_link_unsupported() {
+        let src_dir = scratch("hardlink-fallback-src");
+        let dest_dir = scratch("hardlink-fallback-dst");
+        let src_a = src_dir.join("fat32.bin");
+        let src_b = src_dir.join("sshfs.bin");
+        write(&src_a, b"fat32 payload");
+        write(&src_b, b"sshfs payload");
+
+        // EPERM (raw 1 on Unix) — typical FAT32/exFAT response to link(2).
+        test_seams::FORCE_HARD_LINK_ERRNO.with(|cell| cell.set(Some(1)));
+        let stats_a = copy_entry(
+            &src_a,
+            &dest_dir,
+            ConflictPolicy::Fail,
+            &CancelFlag::new(),
+            |_| {},
+        )
+        .expect("EPERM from hard_link must fall back to O_EXCL + rename");
+        assert_eq!(stats_a.files, 1);
+        assert_eq!(
+            fs::read(dest_dir.join("fat32.bin")).unwrap(),
+            b"fat32 payload"
+        );
+
+        // EOPNOTSUPP (95 on Linux, 45 on macOS) — FUSE/SSHFS response.
+        #[cfg(target_os = "linux")]
+        let eopnotsupp = 95;
+        #[cfg(target_os = "macos")]
+        let eopnotsupp = 45;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let eopnotsupp = 1;
+        test_seams::FORCE_HARD_LINK_ERRNO.with(|cell| cell.set(Some(eopnotsupp)));
+        let stats_b = copy_entry(
+            &src_b,
+            &dest_dir,
+            ConflictPolicy::Fail,
+            &CancelFlag::new(),
+            |_| {},
+        )
+        .expect("EOPNOTSUPP from hard_link must fall back to O_EXCL + rename");
+        assert_eq!(stats_b.files, 1);
+        assert_eq!(
+            fs::read(dest_dir.join("sshfs.bin")).unwrap(),
+            b"sshfs payload"
+        );
+
+        // No `.partial-*` files should remain in dest_dir.
+        let names: Vec<String> = fs::read_dir(&dest_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.starts_with(".gfe-partial-")),
+            "no partial files should remain: {names:?}"
+        );
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dest_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_file_atomic_fallback_protects_existing_destination() {
+        let dir = scratch("hardlink-fallback-eexist");
+        let src = dir.join("src.txt");
+        let dest = dir.join("dest.txt");
+        write(&src, b"new content");
+        write(&dest, b"pre-existing content");
+
+        test_seams::FORCE_HARD_LINK_ERRNO.with(|cell| cell.set(Some(1)));
+        let mut stats = OpStats::default();
+        let mut progress = |_| {};
+        let err = copy_file_atomic(&src, &dest, &CancelFlag::new(), &mut stats, &mut progress)
+            .expect_err("O_EXCL fallback must refuse to overwrite existing dest");
+        assert!(matches!(err, OpError::AlreadyExists(_)));
+        assert_eq!(fs::read(&dest).unwrap(), b"pre-existing content");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
