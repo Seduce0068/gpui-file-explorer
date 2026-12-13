@@ -1480,8 +1480,15 @@ pub fn rename_entry(src: &Path, new_name: &str) -> Result<PathBuf, OpError> {
         // `canonicalize` fails for a dangling symlink, so fall back to inode
         // identity on Unix; Windows keeps the canonicalize path (its
         // case-insensitive FS is covered there and symlink metadata differs).
+        // Only a case-only name change can hit this path: two distinct hard
+        // links in the same directory share `(dev, ino)` and must still be
+        // rejected as `AlreadyExists` rather than overwritten.
+        let case_only_name = src
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|src_name| src_name.to_lowercase() == new_name.to_lowercase());
         #[cfg(unix)]
-        let same_file = {
+        let same_file = case_only_name && {
             use std::os::unix::fs::MetadataExt;
             match (fs::symlink_metadata(src), fs::symlink_metadata(&target)) {
                 (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
@@ -1489,10 +1496,11 @@ pub fn rename_entry(src: &Path, new_name: &str) -> Result<PathBuf, OpError> {
             }
         };
         #[cfg(not(unix))]
-        let same_file = fs::canonicalize(src)
-            .ok()
-            .zip(fs::canonicalize(&target).ok())
-            .is_some_and(|(a, b)| a == b);
+        let same_file = case_only_name
+            && fs::canonicalize(src)
+                .ok()
+                .zip(fs::canonicalize(&target).ok())
+                .is_some_and(|(a, b)| a == b);
         if !same_file {
             return Err(OpError::AlreadyExists(target));
         }
@@ -2450,6 +2458,35 @@ mod tests {
             !src.is_symlink() && !src.exists(),
             "the source dirent must have moved to the new name"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_entry_refuses_overwrite_of_distinct_hard_link() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = scratch("rename-hardlink");
+        let src = dir.join("alpha.txt");
+        let other = dir.join("beta.txt");
+        write(&src, b"shared");
+        fs::hard_link(&src, &other).unwrap();
+
+        let src_meta = fs::symlink_metadata(&src).unwrap();
+        let other_meta = fs::symlink_metadata(&other).unwrap();
+        assert_eq!(
+            (src_meta.dev(), src_meta.ino()),
+            (other_meta.dev(), other_meta.ino()),
+            "fixture must share one inode across two different names"
+        );
+
+        let err = rename_entry(&src, "beta.txt").unwrap_err();
+        assert!(
+            matches!(err, OpError::AlreadyExists(ref p) if p == &other),
+            "distinct hard link must not be treated as a case-only rename: {err:?}"
+        );
+        assert_eq!(fs::read(&src).unwrap(), b"shared");
+        assert_eq!(fs::read(&other).unwrap(), b"shared");
         let _ = fs::remove_dir_all(&dir);
     }
 
