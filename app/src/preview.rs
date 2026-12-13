@@ -365,7 +365,7 @@ pub fn image_format_for_name(name: &str) -> Option<ImageFormat> {
 }
 
 /// Pure, I/O-free decision for NW09 list/grid thumbnails: may this entry be
-/// rendered with `gpui_kit::img(path)` instead of a generic file icon?
+/// given a thumbnail load instead of a generic file icon?
 ///
 /// The allowlist is [`image_format_for_name`], i.e. the same extensions the
 /// existing decoder handles; `.heic` / `.psd` are image *kinds* according to
@@ -374,14 +374,15 @@ pub fn image_format_for_name(name: &str) -> Option<ImageFormat> {
 /// `Unknown` even though this module and `gpui_kit::img` support them, so it is
 /// deliberately not used as a gate here (follow-up: align the icon mapping).
 /// Symlinks are refused just like in [`read_image_preview`], so a thumbnail
-/// never reads through a link. `entry_is_file` must come from a metadata stat
-/// that rejects FIFOs/sockets/devices: `gpui_kit::img` reads path resources with
-/// an unbounded `fs::read`, which never returns for a pipe named `*.png` even
-/// when its reported length is `0`. Content is not sniffed: that needs bytes
-/// and hence fs I/O. `gpui_kit::img` detects the format asynchronously and
-/// calls `.with_fallback(...)` if the contents do not match the extension,
-/// leaving the ordinary icon visible. The caller also checks the entry size
-/// against [`MAX_IMAGE_BYTES`] before using this helper's result.
+/// never reads through a link. `entry_is_file` is the regular-file flag cached
+/// on the entry at construction (built from a metadata stat that rejects
+/// FIFOs/sockets/devices); it must come from that cached value, never a fresh
+/// stat in the renderer. This helper is only the cheap pre-filter: the bytes
+/// actually rendered are loaded through [`read_image_preview`] (byte cap,
+/// `O_NOFOLLOW` open, sniffed format, declared-dimension pixel cap with
+/// fail-closed raster headers) and cached by the caller, never through an
+/// unbounded path read. The caller also checks the entry size against
+/// [`MAX_IMAGE_BYTES`] before using this helper's result.
 pub fn is_thumbnailable(name: &str, entry_is_symlink: bool, entry_is_file: bool) -> bool {
     !entry_is_symlink && entry_is_file && image_format_for_name(name).is_some()
 }
@@ -444,6 +445,50 @@ fn bytes_exceed_limit(len: u64, max_bytes: u64) -> bool {
     len > max_bytes
 }
 
+/// Open `path` for reading without following a symlink at the final
+/// component (Unix `O_NOFOLLOW | O_NONBLOCK`), then verify the opened
+/// descriptor itself with `fstat`.
+///
+/// The preceding `symlink_metadata` check in the readers is a TOCTOU race on
+/// its own: a symlink swapped in between the check and the open would be
+/// followed by a plain `File::open`. `O_NOFOLLOW` makes the open itself fail
+/// for a link, and the error is reclassified against a fresh `lstat` so the
+/// user still sees the symlink refusal instead of a raw `ELOOP`.
+/// `O_NONBLOCK` keeps a FIFO swapped in after the `lstat` from blocking the
+/// open forever: the open succeeds at once and the `fstat` below rejects
+/// anything that is not a regular file, so a regular-file-to-FIFO swap
+/// between the path check and the read is refused rather than read.
+/// Non-Unix platforms have no `O_NOFOLLOW` in `std`; they keep the `lstat`
+/// check plus the same `fstat` regular-file verification.
+fn open_refusing_symlink(path: &Path) -> Result<std::fs::File, String> {
+    #[cfg(unix)]
+    let opened = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+    };
+    #[cfg(not(unix))]
+    let opened = std::fs::File::open(path);
+    let file = opened.map_err(|error| {
+        if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            STATUS_SYMLINK_NO_PREVIEW.to_string()
+        } else {
+            format!("開けません: {error}")
+        }
+    })?;
+    // The fd pins the inode that was actually opened, so this `fstat`
+    // cannot be raced by a later path swap the way a path-based stat can.
+    let opened_metadata = file
+        .metadata()
+        .map_err(|error| format!("読めません: {error}"))?;
+    if !opened_metadata.is_file() {
+        return Err("ファイルではありません".to_string());
+    }
+    Ok(file)
+}
+
 /// Compose the user-visible error for an image over the byte limit.
 ///
 /// Shared by the pre-read and post-read guards so both speak with one voice,
@@ -477,7 +522,19 @@ pub fn read_image_preview(
         return Err(image_too_large_error(max_bytes));
     }
     // `metadata.len()` can lie on pseudo filesystems; cap the actual read too.
-    let file = std::fs::File::open(path).map_err(|error| format!("開けません: {error}"))?;
+    // The open refuses a symlink at the final component (O_NOFOLLOW on Unix),
+    // closing the race between the lstat check above and the read.
+    let file = open_refusing_symlink(path)?;
+    // Re-verify the size limit on the opened descriptor (`fstat`), not the
+    // path: a file swapped in after the `lstat` above is judged by the inode
+    // that is actually about to be read.
+    let opened_len = file
+        .metadata()
+        .map_err(|error| format!("読めません: {error}"))?
+        .len();
+    if bytes_exceed_limit(opened_len, max_bytes) {
+        return Err(image_too_large_error(max_bytes));
+    }
     let mut bytes = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -487,14 +544,28 @@ pub fn read_image_preview(
     }
     match sniff_image_format(&bytes) {
         Some(format) => {
-            // BC11: the guard is format-agnostic. A 100000x100000 JPEG/WebP/
-            // GIF header must be rejected just like the PNG bomb case.
-            if let Some(dims) = declared_dimensions(&bytes) {
-                if pixels_exceed_limit(dims.width, dims.height) {
-                    return Err(format!(
-                        "画像のピクセル数が大きすぎます（{}x{}、上限 {MAX_IMAGE_PIXELS}）",
-                        dims.width, dims.height
-                    ));
+            if format != ImageFormat::Svg {
+                // BC11: the guard is format-agnostic. A 100000x100000 JPEG/
+                // WebP/GIF header must be rejected just like the PNG bomb
+                // case. Fail closed when a raster header declares no size:
+                // a truncated header (`declared_dimensions` == None) must not
+                // sail past the pixel cap into the decoder. SVG is exempt
+                // because its size is not a raster dimension field.
+                match declared_dimensions(&bytes) {
+                    Some(dims) => {
+                        if pixels_exceed_limit(dims.width, dims.height) {
+                            return Err(format!(
+                                "画像のピクセル数が大きすぎます（{}x{}、上限 {MAX_IMAGE_PIXELS}）",
+                                dims.width, dims.height
+                            ));
+                        }
+                    }
+                    None => {
+                        return Err(
+                            "画像の寸法情報を確認できません（画像ヘッダーが不正または途中です）"
+                                .to_string(),
+                        );
+                    }
                 }
             }
             // Trust the content over the extension when they disagree.
@@ -527,7 +598,7 @@ pub fn read_preview(path: &Path, max_bytes: u64) -> Result<Preview, String> {
     if !link_metadata.is_file() {
         return Err("ファイルではありません".to_string());
     }
-    let file = std::fs::File::open(path).map_err(|error| format!("開けません: {error}"))?;
+    let file = open_refusing_symlink(path)?;
     let mut bytes = Vec::new();
     // BC12: read one byte past the limit and decide `truncated` from the
     // bytes actually returned. `metadata.len()` lies on pseudo filesystems
@@ -644,8 +715,8 @@ pub fn preview_key_action(key: &str, control: bool) -> PreviewKeyAction {
 mod image_tests {
     use super::{
         bytes_exceed_limit, declared_dimensions, image_format_for_name, image_too_large_error,
-        is_thumbnailable, pixels_exceed_limit, png_dimensions, read_image_preview,
-        sniff_image_format, ImageDimensions, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS,
+        is_thumbnailable, open_refusing_symlink, pixels_exceed_limit, png_dimensions,
+        read_image_preview, sniff_image_format, ImageDimensions, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS,
     };
     use gpui_kit::ImageFormat;
     use std::fs;
@@ -690,6 +761,18 @@ mod image_tests {
     }
 
     const PNG_HEADER: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+
+    /// Minimal PNG whose IHDR declares a 1x1 canvas, so the fail-closed
+    /// raster-dimension guard in `read_image_preview` accepts it. The 8-byte
+    /// signature alone now (correctly) fails closed as dimension-less.
+    fn valid_png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = PNG_HEADER.to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes
+    }
 
     #[test]
     fn thumbnail_decision_accepts_decodable_image_names_only() {
@@ -868,10 +951,10 @@ mod image_tests {
         let dir = scratch("mismatch");
         // A PNG that claims to be a .jpg.
         let path = dir.join("actually-png.jpg");
-        fs::write(&path, PNG_HEADER).unwrap();
+        fs::write(&path, valid_png(1, 1)).unwrap();
         let read = read_image_preview(&path, ImageFormat::Jpeg, MAX_IMAGE_BYTES).unwrap();
         assert_eq!(read.format, ImageFormat::Png);
-        assert_eq!(read.bytes.len(), 8);
+        assert_eq!(read.bytes.len(), valid_png(1, 1).len());
 
         // A text file that claims to be an image.
         let fake = dir.join("not-an-image.png");
@@ -884,13 +967,13 @@ mod image_tests {
     fn reads_within_limit_and_rejects_oversized() {
         let dir = scratch("limit");
         let path = dir.join("a.png");
-        fs::write(&path, PNG_HEADER).unwrap();
+        fs::write(&path, valid_png(1, 1)).unwrap();
         assert_eq!(
             read_image_preview(&path, ImageFormat::Png, MAX_IMAGE_BYTES)
                 .unwrap()
                 .bytes
                 .len(),
-            8
+            valid_png(1, 1).len()
         );
 
         let big = dir.join("big.png");
@@ -905,15 +988,45 @@ mod image_tests {
     fn reads_image_at_exact_limit() {
         let dir = scratch("exact-limit");
         let path = dir.join("exact.png");
-        fs::write(&path, PNG_HEADER).unwrap(); // exactly 8 bytes
-        let read = read_image_preview(&path, ImageFormat::Png, 8).unwrap();
-        assert_eq!(read.bytes.len(), 8);
+        let png = valid_png(1, 1);
+        let exact = png.len() as u64;
+        fs::write(&path, &png).unwrap();
+        let read = read_image_preview(&path, ImageFormat::Png, exact).unwrap();
+        assert_eq!(read.bytes.len() as u64, exact);
         // One byte below the real size trips the *pre-read* guard here:
-        // `metadata.len()` (8) is already greater than `max_bytes` (7), so the
-        // file is rejected before any bytes are read. The post-read guard uses
+        // `metadata.len()` is already greater than `max_bytes`, so the file
+        // is rejected before any bytes are read. The post-read guard uses
         // the same predicate and is covered directly by `bytes_exceed_limit`.
-        let error = read_image_preview(&path, ImageFormat::Png, 7).unwrap_err();
+        let error = read_image_preview(&path, ImageFormat::Png, exact - 1).unwrap_err();
         assert!(error.contains("画像が大きすぎます"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn raster_without_declared_dimensions_fails_closed() {
+        // #45: a raster file whose header declares no dimensions (truncated
+        // PNG signature only, truncated GIF header) must be refused instead
+        // of reaching the decoder past the pixel cap.
+        let dir = scratch("dimensionless");
+        let png_path = dir.join("truncated.png");
+        fs::write(&png_path, PNG_HEADER).unwrap();
+        let error = read_image_preview(&png_path, ImageFormat::Png, MAX_IMAGE_BYTES).unwrap_err();
+        assert!(error.contains("寸法情報を確認できません"), "{error}");
+
+        let gif_path = dir.join("truncated.gif");
+        fs::write(&gif_path, b"GIF89a").unwrap();
+        let error = read_image_preview(&gif_path, ImageFormat::Gif, MAX_IMAGE_BYTES).unwrap_err();
+        assert!(error.contains("寸法情報を確認できません"), "{error}");
+
+        // SVG carries no raster dimension field and stays readable.
+        let svg_path = dir.join("vector.svg");
+        fs::write(
+            &svg_path,
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>"#,
+        )
+        .unwrap();
+        let read = read_image_preview(&svg_path, ImageFormat::Svg, MAX_IMAGE_BYTES).unwrap();
+        assert_eq!(read.format, ImageFormat::Svg);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1351,7 +1464,7 @@ mod image_tests {
     fn refuses_symlinks_and_missing_files() {
         let dir = scratch("types");
         let file = dir.join("real.png");
-        fs::write(&file, PNG_HEADER).unwrap();
+        fs::write(&file, valid_png(1, 1)).unwrap();
         #[cfg(unix)]
         {
             let link = dir.join("link.png");
@@ -1363,6 +1476,50 @@ mod image_tests {
         );
         let error = read_image_preview(&dir, ImageFormat::Png, MAX_IMAGE_BYTES).unwrap_err();
         assert_eq!(error, "ファイルではありません");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_refusing_symlink_verifies_the_opened_file() {
+        let dir = scratch("open-refusing");
+        let file = dir.join("real.png");
+        fs::write(&file, valid_png(1, 1)).unwrap();
+        let opened = open_refusing_symlink(&file).unwrap();
+        assert!(opened.metadata().unwrap().is_file());
+        drop(opened);
+        // Directories open successfully on Unix but `fstat` refuses them.
+        assert_eq!(
+            open_refusing_symlink(&dir).unwrap_err(),
+            "ファイルではありません"
+        );
+        assert!(open_refusing_symlink(&dir.join("nope.png")).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.png");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert_eq!(
+                open_refusing_symlink(&link).unwrap_err(),
+                crate::strings::STATUS_SYMLINK_NO_PREVIEW
+            );
+            // A FIFO must be refused by the opened-descriptor check instead
+            // of blocking the open: this test completing at all proves
+            // `O_NONBLOCK` + `fstat` rejected it without waiting for a writer.
+            let fifo = dir.join("pipe.png");
+            let created = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .is_ok_and(|status| status.success());
+            if created {
+                assert_eq!(
+                    open_refusing_symlink(&fifo).unwrap_err(),
+                    "ファイルではありません"
+                );
+                assert_eq!(
+                    read_image_preview(&fifo, ImageFormat::Png, MAX_IMAGE_BYTES).unwrap_err(),
+                    "ファイルではありません"
+                );
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }
@@ -1514,6 +1671,7 @@ mod workflow_tests {
             sort_key: name.to_lowercase(),
             path: PathBuf::from(format!("/work/{name}")),
             is_dir,
+            is_file: false,
             is_symlink,
             size: 1,
             modified: None,

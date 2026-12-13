@@ -168,6 +168,7 @@ pub fn entries_from_items(items: &[TrashItem]) -> Vec<Entry> {
                 sort_key: item.name.to_string_lossy().to_lowercase(),
                 path: PathBuf::from(&item.id),
                 is_dir: false,
+                is_file: false,
                 is_symlink: false,
                 size: 0,
                 modified,
