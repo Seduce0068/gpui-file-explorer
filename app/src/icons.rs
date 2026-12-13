@@ -136,6 +136,7 @@ mod tests {
             sort_key: name.to_lowercase(),
             path: PathBuf::from("/tmp").join(name),
             is_dir,
+            is_file: false,
             is_symlink,
             size: 0,
             modified: Some(SystemTime::UNIX_EPOCH),

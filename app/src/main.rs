@@ -2570,21 +2570,122 @@ enum ViewSource {
     Search,
 }
 
+/// Lightweight per-row drag payload (#45).
+///
+/// The previous payload was a cloned `Vec<PathBuf>` of the whole selection
+/// built for every rendered row (O(visible x selected)). This payload stores
+/// only the dragged row plus a weak handle back to the window, and resolves
+/// the selection at drag/drop time through
+/// [`Explorer::batch_paths_for_row`], so rendering stays O(1) per row.
+struct RowDragPaths {
+    row_path: PathBuf,
+    entity: WeakEntity<Explorer>,
+}
+
+impl RowDragPaths {
+    fn resolve(&self, cx: &mut App) -> Vec<PathBuf> {
+        self.entity
+            .update(cx, |this, _cx| this.batch_paths_for_row(&self.row_path))
+            .unwrap_or_else(|_| vec![self.row_path.clone()])
+    }
+}
+
+/// Identity of a verified thumbnail cache entry: the file version it was read
+/// from, taken from the cached `Entry` fields so a rewrite (size/mtime change)
+/// misses the cache and reloads instead of serving stale bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ThumbnailKey {
+    path: PathBuf,
+    size: u64,
+    modified: Option<SystemTime>,
+}
+
+fn thumbnail_key(entry: &Entry) -> ThumbnailKey {
+    ThumbnailKey {
+        path: entry.path.clone(),
+        size: entry.size,
+        modified: entry.modified,
+    }
+}
+
+/// Upper bound on verified thumbnail images kept in memory. Reaching it
+/// evicts only the least-recently-used entries (with asset release) instead
+/// of growing unbounded; draining the whole cache would make a directory
+/// with more images than the bound reload every thumbnail on each render.
+const MAX_THUMBNAIL_CACHE_ENTRIES: usize = 128;
+/// Upper bound on remembered failed thumbnail loads, evicting the oldest
+/// remembered failure first so the set cannot grow without bound either.
+const MAX_THUMBNAIL_FAILED_ENTRIES: usize = 256;
+
+/// Move `key` to the most-recently-used end of `order`.
+fn thumbnail_order_touch(order: &mut std::collections::VecDeque<ThumbnailKey>, key: &ThumbnailKey) {
+    if let Some(position) = order.iter().position(|candidate| candidate == key) {
+        order.remove(position);
+    }
+    order.push_back(key.clone());
+}
+
+/// Insert into a thumbnail cache bounded to `max_entries`, evicting the
+/// least-recently-used entries beyond the bound. Returns every displaced
+/// value (evicted entries plus a replaced value for the same key) so the
+/// caller can release their GPUI assets.
+fn thumbnail_cache_insert_bounded<V>(
+    cache: &mut std::collections::HashMap<ThumbnailKey, V>,
+    order: &mut std::collections::VecDeque<ThumbnailKey>,
+    key: ThumbnailKey,
+    value: V,
+    max_entries: usize,
+) -> Vec<V> {
+    let mut displaced = Vec::new();
+    if let Some(replaced) = cache.insert(key.clone(), value) {
+        displaced.push(replaced);
+    }
+    thumbnail_order_touch(order, &key);
+    while cache.len() > max_entries {
+        let Some(oldest) = order.pop_front() else {
+            break;
+        };
+        if let Some(evicted) = cache.remove(&oldest) {
+            displaced.push(evicted);
+        }
+    }
+    displaced
+}
+
+/// Remember a failed thumbnail load, bounded to `max_entries` with the
+/// oldest remembered failure evicted first.
+fn thumbnail_failed_insert_bounded(
+    failed: &mut std::collections::HashSet<ThumbnailKey>,
+    order: &mut std::collections::VecDeque<ThumbnailKey>,
+    key: ThumbnailKey,
+    max_entries: usize,
+) {
+    failed.insert(key.clone());
+    thumbnail_order_touch(order, &key);
+    while failed.len() > max_entries {
+        let Some(oldest) = order.pop_front() else {
+            break;
+        };
+        failed.remove(&oldest);
+    }
+}
+
 /// Whether an entry may render a thumbnail in the list or grid.
 ///
 /// Pure and shared by both row renderers so the 8 MiB read guard and the
-/// symlink refusal from `preview.rs` cannot drift between them. `gpui_kit::img`
-/// loads path resources with an unbounded `fs::read`, so the size cap must stay
-/// ahead of the extension check; trash ids are not real image paths at all.
-/// The metadata stat (`Entry::is_file`) runs last so only image-like rows pay
-/// for it: a FIFO/socket named `*.png` reports size 0 and must still be refused
-/// before the unbounded path read.
+/// symlink refusal from `preview.rs` cannot drift between them. Eligibility
+/// is only the cheap pre-filter: the rendered bytes come from the verified
+/// thumbnail cache (`Explorer::thumbnail_image_for`), which loads through
+/// `preview::read_image_preview`, never an unbounded path read. Trash ids are
+/// not real image paths at all. `entry.is_file` is the regular-file flag
+/// cached on the entry at construction, so rendering performs no stat: a
+/// FIFO/socket named `*.png` (size 0) was already classified at scan time.
 fn thumbnail_eligible(show_thumbnails: bool, view: ViewSource, entry: &Entry) -> bool {
     show_thumbnails
         && view != ViewSource::Trash
         && !entry.is_dir
         && entry.size <= preview::MAX_IMAGE_BYTES
-        && preview::is_thumbnailable(&entry.name_text, entry.is_symlink, entry.is_file())
+        && preview::is_thumbnailable(&entry.name_text, entry.is_symlink, entry.is_file)
 }
 
 /// Only the *second* click activates a row. GPUI reports `click_count()` as
@@ -3964,6 +4065,22 @@ struct Explorer {
     focus_list_on_next_render: bool,
     /// Development-only hooks (screenshot / deterministic smoke tests).
     debug: DebugHooks,
+    /// Verified thumbnail images keyed by file version (#45). Bytes enter
+    /// only via `preview::read_image_preview` on the background executor.
+    thumbnail_cache: std::collections::HashMap<ThumbnailKey, Arc<gpui_kit::Image>>,
+    /// Least-to-most-recently-used order of `thumbnail_cache` keys, kept in
+    /// sync with it so eviction drops only the oldest entry.
+    thumbnail_cache_order: std::collections::VecDeque<ThumbnailKey>,
+    /// Thumbnail loads currently in flight (deduplicates spawns per key).
+    thumbnail_pending: std::collections::HashSet<ThumbnailKey>,
+    /// File versions whose verified load already failed; the row keeps the
+    /// generic icon until the file version (size/mtime) changes.
+    thumbnail_failed: std::collections::HashSet<ThumbnailKey>,
+    /// Oldest-to-newest order of `thumbnail_failed` keys for bounded eviction.
+    thumbnail_failed_order: std::collections::VecDeque<ThumbnailKey>,
+    /// Bumped whenever the caches are cleared (directory move, thumbnails
+    /// turned off); loads started before the bump are discarded on arrival.
+    thumbnail_generation: u64,
 }
 
 /// The subset of development env hooks that mutate freshly loaded settings.
@@ -4214,6 +4331,7 @@ mod column_prefs_helpers_tests {
             sort_key: "notes.txt".to_owned(),
             path: PathBuf::from("/tmp/notes.txt"),
             is_dir: false,
+            is_file: false,
             is_symlink: false,
             size: 2048,
             modified: Some(SystemTime::UNIX_EPOCH),
@@ -4362,6 +4480,7 @@ mod column_prefs_helpers_tests {
         assert_eq!(trash[2], "-");
         let dir = Entry {
             is_dir: true,
+            is_file: false,
             ..entry.clone()
         };
         let dir_texts = row_column_texts(&dir, ViewSource::Directory, &dir.name_text, &columns);
@@ -4607,6 +4726,12 @@ impl Explorer {
             sidebar_forced_open: false,
             focus_list_on_next_render: false,
             debug,
+            thumbnail_cache: std::collections::HashMap::new(),
+            thumbnail_cache_order: std::collections::VecDeque::new(),
+            thumbnail_pending: std::collections::HashSet::new(),
+            thumbnail_failed: std::collections::HashSet::new(),
+            thumbnail_failed_order: std::collections::VecDeque::new(),
+            thumbnail_generation: 0,
         };
 
         // Remember the directory we actually started in (also proves the
@@ -5703,6 +5828,7 @@ impl Explorer {
         // ephemeral session `save()` reports success without writing, and the
         // caller must see the dedicated notice (J01).
         self.status = settings_write_status(&self.settings, saved, true, String::new());
+        self.clear_thumbnail_caches(cx);
         self.reload(cx);
         saved
     }
@@ -5974,6 +6100,7 @@ impl Explorer {
         // skipped write (read-only / ephemeral session) instead of staying
         // silent (J01).
         self.status = settings_write_status(&self.settings, saved, true, String::new());
+        self.clear_thumbnail_caches(cx);
         self.reload(cx);
     }
 
@@ -6233,6 +6360,17 @@ impl Explorer {
 
     fn select_last(&mut self, extend: bool, cx: &mut Context<Self>) {
         self.select_with_modifiers(last_index(self.entries.len()), false, extend, cx);
+    }
+
+    /// Paths a row's context menu / drag should act on, resolved at event
+    /// time (#45): the whole selection when the row is part of it, otherwise
+    /// just the row. Rendering must never build this per row.
+    fn batch_paths_for_row(&self, row_path: &Path) -> Vec<PathBuf> {
+        if self.selection.contains(row_path) {
+            self.selection.paths().to_vec()
+        } else {
+            vec![row_path.to_path_buf()]
+        }
     }
 
     /// Paths an action (copy/cut/trash) should apply to: the multi-selection
@@ -7893,9 +8031,10 @@ impl Explorer {
                 this.drop_external_into(external.clone(), paths.paths().to_vec(), cx);
             },
         ))
-        .on_drop::<Vec<PathBuf>>(cx.listener(
-            move |this, paths: &Vec<PathBuf>, _window, cx| {
-                this.drop_internal_into(paths.clone(), target.clone(), cx);
+        .on_drop::<RowDragPaths>(cx.listener(
+            move |this, paths: &RowDragPaths, _window, cx| {
+                let resolved = this.batch_paths_for_row(&paths.row_path);
+                this.drop_internal_into(resolved, target.clone(), cx);
             },
         ))
     }
@@ -8732,6 +8871,88 @@ impl Explorer {
         let path = entry.path.clone();
         let title = entry.name_text.clone();
         self.open_preview(path, title, cx);
+    }
+
+    /// Release every verified thumbnail (with asset eviction) and forget
+    /// remembered failures. Called when the directory changes and when
+    /// thumbnails are turned off; the generation bump makes loads still in
+    /// flight for the old listing discard their result instead of
+    /// repopulating a cache that was just cleared.
+    fn clear_thumbnail_caches(&mut self, cx: &mut Context<Self>) {
+        self.thumbnail_generation = self.thumbnail_generation.wrapping_add(1);
+        self.thumbnail_pending.clear();
+        self.thumbnail_failed.clear();
+        self.thumbnail_failed_order.clear();
+        self.thumbnail_cache_order.clear();
+        for (_, cached) in self.thumbnail_cache.drain() {
+            cached.remove_asset(cx);
+        }
+    }
+
+    /// Verified thumbnail for `entry` (#45), or `None` while loading/failed
+    /// (the row then renders its generic icon fallback).
+    ///
+    /// First sight of a file version spawns one background load through
+    /// `preview::read_image_preview` — the path that enforces the byte cap,
+    /// the `O_NOFOLLOW` open, content sniffing and the declared-dimension
+    /// pixel cap (fail-closed for rasters) — and caches the decoded-ready
+    /// image by [`ThumbnailKey`]. Rendering itself performs no file I/O and
+    /// no stat, and never hands the path to an unbounded path loader.
+    fn thumbnail_image_for(
+        &mut self,
+        entry: &Entry,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<gpui_kit::Image>> {
+        let key = thumbnail_key(entry);
+        if let Some(image) = self.thumbnail_cache.get(&key) {
+            let image = image.clone();
+            thumbnail_order_touch(&mut self.thumbnail_cache_order, &key);
+            return Some(image);
+        }
+        if self.thumbnail_pending.contains(&key) || self.thumbnail_failed.contains(&key) {
+            return None;
+        }
+        let format = preview::image_format_for_name(&entry.name_text)?;
+        let path = entry.path.clone();
+        let generation = self.thumbnail_generation;
+        self.thumbnail_pending.insert(key.clone());
+        let background = cx.background_spawn(async move {
+            preview::read_image_preview(&path, format, preview::MAX_IMAGE_BYTES)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = background.await;
+            let _ = this.update(cx, |this, cx| {
+                this.thumbnail_pending.remove(&key);
+                if generation != this.thumbnail_generation {
+                    return;
+                }
+                match result {
+                    Ok(image) => {
+                        let displaced = thumbnail_cache_insert_bounded(
+                            &mut this.thumbnail_cache,
+                            &mut this.thumbnail_cache_order,
+                            key,
+                            Arc::new(gpui_kit::Image::from_bytes(image.format, image.bytes)),
+                            MAX_THUMBNAIL_CACHE_ENTRIES,
+                        );
+                        for cached in displaced {
+                            cached.remove_asset(cx);
+                        }
+                    }
+                    Err(_) => {
+                        thumbnail_failed_insert_bounded(
+                            &mut this.thumbnail_failed,
+                            &mut this.thumbnail_failed_order,
+                            key,
+                            MAX_THUMBNAIL_FAILED_ENTRIES,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        None
     }
 
     /// Read a text or image preview on the background executor (bounded,
@@ -11499,17 +11720,21 @@ impl Explorer {
         entity: Entity<Self>,
         path: PathBuf,
         is_dir: bool,
-        batch_paths: Vec<PathBuf>,
         view: ViewSource,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let weak = entity.downgrade();
-        let batch_count = batch_paths.len();
-        let batch_suffix = if batch_count > 1 {
-            format!("（{batch_count} 件）")
-        } else {
-            String::new()
-        };
-        move |menu, _window, _menu_cx| {
+        // #45: the batch is resolved when the menu is built, not when the row
+        // rendered, so rows carry no selection-sized clone.
+        move |menu, _window, menu_cx| {
+            let batch_paths = weak
+                .update(menu_cx, |this, _cx| this.batch_paths_for_row(&path))
+                .unwrap_or_else(|_| vec![path.clone()]);
+            let batch_count = batch_paths.len();
+            let batch_suffix = if batch_count > 1 {
+                format!("（{batch_count} 件）")
+            } else {
+                String::new()
+            };
             let open_weak = weak.clone();
             let reveal_weak = weak.clone();
             let terminal_weak = weak.clone();
@@ -11747,16 +11972,20 @@ impl Explorer {
     /// Context menu for trash rows: restore only (no permanent deletion).
     fn trash_entry_menu(
         entity: Entity<Self>,
-        batch_paths: Vec<PathBuf>,
+        path: PathBuf,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let weak = entity.downgrade();
-        let count = batch_paths.len();
-        let suffix = if count > 1 {
-            format!("（{count} 件）")
-        } else {
-            String::new()
-        };
-        move |menu, _window, _menu_cx| {
+        // #45: resolve the batch when the menu is built (see `entry_menu`).
+        move |menu, _window, menu_cx| {
+            let batch_paths = weak
+                .update(menu_cx, |this, _cx| this.batch_paths_for_row(&path))
+                .unwrap_or_else(|_| vec![path.clone()]);
+            let count = batch_paths.len();
+            let suffix = if count > 1 {
+                format!("（{count} 件）")
+            } else {
+                String::new()
+            };
             let restore_weak = weak.clone();
             let targets = batch_paths.clone();
             menu.item(
@@ -12023,10 +12252,17 @@ impl Explorer {
                 }
             }
         };
-        // The size guard matters: `gpui_kit::img` loads path resources with an
-        // unbounded `fs::read`, so apply preview.rs's 8 MiB cap here. Trash ids
-        // are not real image paths and are excluded explicitly.
+        // The size guard matters: the verified load enforces preview.rs's
+        // 8 MiB cap before any bytes are read. Trash ids are not real image
+        // paths and are excluded explicitly.
         let show_thumbnail = thumbnail_eligible(this.settings.show_thumbnails, this.view, &entry);
+        // #45: verified bytes from the thumbnail cache (spawns a background
+        // load on first sight); never an unbounded path read in the renderer.
+        let thumbnail_image = if show_thumbnail {
+            this.thumbnail_image_for(&entry, cx)
+        } else {
+            None
+        };
 
         let click = cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.focus_handle.focus(window, cx);
@@ -12068,12 +12304,12 @@ impl Explorer {
             Self::open_row_in_new_tab(this, index, cx);
         });
         let entity = cx.entity();
-        let batch_paths = if this.selection.contains(&entry.path) {
-            this.selection.paths().to_vec()
-        } else {
-            vec![entry.path.clone()]
+        // #45: no selection clone per row. The drag payload and the context
+        // menu resolve the batch lazily at drag/menu time from `row_path`.
+        let drag_payload = RowDragPaths {
+            row_path: entry.path.clone(),
+            entity: entity.downgrade(),
         };
-        let drag_paths = batch_paths.clone();
         let drag_out = drag_out_enabled(this.view);
         let drop_target = if drag_out && is_dir && !entry.is_symlink {
             Some(entry.path.clone())
@@ -12081,13 +12317,12 @@ impl Explorer {
             None
         };
         let context_menu: MenuBuilder = if this.view == ViewSource::Trash {
-            Box::new(Self::trash_entry_menu(entity, batch_paths))
+            Box::new(Self::trash_entry_menu(entity, entry.path.clone()))
         } else {
             Box::new(Self::entry_menu(
                 entity,
                 entry.path.clone(),
                 is_dir,
-                batch_paths,
                 this.view,
             ))
         };
@@ -12136,10 +12371,11 @@ impl Explorer {
             .on_mouse_down(MouseButton::Right, right_click)
             .on_mouse_down(MouseButton::Middle, middle_click)
             .when(drag_out, |row| {
-                row.on_drag(drag_paths, |_paths, _, _, cx| cx.new(|_| Empty))
-                    .external_drag_payload(|paths: &Vec<PathBuf>, _window, _cx| {
+                row.on_drag(drag_payload, |_paths, _, _, cx| cx.new(|_| Empty))
+                    .external_drag_payload(|payload: &RowDragPaths, _window, cx| {
+                        let resolved = payload.resolve(cx);
                         Some(ExternalDragPayload::Files(FileDragPaths::new(
-                            paths.iter().map(|path| (path.clone(), path.is_dir())),
+                            resolved.iter().map(|path| (path.clone(), path.is_dir())),
                         )))
                     })
             })
@@ -12154,18 +12390,19 @@ impl Explorer {
                         );
                     },
                 ))
-                // Accept rows dragged from this window too. `Vec<PathBuf>`
-                // is the value `on_drag` puts on the internal drag, so a
-                // multi-selection arrives here intact (F6-33).
-                .on_drop::<Vec<PathBuf>>(cx.listener(
-                    move |this, paths: &Vec<PathBuf>, _window, cx| {
-                        this.drop_internal_into(paths.clone(), target.clone(), cx);
+                // Accept rows dragged from this window too. `RowDragPaths`
+                // is the value `on_drag` puts on the internal drag; the
+                // multi-selection is resolved at drop time (F6-33, #45).
+                .on_drop::<RowDragPaths>(cx.listener(
+                    move |this, paths: &RowDragPaths, _window, cx| {
+                        let resolved = this.batch_paths_for_row(&paths.row_path);
+                        this.drop_internal_into(resolved, target.clone(), cx);
                     },
                 ))
                 // Visualise a valid destination while either kind of drag
                 // hovers it, so the drop target is obvious before release.
                 .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(rgb(drag_blue)))
-                .drag_over::<Vec<PathBuf>>(move |style, _, _, _| style.bg(rgb(drag_blue)))
+                .drag_over::<RowDragPaths>(move |style, _, _, _| style.bg(rgb(drag_blue)))
             })
             // `.context_menu` wraps the element in `ContextMenu`, which no
             // longer exposes `tooltip`, so attach the tooltip first.
@@ -12181,13 +12418,12 @@ impl Explorer {
                     .w(px(18.0))
                     .flex()
                     .justify_center()
-                    .child(if show_thumbnail {
-                        gpui_kit::img(entry.path.as_path())
+                    .child(match thumbnail_image {
+                        Some(image) => gpui_kit::img(image)
                             .size(px(18.0))
                             .with_fallback(icon_fallback)
-                            .into_any_element()
-                    } else {
-                        icon_fallback()
+                            .into_any_element(),
+                        None => icon_fallback(),
                     }),
             );
         for ((key, width), text) in columns.into_iter().zip(column_texts) {
@@ -12349,6 +12585,13 @@ impl Explorer {
             }
         };
         let show_thumbnail = thumbnail_eligible(this.settings.show_thumbnails, this.view, &entry);
+        // #45: verified bytes from the thumbnail cache (spawns a background
+        // load on first sight); never an unbounded path read in the renderer.
+        let thumbnail_image = if show_thumbnail {
+            this.thumbnail_image_for(&entry, cx)
+        } else {
+            None
+        };
 
         let click = cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.focus_handle.focus(window, cx);
@@ -12388,12 +12631,12 @@ impl Explorer {
             Self::open_row_in_new_tab(this, index, cx);
         });
         let entity = cx.entity();
-        let batch_paths = if this.selection.contains(&entry.path) {
-            this.selection.paths().to_vec()
-        } else {
-            vec![entry.path.clone()]
+        // #45: no selection clone per row. The drag payload and the context
+        // menu resolve the batch lazily at drag/menu time from `row_path`.
+        let drag_payload = RowDragPaths {
+            row_path: entry.path.clone(),
+            entity: entity.downgrade(),
         };
-        let drag_paths = batch_paths.clone();
         let drag_out = drag_out_enabled(this.view);
         let drop_target = if drag_out && is_dir && !entry.is_symlink {
             Some(entry.path.clone())
@@ -12401,13 +12644,12 @@ impl Explorer {
             None
         };
         let context_menu: MenuBuilder = if this.view == ViewSource::Trash {
-            Box::new(Self::trash_entry_menu(entity, batch_paths))
+            Box::new(Self::trash_entry_menu(entity, entry.path.clone()))
         } else {
             Box::new(Self::entry_menu(
                 entity,
                 entry.path.clone(),
                 is_dir,
-                batch_paths,
                 this.view,
             ))
         };
@@ -12445,10 +12687,11 @@ impl Explorer {
                 .on_mouse_down(MouseButton::Right, right_click)
                 .on_mouse_down(MouseButton::Middle, middle_click)
                 .when(drag_out, |cell| {
-                    cell.on_drag(drag_paths, |_paths, _, _, cx| cx.new(|_| Empty))
-                        .external_drag_payload(|paths: &Vec<PathBuf>, _window, _cx| {
+                    cell.on_drag(drag_payload, |_paths, _, _, cx| cx.new(|_| Empty))
+                        .external_drag_payload(|payload: &RowDragPaths, _window, cx| {
+                            let resolved = payload.resolve(cx);
                             Some(ExternalDragPayload::Files(FileDragPaths::new(
-                                paths.iter().map(|path| (path.clone(), path.is_dir())),
+                                resolved.iter().map(|path| (path.clone(), path.is_dir())),
                             )))
                         })
                 })
@@ -12463,22 +12706,22 @@ impl Explorer {
                             );
                         },
                     ))
-                    .on_drop::<Vec<PathBuf>>(cx.listener(
-                        move |this, paths: &Vec<PathBuf>, _window, cx| {
-                            this.drop_internal_into(paths.clone(), target.clone(), cx);
+                    .on_drop::<RowDragPaths>(cx.listener(
+                        move |this, paths: &RowDragPaths, _window, cx| {
+                            let resolved = this.batch_paths_for_row(&paths.row_path);
+                            this.drop_internal_into(resolved, target.clone(), cx);
                         },
                     ))
                     .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(rgb(drag_blue)))
-                    .drag_over::<Vec<PathBuf>>(move |style, _, _, _| style.bg(rgb(drag_blue)))
+                    .drag_over::<RowDragPaths>(move |style, _, _, _| style.bg(rgb(drag_blue)))
                 })
                 .context_menu(context_menu)
-                .child(if show_thumbnail {
-                    gpui_kit::img(entry.path.as_path())
+                .child(match thumbnail_image {
+                    Some(image) => gpui_kit::img(image)
                         .size(px(48.0))
                         .with_fallback(icon_fallback)
-                        .into_any_element()
-                } else {
-                    icon_fallback()
+                        .into_any_element(),
+                    None => icon_fallback(),
                 })
                 .child({
                     // `tooltip` needs an interactive (Stateful) element, hence
@@ -13628,9 +13871,10 @@ impl Render for Explorer {
             }))
             // A row drag released over empty list space (or a file row) falls
             // back to the current directory, matching the OS-drop behaviour.
-            .on_drop::<Vec<PathBuf>>(cx.listener(|this, paths: &Vec<PathBuf>, _window, cx| {
+            .on_drop::<RowDragPaths>(cx.listener(|this, paths: &RowDragPaths, _window, cx| {
+                let resolved = this.batch_paths_for_row(&paths.row_path);
                 let cwd = this.cwd.clone();
-                this.drop_internal_into(paths.clone(), cwd, cx);
+                this.drop_internal_into(resolved, cwd, cx);
             }))
             // BM01: right-clicking the background (no row under the pointer)
             // opens the dedicated new-folder / reload menu. A row is a nested
@@ -14122,6 +14366,9 @@ impl SettingsUiHost for Explorer {
                     self.status = reason;
                     cx.notify();
                     return;
+                }
+                if !self.settings.show_thumbnails {
+                    self.clear_thumbnail_caches(cx);
                 }
                 let keep = self.selected_entry().map(|entry| entry.path.clone());
                 if self.view == ViewSource::Search {
@@ -16163,8 +16410,9 @@ mod tests {
         // AK05: one table drives both row renderers through the shared helper.
         use super::ViewSource;
 
-        // BC02: `is_file` is a live metadata stat, so the positive cases need
-        // a real regular file; negative cases use paths that are not files.
+        // BC02/#45: `is_file` is cached on the entry at construction, so the
+        // helper passes the flag the scan would have recorded for each path
+        // (true for the real regular file, false for the socket).
         let dir = std::env::temp_dir().join(format!(
             "gpui-fe-thumbnail-guard-{}-{}",
             std::process::id(),
@@ -16177,27 +16425,34 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let real = dir.join("photo.png");
         std::fs::write(&real, b"png").unwrap();
-        let entry = |name: &str, path: PathBuf, is_dir: bool, is_symlink: bool, size: u64| Entry {
+        let entry = |name: &str,
+                     path: PathBuf,
+                     is_dir: bool,
+                     is_symlink: bool,
+                     is_file: bool,
+                     size: u64| Entry {
             name: OsString::from(name),
             name_text: name.to_string(),
             sort_key: name.to_lowercase(),
             path,
             is_dir,
+            is_file,
             is_symlink,
             size,
             modified: None,
         };
-        let normal = entry("photo.png", real.clone(), false, false, 1024);
-        let directory = entry("photo.png", dir.clone(), true, false, 1024);
+        let normal = entry("photo.png", real.clone(), false, false, true, 1024);
+        let directory = entry("photo.png", dir.clone(), true, false, false, 1024);
         let oversize = entry(
             "photo.png",
             real.clone(),
             false,
             false,
+            true,
             crate::preview::MAX_IMAGE_BYTES + 1,
         );
-        let symlink = entry("photo.png", real.clone(), false, true, 1024);
-        let unknown_ext = entry("notes.txt", real.clone(), false, false, 1024);
+        let symlink = entry("photo.png", real.clone(), false, true, true, 1024);
+        let unknown_ext = entry("notes.txt", real.clone(), false, false, true, 1024);
 
         let cases = [
             ("settings off", false, ViewSource::Directory, &normal, false),
@@ -16228,6 +16483,7 @@ mod tests {
             real.clone(),
             false,
             false,
+            true,
             crate::preview::MAX_IMAGE_BYTES,
         );
         assert!(thumbnail_eligible(true, ViewSource::Directory, &at_limit));
@@ -16237,7 +16493,7 @@ mod tests {
             // BC02: a zero-byte socket with an image extension must not pass.
             let socket_path = dir.join("socket.png");
             let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
-            let socket_entry = entry("socket.png", socket_path, false, false, 0);
+            let socket_entry = entry("socket.png", socket_path, false, false, false, 0);
             assert!(!thumbnail_eligible(
                 true,
                 ViewSource::Directory,
@@ -16246,6 +16502,121 @@ mod tests {
             drop(listener);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rows_resolve_selection_lazily_and_thumbnails_use_verified_cache() {
+        // #45: rendering a row must not clone the whole selection, stat the
+        // entry, or hand the path to an unbounded loader.
+        let source = include_str!("main.rs");
+        for (start, end) in [
+            (
+                "    fn list_row(this: &mut Self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {",
+                "    fn grid_cell(",
+            ),
+            (
+                "    fn grid_cell(this: &mut Self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {",
+                "    fn sidebar(",
+            ),
+        ] {
+            let site = source_region(source, start, end);
+            assert!(
+                !site.contains("selection.paths().to_vec()"),
+                "{start} must not clone the selection during rendering"
+            );
+            assert!(
+                !site.contains("entry.is_file()"),
+                "{start} must not stat during rendering"
+            );
+            assert!(
+                !site.contains("gpui_kit::img(entry.path"),
+                "{start} must not load thumbnails by path during rendering"
+            );
+            assert!(
+                site.contains("thumbnail_image_for(&entry, cx)"),
+                "{start} must take thumbnails from the verified cache"
+            );
+            assert!(
+                site.contains("RowDragPaths"),
+                "{start} must carry the lazy drag payload"
+            );
+        }
+        let menu = source_region(source, "    fn entry_menu(", "    /// BM01");
+        assert!(
+            menu.contains("batch_paths_for_row(&path)"),
+            "the row menu must resolve its batch at menu-build time"
+        );
+    }
+
+    #[test]
+    fn thumbnail_key_tracks_the_cached_file_version() {
+        use super::thumbnail_key;
+        let make = |size: u64| Entry {
+            name: OsString::from("photo.png"),
+            name_text: "photo.png".to_owned(),
+            sort_key: "photo.png".to_owned(),
+            path: PathBuf::from("/tmp/photo.png"),
+            is_dir: false,
+            is_file: true,
+            is_symlink: false,
+            size,
+            modified: Some(SystemTime::UNIX_EPOCH),
+        };
+        let mut a = make(1024);
+        let b = make(1024);
+        assert_eq!(thumbnail_key(&a), thumbnail_key(&b));
+        a.size += 1;
+        assert_ne!(thumbnail_key(&a), thumbnail_key(&b));
+    }
+
+    #[test]
+    fn thumbnail_cache_evicts_only_the_least_recently_used_entry() {
+        use super::{
+            thumbnail_cache_insert_bounded, thumbnail_failed_insert_bounded, thumbnail_order_touch,
+            ThumbnailKey, MAX_THUMBNAIL_FAILED_ENTRIES,
+        };
+        let key = |name: &str| ThumbnailKey {
+            path: PathBuf::from(format!("/tmp/{name}.png")),
+            size: 1,
+            modified: None,
+        };
+        let mut cache: std::collections::HashMap<ThumbnailKey, u32> =
+            std::collections::HashMap::new();
+        let mut order: std::collections::VecDeque<ThumbnailKey> = std::collections::VecDeque::new();
+        assert!(thumbnail_cache_insert_bounded(&mut cache, &mut order, key("a"), 1, 2).is_empty());
+        assert!(thumbnail_cache_insert_bounded(&mut cache, &mut order, key("b"), 2, 2).is_empty());
+        // A hit promotes `a`, so inserting `c` evicts only `b` (no full drain).
+        thumbnail_order_touch(&mut order, &key("a"));
+        let displaced = thumbnail_cache_insert_bounded(&mut cache, &mut order, key("c"), 3, 2);
+        assert_eq!(displaced, vec![2]);
+        assert_eq!(cache.len(), 2);
+        assert!(cache.contains_key(&key("a")) && cache.contains_key(&key("c")));
+        assert!(!cache.contains_key(&key("b")));
+        // Replacing a key reports the superseded value for asset release.
+        let displaced = thumbnail_cache_insert_bounded(&mut cache, &mut order, key("a"), 10, 2);
+        assert_eq!(displaced, vec![1]);
+
+        let mut failed: std::collections::HashSet<ThumbnailKey> = std::collections::HashSet::new();
+        let mut failed_order: std::collections::VecDeque<ThumbnailKey> =
+            std::collections::VecDeque::new();
+        for index in 0..MAX_THUMBNAIL_FAILED_ENTRIES + 1 {
+            thumbnail_failed_insert_bounded(
+                &mut failed,
+                &mut failed_order,
+                ThumbnailKey {
+                    path: PathBuf::from(format!("/tmp/f{index}.png")),
+                    size: 1,
+                    modified: None,
+                },
+                MAX_THUMBNAIL_FAILED_ENTRIES,
+            );
+        }
+        assert_eq!(failed.len(), MAX_THUMBNAIL_FAILED_ENTRIES);
+        assert!(!failed.contains(&ThumbnailKey {
+            path: PathBuf::from("/tmp/f0.png"),
+            size: 1,
+            modified: None,
+        }));
     }
 
     #[test]
@@ -16345,6 +16716,7 @@ mod tests {
             sort_key: "item".to_string(),
             path: PathBuf::from("/tmp/item"),
             is_dir: false,
+            is_file: false,
             is_symlink: false,
             size: 2048,
             modified: Some(SystemTime::UNIX_EPOCH),
@@ -16357,6 +16729,7 @@ mod tests {
 
         let dir = Entry {
             is_dir: true,
+            is_file: false,
             ..base
         };
         assert_eq!(format_selected_at(&dir, now), "item（フォルダ）");
@@ -16728,6 +17101,7 @@ mod tests {
                 sort_key: "a.txt".to_string(),
                 path: PathBuf::from("/work/a.txt"),
                 is_dir: false,
+                is_file: false,
                 is_symlink: false,
                 size: 1,
                 modified: None,
@@ -16738,6 +17112,7 @@ mod tests {
                 sort_key: "新しいフォルダ".to_string(),
                 path: PathBuf::from("/work/新しいフォルダ"),
                 is_dir: true,
+                is_file: false,
                 is_symlink: false,
                 size: 0,
                 modified: None,
@@ -17126,6 +17501,7 @@ mod tests {
             sort_key: "main.rs".to_lowercase(),
             path: PathBuf::from("/work/project/src/main.rs"),
             is_dir: false,
+            is_file: false,
             is_symlink: false,
             size: 1,
             modified: None,
@@ -17141,6 +17517,7 @@ mod tests {
             sort_key: "notes.txt".to_lowercase(),
             path: PathBuf::from("/data/shared/docs/notes.txt"),
             is_dir: false,
+            is_file: false,
             is_symlink: false,
             size: 1,
             modified: None,
@@ -17156,6 +17533,7 @@ mod tests {
             sort_key: "outside.txt".to_lowercase(),
             path: PathBuf::from("/elsewhere/outside.txt"),
             is_dir: false,
+            is_file: false,
             is_symlink: false,
             size: 1,
             modified: None,
@@ -17191,6 +17569,7 @@ mod tests {
             sort_key: "readme.md".to_string(),
             path,
             is_dir: false,
+            is_file: false,
             is_symlink: false,
             size: 1,
             modified: None,
@@ -17236,6 +17615,7 @@ mod tests {
             sort_key: "notes.txt".to_string(),
             path,
             is_dir: false,
+            is_file: false,
             is_symlink: false,
             size: 1,
             modified: None,
@@ -17287,6 +17667,7 @@ mod tests {
             sort_key: name.to_lowercase(),
             path,
             is_dir: true,
+            is_file: false,
             is_symlink: false,
             size: 0,
             modified: None,
@@ -21089,6 +21470,7 @@ mod tests {
             sort_key: "item".to_string(),
             path: PathBuf::from("/work/project/item"),
             is_dir: false,
+            is_file: false,
             is_symlink: false,
             size: 0,
             modified: None,
@@ -21100,6 +21482,7 @@ mod tests {
         );
         let directory = Entry {
             is_dir: true,
+            is_file: false,
             ..base
         };
         assert_eq!(
@@ -21124,6 +21507,7 @@ mod tests {
             sort_key: "item".to_string(),
             path: PathBuf::from("/work/project/item"),
             is_dir: false,
+            is_file: false,
             is_symlink: false,
             size: 0,
             modified: None,
@@ -21132,6 +21516,7 @@ mod tests {
         assert_eq!(middle_click_tab_dir(&file, &cwd), cwd);
         let directory = Entry {
             is_dir: true,
+            is_file: false,
             ..file
         };
         assert_eq!(
@@ -22682,6 +23067,7 @@ mod tests {
             sort_key: "main.rs".to_string(),
             path: PathBuf::from("/work/project/main.rs"),
             is_dir: false,
+            is_file: false,
             is_symlink: false,
             size: 1,
             modified: None,
@@ -22982,7 +23368,7 @@ mod tests {
             "    /// Copy OS-dropped paths into `destination`",
         );
         assert!(helper.contains("on_drop::<ExternalPaths>"));
-        assert!(helper.contains("on_drop::<Vec<PathBuf>>"));
+        assert!(helper.contains("on_drop::<RowDragPaths>"));
         assert!(helper.contains("drop_external_into("));
         assert!(helper.contains("drop_internal_into("));
     }
@@ -23159,6 +23545,7 @@ mod tests {
             sort_key: name.to_lowercase(),
             path: PathBuf::from(format!("/tmp/{name}")),
             is_dir: false,
+            is_file: false,
             is_symlink: false,
             size: 1,
             modified: None,

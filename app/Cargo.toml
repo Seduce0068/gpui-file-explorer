@@ -27,6 +27,11 @@ chrono = "0.4"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 
+# preview.rs opens images/previews with O_NOFOLLOW on Unix so a symlink
+# swapped in after the lstat check cannot redirect the read.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # `trash` 5.4 only builds where its platform backend exists. Its `os_limited`
 # API is gated to Windows or Freedesktop Unix, and macOS / iOS / Android have
 # no backend at all. Keep it out of those targets so the app compiles there;
