@@ -3338,12 +3338,12 @@ mod tests {
         // しか見ておらず、main.rs 側の STATUS_WARNING_MARKERS /
         // STATUS_ERROR_MARKERS からマーカーを削除しても検出できなかった。
         // 分類表と実際のマーカー配列を相互照合し、脱落を即座に失敗させる。
-        let main_source = include_str!("main.rs");
+        let palette_source = include_str!("palette.rs");
         fn marker_array<'a>(source: &'a str, const_name: &str) -> &'a str {
             let head = format!("const {const_name}: &[&str] = &[");
             let start = source
                 .find(&head)
-                .unwrap_or_else(|| panic!("{const_name} is not defined in main.rs"))
+                .unwrap_or_else(|| panic!("{const_name} is not defined in palette.rs"))
                 + head.len();
             let rest = &source[start..];
             let end = rest
@@ -3356,8 +3356,8 @@ mod tests {
                 .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                 .any(|token| token == name)
         }
-        let warning_markers = marker_array(main_source, "STATUS_WARNING_MARKERS");
-        let error_markers = marker_array(main_source, "STATUS_ERROR_MARKERS");
+        let warning_markers = marker_array(palette_source, "STATUS_WARNING_MARKERS");
+        let error_markers = marker_array(palette_source, "STATUS_ERROR_MARKERS");
         for (name, _, class) in documented {
             match *class {
                 "warning" => assert!(
@@ -4270,8 +4270,8 @@ mod tests {
         // 予約名だけは動的な名前を連結するため接頭辞の形を取る。
         assert!(STATUS_RENAME_INVALID_RESERVED_PREFIX.ends_with(": "));
         // 6 つの定数はすべて error 分類であり、main.rs のマーカー表に登録済み。
-        let main_source = include_str!("main.rs");
-        let error_markers = main_source
+        let palette_source = include_str!("palette.rs");
+        let error_markers = palette_source
             .split("const STATUS_ERROR_MARKERS: &[&str] = &[")
             .nth(1)
             .expect("STATUS_ERROR_MARKERS must exist")
@@ -4400,15 +4400,15 @@ mod preview_safety_source_guard_tests {
 
     #[test]
     fn thumbnail_guard_uses_the_cached_entry_is_file_flag() {
-        let main_source = include_str!("main.rs");
+        let thumbnails_source = include_str!("thumbnails.rs");
         assert!(
-            main_source.contains(
+            thumbnails_source.contains(
                 "preview::is_thumbnailable(&entry.name_text, entry.is_symlink, entry.is_file)"
             ),
             "thumbnail_eligible must pass the cached is_file flag, not a fresh stat"
         );
         assert!(
-            !main_source.contains("entry.is_file())"),
+            !thumbnails_source.contains("entry.is_file())"),
             "#45: thumbnail_eligible must not stat per row via a method call"
         );
         let model_source = include_str!("../../core/src/model.rs");
