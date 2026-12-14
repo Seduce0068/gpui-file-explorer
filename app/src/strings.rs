@@ -4164,7 +4164,7 @@ mod tests {
             format!("{SEARCH_SUMMARY_NON_UTF8_PREFIX}2{SEARCH_SUMMARY_NON_UTF8_SUFFIX}"),
             "（非 UTF-8 のため 2 件を正確に検索できませんでした）"
         );
-        let source = include_str!("main.rs");
+        let source = include_str!("search_summary.rs");
         for name in [
             "SEARCH_SUMMARY_LIMIT_PREFIX",
             "SEARCH_SUMMARY_SKIPPED_LARGE_PREFIX",

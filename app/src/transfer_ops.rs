@@ -13,6 +13,7 @@ use crate::strings::{
     STATUS_SKIPPED_PREFIX, STATUS_SKIPPED_SUFFIX, STATUS_TRANSFER_VERIFY_SUFFIX,
 };
 
+/// Throttle progress-bar updates so a fast copy does not flood the UI.
 pub(crate) const PROGRESS_THROTTLE: Duration = Duration::from_millis(80);
 
 /// Presence check that also sees dangling symlinks.
@@ -172,6 +173,8 @@ pub(crate) fn transfer_skip_notice(parts: &[(&str, usize)]) -> String {
     format!("{STATUS_SKIPPED_PREFIX}{body}{STATUS_SKIPPED_SUFFIX}")
 }
 
+/// Internal cut/copy clipboard: one slot holding the current selection.
+///
 /// The OS clipboard is deliberately not used for file cut/copy: its cut/copy
 /// semantics are platform-specific and it would overwrite whatever the user
 /// had copied. Paste resolves the source path at operation time.
