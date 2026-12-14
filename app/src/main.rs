@@ -7,9 +7,11 @@
 
 #![forbid(unsafe_code)]
 
+mod fuzzy;
 mod history;
 mod icons;
 mod keymap;
+mod modals;
 mod model;
 mod mounts;
 mod ops;
@@ -1439,7 +1441,7 @@ fn redo_exists_status(path: &std::path::Path) -> String {
 
 /// Row name with a bookmark label prefixed. The original name stays visible so
 /// the underlying entry can still be recognised (F6-49).
-fn labeled_display_name(base: &str, label: Option<&str>) -> String {
+pub(crate) fn labeled_display_name(base: &str, label: Option<&str>) -> String {
     match label {
         Some(label) if !label.trim().is_empty() => format!("[{}] {}", label.trim(), base),
         _ => base.to_owned(),
@@ -1568,7 +1570,7 @@ fn undo_exists_status(path: &std::path::Path) -> String {
 }
 
 /// Label for a tab: the directory's last component, or "ルート" for `/`.
-fn tab_label(path: &std::path::Path) -> String {
+pub(crate) fn tab_label(path: &std::path::Path) -> String {
     if path == std::path::Path::new("/") {
         return "ルート".to_string();
     }
@@ -1783,170 +1785,7 @@ fn terminal_failed_status(error: &std::io::Error, dir: &Path) -> String {
 use keymap::KeyBinding;
 use keymap::*;
 
-// ------------------------------------------------------------- F6-51 fuzzy jump
-
-/// Where a fuzzy-jump candidate came from. The order also acts as the ranking
-/// tie-break priority (earlier variants win an equal score).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum FuzzySource {
-    Tab,
-    Bookmark,
-    Recent,
-    Ancestor,
-    Entry,
-}
-
-impl FuzzySource {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Tab => "タブ",
-            Self::Bookmark => "ブックマーク",
-            Self::Recent => "最近",
-            Self::Ancestor => "階層",
-            Self::Entry => "ファイル",
-        }
-    }
-}
-
-/// A path offered by the Ctrl+P overlay, together with its display name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct FuzzyCandidate {
-    path: PathBuf,
-    label: String,
-    source: FuzzySource,
-}
-
-const FUZZY_MAX_RESULTS: usize = 12;
-const FUZZY_MAX_ANCESTORS: usize = 8;
-
-/// Case-insensitive subsequence score. `None` means the query is not a
-/// subsequence at all; higher scores mean tighter, earlier matches. An exact
-/// substring always outranks a scattered subsequence. GPUI-free by design so
-/// the ranking can be regression-tested headlessly (F6-51).
-fn fuzzy_score(candidate: &str, query: &str) -> Option<i32> {
-    let query = query.trim();
-    if query.is_empty() {
-        return Some(0);
-    }
-    let haystack = candidate.to_lowercase();
-    let needle = query.to_lowercase();
-    if let Some(position) = haystack.find(&needle) {
-        return Some(100 + needle.chars().count() as i32 * 4 - (position.min(40) / 4) as i32);
-    }
-    let chars: Vec<char> = haystack.chars().collect();
-    let needle_chars: Vec<char> = needle.chars().collect();
-    let mut matched = 0usize;
-    let mut last: Option<usize> = None;
-    let mut score = 0i32;
-    for (index, ch) in chars.iter().enumerate() {
-        if matched == needle_chars.len() {
-            break;
-        }
-        if *ch != needle_chars[matched] {
-            continue;
-        }
-        score += 10;
-        if last == Some(index.saturating_sub(1)) {
-            score += 8; // consecutive characters
-        }
-        if index == 0 || !chars[index - 1].is_alphanumeric() {
-            score += 6; // start of a word or an extension
-        }
-        score -= (index.min(40) / 4) as i32; // earlier matches are better
-        last = Some(index);
-        matched += 1;
-    }
-    if matched == needle_chars.len() {
-        Some(score)
-    } else {
-        None
-    }
-}
-
-/// Build the candidate list from already-cached state only: tabs, bookmarks,
-/// recent directories, ancestors of the current directory and the visible
-/// entries. No filesystem I/O, so this is a pure, testable projection. The
-/// first occurrence of a path wins, giving the priority order its meaning.
-fn fuzzy_candidates(
-    cwd: &Path,
-    tabs: &[PathBuf],
-    bookmarks: &[PathBuf],
-    recent: &[PathBuf],
-    entries: &[Entry],
-    labels: &[(PathBuf, String)],
-) -> Vec<FuzzyCandidate> {
-    let label_for = |path: &Path| -> Option<&str> {
-        labels
-            .iter()
-            .find(|(candidate, _)| candidate == path)
-            .map(|(_, label)| label.as_str())
-    };
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    let mut push = |path: PathBuf, source: FuzzySource| {
-        if path.as_os_str().is_empty() || !seen.insert(path.clone()) {
-            return;
-        }
-        let base = tab_label(&path);
-        let label = labeled_display_name(&base, label_for(&path));
-        out.push(FuzzyCandidate {
-            path,
-            label,
-            source,
-        });
-    };
-    for path in tabs {
-        push(path.clone(), FuzzySource::Tab);
-    }
-    for path in bookmarks {
-        push(path.clone(), FuzzySource::Bookmark);
-    }
-    for path in recent {
-        push(path.clone(), FuzzySource::Recent);
-    }
-    let mut ancestor = Some(cwd.to_path_buf());
-    for _ in 0..FUZZY_MAX_ANCESTORS {
-        let Some(path) = ancestor else { break };
-        if path.as_os_str().is_empty() {
-            break;
-        }
-        let next = parent_dir(&path);
-        let stop = next.as_ref().is_none_or(|parent| parent == &path);
-        push(path, FuzzySource::Ancestor);
-        if stop {
-            break;
-        }
-        ancestor = next;
-    }
-    for entry in entries {
-        push(entry.path.clone(), FuzzySource::Entry);
-    }
-    out
-}
-
-/// Indices of the best `limit` candidates for `query`. Empty queries keep the
-/// source priority order (tabs first) so the overlay is useful even before the
-/// user types anything. Ties are broken by source, then insertion order.
-fn rank_fuzzy(candidates: &[FuzzyCandidate], query: &str, limit: usize) -> Vec<usize> {
-    let mut scored: Vec<(i32, FuzzySource, usize)> = Vec::new();
-    for (index, candidate) in candidates.iter().enumerate() {
-        let label = fuzzy_score(&candidate.label, query);
-        let path = fuzzy_score(&candidate.path.to_string_lossy(), query);
-        let score = match (label, path) {
-            (Some(a), Some(b)) => a.max(b),
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
-            (None, None) => continue,
-        };
-        scored.push((score, candidate.source, index));
-    }
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-    scored
-        .into_iter()
-        .take(limit)
-        .map(|(_, _, index)| index)
-        .collect()
-}
+use fuzzy::*;
 
 /// Which listing the window currently shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2450,196 +2289,7 @@ fn settings_row_key_is_bare(modifiers: &Modifiers) -> bool {
         && !modifiers.function
 }
 
-/// Inline rename dialog state. Dropping it closes the dialog and drops the
-/// input subscription.
-struct RenameState {
-    target: PathBuf,
-    original: String,
-    input: Entity<InputState>,
-    /// Keeps the `InputEvent::Change` / `PressEnter` subscription alive while open.
-    _subscription: Subscription,
-    error: Option<String>,
-    /// Op token claimed by `confirm_rename`, if this dialog submitted a rename
-    /// that is still running. Esc only cancels an op this dialog actually owns.
-    op: Option<OpToken>,
-}
-
-/// Inline bookmark-label editor (F6-49). Dropping it closes the dialog.
-struct LabelState {
-    path: PathBuf,
-    input: Entity<InputState>,
-    /// Keeps the `InputEvent::PressEnter` subscription alive while open.
-    _subscription: Subscription,
-}
-
-/// Location bar (Ctrl+L): a path input with validation error.
-struct LocationState {
-    input: Entity<InputState>,
-    /// Keeps the `InputEvent::Change` / `PressEnter` subscription alive while open.
-    _subscription: Subscription,
-    error: Option<String>,
-}
-
-/// Terminal-command settings dialog (Alt+T). Dropping it closes the dialog
-/// and drops the input subscription.
-struct TerminalCommandState {
-    input: Entity<InputState>,
-    /// Keeps the `InputEvent::Change` / `PressEnter` subscription alive while open.
-    _subscription: Subscription,
-    error: Option<String>,
-}
-
-/// Keymap settings dialog (Alt+K). Dropping it closes the dialog and drops
-/// the input subscription.
-struct KeymapEditorState {
-    input: Entity<InputState>,
-    /// Keeps the `InputEvent::Change` / `PressEnter` subscription alive while open.
-    _subscription: Subscription,
-    error: Option<String>,
-}
-
-/// Fuzzy jump overlay (Ctrl+P): a query input plus the ranked candidate list.
-/// Dropping it closes the dialog and drops its input subscriptions.
-struct FuzzyState {
-    input: Entity<InputState>,
-    /// Keeps `InputEvent::Change` / `PressEnter` subscriptions alive.
-    _subscription: Subscription,
-    candidates: Vec<FuzzyCandidate>,
-    /// Indices into `candidates`, ranked for the current query.
-    results: Vec<usize>,
-    /// Cursor into `results` (not `candidates`), moved by Up / Down.
-    selected: usize,
-}
-
-/// Read-only text preview (Space / F3).
-struct PreviewState {
-    /// File currently shown; the source of truth for next/prev navigation.
-    path: PathBuf,
-    /// Monotonic serial of this preview, used to ignore stale read results.
-    serial: u64,
-    title: String,
-    loading: bool,
-    text: Option<String>,
-    /// The single `Arc<Image>` registered with GPUI's asset cache for this
-    /// preview. Reused on every render; released on replace/close (BC04).
-    image_asset: Option<Arc<gpui_kit::Image>>,
-    error: Option<String>,
-    truncated: bool,
-    size: u64,
-    task: Option<Task<()>>,
-}
-
-/// Release the GPUI image asset held by a preview before replacing it.
-///
-/// `Image::from_bytes` is an `Asset` source: once a render has registered it,
-/// GPUI keeps the decoded `RenderImage` alive until `remove_asset` is called.
-/// Every replacement path (new preview, new image, close) goes through here so
-/// navigating a folder of images cannot grow the asset cache without bound.
-fn release_preview_image_asset(state: &mut PreviewState, cx: &mut App) {
-    if let Some(image) = state.image_asset.take() {
-        image.remove_asset(cx);
-    }
-}
-
-/// Discriminant for [`ActiveModal`], keeping key-handling, rendering, and
-/// transition rules driven from a single source of truth (#46).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ModalKind {
-    Renaming,
-    LabelEditor,
-    TerminalCommandEditor,
-    KeymapEditor,
-    SettingsUi,
-    Fuzzy,
-    Help,
-    Location,
-    UndoHistory,
-    Preview,
-    Properties,
-}
-
-/// Exclusive modal state for `Explorer` (#46).
-///
-/// Replaces the 11 independent `Option<...>` / `bool` modal fields so at most
-/// one modal can be open at any time, opening a new modal always closes and
-/// cleans up any previous one, and `on_key_down` / `render` dispatch from a
-/// single `match`.
-enum ActiveModal {
-    Renaming(Box<RenameState>),
-    LabelEditor(Box<LabelState>),
-    TerminalCommandEditor(Box<TerminalCommandState>),
-    KeymapEditor(Box<KeymapEditorState>),
-    SettingsUi(Box<SettingsUiState>),
-    Fuzzy(Box<FuzzyState>),
-    Help,
-    Location(Box<LocationState>),
-    UndoHistory,
-    Preview(Box<PreviewState>),
-    Properties(Box<PropsState>),
-}
-
-impl ActiveModal {
-    fn kind(&self) -> ModalKind {
-        match self {
-            Self::Renaming(_) => ModalKind::Renaming,
-            Self::LabelEditor(_) => ModalKind::LabelEditor,
-            Self::TerminalCommandEditor(_) => ModalKind::TerminalCommandEditor,
-            Self::KeymapEditor(_) => ModalKind::KeymapEditor,
-            Self::SettingsUi(_) => ModalKind::SettingsUi,
-            Self::Fuzzy(_) => ModalKind::Fuzzy,
-            Self::Help => ModalKind::Help,
-            Self::Location(_) => ModalKind::Location,
-            Self::UndoHistory => ModalKind::UndoHistory,
-            Self::Preview(_) => ModalKind::Preview,
-            Self::Properties(_) => ModalKind::Properties,
-        }
-    }
-}
-
-/// Pure modal transition rule used for unit-testing exclusive modal behavior
-/// without a GPUI window (#46).
-#[cfg(test)]
-fn modal_transition_open(current: &mut Option<ModalKind>, next: ModalKind) -> Option<ModalKind> {
-    current.replace(next)
-}
-
-#[cfg(test)]
-fn modal_transition_toggle(current: &mut Option<ModalKind>, target: ModalKind) -> bool {
-    if *current == Some(target) {
-        *current = None;
-        false
-    } else {
-        *current = Some(target);
-        true
-    }
-}
-
-#[cfg(test)]
-fn modal_transition_close_if(current: &mut Option<ModalKind>, target: ModalKind) -> bool {
-    if *current == Some(target) {
-        *current = None;
-        true
-    } else {
-        false
-    }
-}
-
-/// Snapshot of a file/directory for the read-only properties dialog.
-struct PropsState {
-    name: String,
-    path: PathBuf,
-    kind: &'static str,
-    is_dir: bool,
-    size: Option<u64>,
-    modified: Option<SystemTime>,
-    permissions: Option<String>,
-    symlink_target: Option<PathBuf>,
-    /// Directory size calculation (read-only, background, cancelable).
-    size_loading: bool,
-    dir_size: Option<ops::DirStats>,
-    size_task: Option<Task<()>>,
-    size_cancel: Option<Arc<CancelFlag>>,
-}
+use modals::*;
 
 /// Boxed context-menu builder, used where the trash and directory views need
 /// different menus for the same row.
@@ -3282,7 +2932,7 @@ fn should_invalidate_props_read(next: Option<ModalKind>) -> bool {
 /// call [`Explorer::finish_op`], which clears the sentinel only while `id`
 /// still matches, so a late callback can never cancel a newer operation.
 #[derive(Clone, Debug)]
-struct OpToken {
+pub(crate) struct OpToken {
     id: u64,
     cancel: Arc<CancelFlag>,
 }
