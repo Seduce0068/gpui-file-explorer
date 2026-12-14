@@ -28,6 +28,7 @@ const els = hasDom ? {
   updateReload: document.getElementById('update-reload'),
   search: document.getElementById('search'),
   pickDir: document.getElementById('pick-dir'),
+  resetDemo: document.getElementById('reset-demo'),
   modeNote: document.getElementById('mode-note'),
   list: document.getElementById('entry-list'),
   title: document.getElementById('list-title'),
@@ -74,6 +75,8 @@ const state = {
   skipWaitingWorker: null,
   skipWaitingAt: 0,
   rootName: '.',
+  directoryHandle: null,
+  directoryEntries: null,
   // 現在描画中の一覧と選択状態（タップ / 長押し / スワイプ / キーボードで共有）。
   // 選択は object 参照ではなく path で保持する。再描画 / 検索 / 再ソートで
   // エントリ object が差し替わっても選択が消えないようにするため。
@@ -1137,10 +1140,46 @@ function fillDemoIfEmpty() {
   }
 }
 
+function serializeEntriesForCore(entries) {
+  return JSON.stringify((Array.isArray(entries) ? entries : []).map((item) => {
+    const record = {
+      name: item.name,
+      path: item.path,
+      isDir: Boolean(item.isDir ?? item.is_dir),
+      isSymlink: Boolean(item.isSymlink ?? item.is_symlink),
+      size: Number(item.size || 0),
+    };
+    if (item.modified != null && Number.isFinite(Number(item.modified))) {
+      record.modifiedMs = Number(item.modified);
+    }
+    return record;
+  }));
+}
+
 async function refreshList() {
   // 開始ごとに世代を進めて捕捉する。await 完了時に現役でなければ、結果も
   // エラーも一切反映しない（BD05）。
   const generation = state.searchGeneration = nextSearchGeneration(state.searchGeneration);
+  if (Array.isArray(state.directoryEntries)) {
+    const source = state.directoryEntries;
+    if (state.wasmReady && state.viewer && typeof state.module?.listEntriesFromJson === 'function') {
+      try {
+        const raw = state.module.listEntriesFromJson(serializeEntriesForCore(source));
+        const decoded = decodeCorePayload(raw);
+        if (!decoded.ok) throw new Error(decoded.error);
+        state.entries = normalizeEntries(decoded.data);
+        render(state.entries, { heading: `フォルダ: ${state.rootName}`, mode: 'list' });
+        setStatus(`フォルダ「${state.rootName}」の ${state.entries.length} 件を表示`);
+        return;
+      } catch (error) {
+        setStatus(`フォルダ一覧の core 処理に失敗したため直接表示します: ${errorMessage(error)}`, 'error');
+      }
+    }
+    state.entries = source.slice();
+    render(state.entries, { heading: `フォルダ: ${state.rootName}`, mode: 'list' });
+    setStatus(`フォルダ「${state.rootName}」の ${state.entries.length} 件を表示`);
+    return;
+  }
   if (state.wasmReady && state.viewer) {
     try {
       let raw;
@@ -1165,6 +1204,7 @@ async function refreshList() {
     }
   }
   if (!isCurrentSearchRequest(state.searchGeneration, generation)) return;
+  fillDemoIfEmpty();
   render(state.entries, { heading: '一覧（読み取り専用デモ）', mode: 'list' });
 }
 
@@ -1174,6 +1214,29 @@ async function runSearch(query) {
   if (!q) {
     // 空クエリは一覧取得へ委譲する（refreshList 側でも世代を進める）。
     await refreshList();
+    return;
+  }
+
+  if (Array.isArray(state.directoryEntries)) {
+    const source = state.directoryEntries;
+    if (state.wasmReady && state.viewer && typeof state.module?.searchInJson === 'function') {
+      try {
+        const raw = state.module.searchInJson(q, serializeEntriesForCore(source));
+        const decoded = decodeCorePayload(raw);
+        if (!decoded.ok) throw new Error(decoded.error);
+        const results = normalizeEntries(decoded.data);
+        render(results, { heading: `検索: ${q}（${state.rootName}）`, query: q, mode: 'search' });
+        setStatus(`フォルダ「${state.rootName}」の検索で ${results.length} 件`);
+        return;
+      } catch (error) {
+        setStatus(`フォルダ検索の core 処理に失敗したため直接検索します: ${errorMessage(error)}`, 'error');
+      }
+    }
+    const filtered = source.filter((entry) =>
+      entry.name.toLowerCase().includes(q.toLowerCase()),
+    );
+    render(filtered, { heading: `検索: ${q}（${state.rootName}）`, query: q, mode: 'search' });
+    setStatus(`フォルダ「${state.rootName}」の検索で ${filtered.length} 件`);
     return;
   }
 
@@ -1208,20 +1271,92 @@ async function runSearch(query) {
 
 // --- File System Access API（対応ブラウザのみ） ----------------------------
 
+// FileSystemDirectoryHandle.entries() を非同期イテレーションし、
+// 表示用エントリ配列（ディレクトリ/ファイル、取得可能なサイズ・更新日時）を構築する。
+async function readDirectoryHandleEntries(handle) {
+  if (!handle || typeof handle.entries !== 'function') {
+    throw new Error('有効なディレクトリハンドルではありません');
+  }
+  const rootName = typeof handle.name === 'string' && handle.name ? handle.name : '.';
+  const basePath = rootName === '.' ? '.' : `/${rootName}`;
+  const loaded = [];
+  for await (const [entryName, entryHandle] of handle.entries()) {
+    const name = String(entryName || entryHandle?.name || '');
+    if (!name) continue;
+    const isDir = entryHandle?.kind === 'directory';
+    let size = 0;
+    let modified;
+    if (!isDir && typeof entryHandle?.getFile === 'function') {
+      try {
+        const file = await entryHandle.getFile();
+        if (file && Number.isFinite(file.size)) size = file.size;
+        if (file && Number.isFinite(file.lastModified)) modified = file.lastModified;
+      } catch {
+        // 個別ファイルのメタデータ取得失敗は一覧全体を止めず、取得可能な範囲で継続する。
+      }
+    }
+    const entry = toEntry({
+      name,
+      path: `${basePath}/${name}`,
+      isDir,
+      isSymlink: false,
+      size,
+      modified,
+    });
+    if (entry) loaded.push(entry);
+  }
+  return loaded;
+}
+
+function formatPickDirectoryError(error) {
+  const name = error && typeof error === 'object' ? error.name : '';
+  if (name === 'AbortError') return null;
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return 'フォルダへのアクセス権限が拒否されました（既存の表示を維持します）';
+  }
+  return `フォルダ選択に失敗: ${errorMessage(error)}`;
+}
+
+function updateResetDemoUi(
+  button = hasDom ? els.resetDemo : null,
+  hasDirectory = Array.isArray(state.directoryEntries),
+) {
+  if (!button) return;
+  button.hidden = !hasDirectory;
+}
+
+async function resetToDemoMode() {
+  state.directoryHandle = null;
+  state.directoryEntries = null;
+  state.rootName = '.';
+  state.entries = [];
+  if (els.search) els.search.value = '';
+  updateResetDemoUi();
+  await refreshList();
+}
+
 async function onPickDirectory() {
-  if (!supportsFileSystemAccess() || !state.wasmReady) return;
+  if (!supportsFileSystemAccess()) {
+    setStatus('このブラウザはフォルダ選択に対応していません（読み取り専用デモを維持します）', 'error');
+    return;
+  }
+  if (!state.wasmReady) return;
   try {
     const handle = await window.showDirectoryPicker({ mode: 'read' });
-    state.rootName = handle.name;
-    setStatus(`選択: ${handle.name}`);
-    // TODO(P1-04): FileSystemDirectoryHandle を core の FileSystem ポートへ橋渡しする。
-    // 現状はルート名を状態に保持するだけ。一覧・検索は demoJson() の in-memory API
-    // 経路で表示し、ルート名は core へ渡さない。実ツリーの走査には OPFS 側の移植が必要
-    // （notes/wasm-browser-notes.md §2「ファイルシステム抽象化」を参照）。
-    if (state.wasmReady) await refreshList();
+    const loaded = await readDirectoryHandleEntries(handle);
+    const rootName = typeof handle?.name === 'string' && handle.name ? handle.name : '.';
+    state.directoryHandle = handle;
+    state.directoryEntries = loaded;
+    state.rootName = rootName;
+    state.entries = loaded;
+    if (els.search) els.search.value = '';
+    if (els.modeNote) els.modeNote.hidden = true;
+    updateResetDemoUi();
+    await refreshList();
   } catch (error) {
-    if (error && error.name === 'AbortError') return;
-    setStatus(`フォルダ選択に失敗: ${errorMessage(error)}`, 'error');
+    const message = formatPickDirectoryError(error);
+    if (!message) return;
+    setStatus(message, 'error');
   }
 }
 
@@ -1450,6 +1585,14 @@ async function boot() {
   if (els.sortDir) els.sortDir.addEventListener('change', rerender);
   updateSelectModeUi();
 
+  if (els.resetDemo) {
+    els.resetDemo.addEventListener('click', () => {
+      resetToDemoMode().catch((error) =>
+        setStatus(`デモモードへの復帰に失敗: ${errorMessage(error)}`, 'error'));
+    });
+    updateResetDemoUi();
+  }
+
   if (supportsFileSystemAccess()) {
     els.pickDir.hidden = false;
     els.pickDir.addEventListener('click', onPickDirectory);
@@ -1498,6 +1641,10 @@ if (typeof module !== 'undefined' && module.exports) {
     canTrackSwipe,
     listKeyCommand,
     updatePickDirAvailability,
+    serializeEntriesForCore,
+    readDirectoryHandleEntries,
+    formatPickDirectoryError,
+    updateResetDemoUi,
     toEntry,
     // BP17: core のエラー文言と JSON 配列を切り分けるデコーダを直接検証できるようにする。
     decodeCorePayload,

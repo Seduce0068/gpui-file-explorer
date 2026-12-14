@@ -52,7 +52,6 @@ body {
   color: var(--text);
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   line-height: 1.5;
-  -webkit-text-size-adjust: 100%;
 }
 
 .app-header {
@@ -220,6 +219,8 @@ button:disabled {
   padding: 0.6rem 0.75rem;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
 }
 
 .entry-list li:last-child {
