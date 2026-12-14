@@ -30,10 +30,12 @@ mod preview;
 mod properties;
 mod reconcile;
 mod search;
+mod search_summary;
 mod settings;
 mod settings_nav;
 mod settings_status;
 mod settings_ui;
+mod status_format;
 mod strings;
 mod system_icons;
 mod tabs;
@@ -50,7 +52,7 @@ mod watcher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use tracing::Level;
 
 use gpui_kit::assets::IconName;
@@ -87,6 +89,10 @@ use crate::properties::{
     read_properties_snapshot, should_apply_properties_read, should_invalidate_props_read,
     PropertiesErrorReaction,
 };
+use crate::search_summary::{
+    search_summary_notices, walked_root_count, walked_search_roots, SearchRunStats,
+    SEARCH_GLOBAL_CAP,
+};
 use crate::settings::{
     next_theme_choice, resolve_theme, Settings, TabSession, ThemeChoice, ViewLayout,
     WindowBoundsState, MAX_TABS,
@@ -109,6 +115,17 @@ use crate::settings_status::{
     settings_changed_on_disk_status, settings_save_error_status, settings_save_status,
     settings_with_live_save_error,
 };
+use crate::status_format::{
+    display_name_for, format_open_path_error, format_selected, format_trash_all_failed_message,
+    join_status_notices, load_error_display_text, redo_exists_status, redo_missing_status,
+    selection_status_text, source_label_for, trash_load_error_status, undo_exists_status,
+    undo_missing_status, version_label, visible_secondary_slots, SecondarySlot,
+};
+#[cfg(test)]
+use crate::status_format::{
+    format_selected_at, SECONDARY_SLOT_PRIORITY, STATUS_CHAR_BUDGET_PER_TIER,
+};
+pub(crate) use crate::status_format::{load_error_overlay_text, tab_label};
 use crate::system_icons::SystemIconResolver;
 use crate::tabs::{Tab, Tabs};
 pub(crate) use crate::transfer_ops::path_present;
@@ -143,10 +160,10 @@ use crate::view_routing::{
 use crate::watcher::{removed_paths, DirWatcher, FsEvent};
 use gfe_core::model::{
     breadcrumb_segments, clamp_index, create_unique_folder, display_path, entry_for_path,
-    fingerprint, first_index, grid_row_count, human_age_at, human_datetime, human_size,
-    is_hidden_name, last_index, parent_dir, read_entries, read_entries_with_failures,
-    resolve_location_input, sort_entries, step_selection, visible_entries, Entry,
-    ReadEntriesOutcome, Selection, SortKey, SortOrder, SortSpec,
+    fingerprint, first_index, grid_row_count, human_datetime, human_size, is_hidden_name,
+    last_index, parent_dir, read_entries, read_entries_with_failures, resolve_location_input,
+    sort_entries, step_selection, visible_entries, Entry, ReadEntriesOutcome, Selection, SortKey,
+    SortOrder, SortSpec,
 };
 use gfe_core::ops::{CancelFlag, ConflictPolicy, OpError, OpStats};
 use gfe_core::search::{
@@ -167,248 +184,9 @@ use terminal::*;
 use thumbnails::*;
 
 const SELF_OP_SUPPRESS: Duration = Duration::from_millis(1500);
-/// Throttle progress-bar updates so a fast copy does not flood the UI.
 /// BN18: a column-width drag only updates memory; the settings file is written
 /// once after the pointer has settled for this long (the drag has ended).
 const COLUMN_WIDTH_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
-/// Secondary right-side status-bar slots in descending priority (U-10).
-/// The watch slot is last because `STATUS_PRIORITY` lists "監視状態" last;
-/// it is therefore the first slot dropped on a narrow bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SecondarySlot {
-    HiddenCount,
-    UndoCount,
-    Version,
-    Watch,
-}
-
-const SECONDARY_SLOT_PRIORITY: &[SecondarySlot] = &[
-    SecondarySlot::HiddenCount,
-    SecondarySlot::UndoCount,
-    SecondarySlot::Version,
-    SecondarySlot::Watch,
-];
-
-/// Characters of primary status text tolerated per `STATUS_PRIORITY` tier
-/// before one secondary slot is hidden.
-const STATUS_CHAR_BUDGET_PER_TIER: usize = 16;
-
-/// Pure width approximation: return the secondary slots that still fit beside
-/// `status`. The budget scales with `STATUS_PRIORITY.len()`; every extra tier
-/// of status text hides the lowest-priority remaining slot first.
-fn visible_secondary_slots(status: &str) -> &'static [SecondarySlot] {
-    let budget = STATUS_CHAR_BUDGET_PER_TIER * STATUS_PRIORITY.len();
-    let over = status.chars().count().saturating_sub(budget) / STATUS_CHAR_BUDGET_PER_TIER;
-    let hide = over.min(SECONDARY_SLOT_PRIORITY.len());
-    &SECONDARY_SLOT_PRIORITY[..SECONDARY_SLOT_PRIORITY.len() - hide]
-}
-
-/// U-22: join several startup notices with a visible separator so none of them
-/// is silently replaced by a later assignment to `status`.
-fn join_status_notices(notices: &[String]) -> String {
-    notices.join(" / ")
-}
-
-/// Status-bar text for the current selection (U-11).
-///
-/// `detail` is the already-formatted text for the single selected entry,
-/// without a prefix. `implicit` is true when that entry was auto-selected by a
-/// load/reload (the keyboard needs a target) rather than picked by the user:
-/// the entry is still a real, actionable selection, but the bar shows
-/// "カーソル:" instead of claiming a user-made "選択:".
-fn selection_status_text(selection_count: usize, detail: Option<&str>, implicit: bool) -> String {
-    match selection_count {
-        0 => "選択なし".to_string(),
-        1 => {
-            let Some(detail) = detail.filter(|text| !text.is_empty()) else {
-                return "選択なし".to_string();
-            };
-            if implicit {
-                format!("カーソル: {detail}")
-            } else {
-                format!("選択: {detail}")
-            }
-        }
-        count => format!("{count} 件選択"),
-    }
-}
-
-/// Expression in the status bar (relaxed English/Japanese)
-fn format_selected(entry: &Entry) -> String {
-    format_selected_at(entry, SystemTime::now())
-}
-
-/// Pure variant of [`format_selected`] with a caller-supplied clock, so the
-/// exact separator order and the relative age can be pinned without depending
-/// on wall-clock time (BP02).
-fn format_selected_at(entry: &Entry, now: SystemTime) -> String {
-    if entry.is_dir {
-        format!("{}（フォルダ）", entry.name_text)
-    } else {
-        format!(
-            "{}（{} / {}）",
-            entry.name_text,
-            human_size(entry.size),
-            human_age_at(entry.modified, now)
-        )
-    }
-}
-
-/// Name shown for a row. Search results show their path relative to the
-/// search root so duplicates in different folders are distinguishable.
-/// For multi-root searches, fall back to another matching root or the full path.
-fn display_name_for(
-    entry: &Entry,
-    view: ViewSource,
-    root: &std::path::Path,
-    search_roots: &[PathBuf],
-) -> String {
-    if view == ViewSource::Search {
-        if let Ok(relative) = entry.path.strip_prefix(root) {
-            // BF19: a root path itself strips to "", which rendered as a blank
-            // row label. The entry's own name is the meaningful fallback.
-            return if relative.as_os_str().is_empty() {
-                entry.name_text.clone()
-            } else {
-                relative.display().to_string()
-            };
-        }
-        let mut best: Option<String> = None;
-        for search_root in search_roots {
-            if let Ok(relative) = entry.path.strip_prefix(search_root) {
-                let text = if relative.as_os_str().is_empty() {
-                    entry.name_text.clone()
-                } else {
-                    relative.display().to_string()
-                };
-                if best
-                    .as_ref()
-                    .is_none_or(|current| text.len() < current.len())
-                {
-                    best = Some(text);
-                }
-            }
-        }
-        if let Some(relative) = best {
-            return relative;
-        }
-        return entry.path.display().to_string();
-    }
-    entry.name_text.clone()
-}
-
-/// R2-UX: origin label of a search result, derived from the walked roots.
-/// The most specific matching ancestor wins so overlapping roots (for example
-/// `/data` and `/data/shared`) cannot mislabel a result. `None` means the entry
-/// came from outside the walked roots, in which case no badge is rendered.
-fn source_label_for(entry: &Entry, active_roots: &[PathBuf]) -> Option<String> {
-    let mut best: Option<&PathBuf> = None;
-    for root in active_roots {
-        if entry.path.strip_prefix(root).is_err() {
-            continue;
-        }
-        if best.is_none_or(|current| root.components().count() > current.components().count()) {
-            best = Some(root);
-        }
-    }
-    best.map(|root| {
-        let name = root
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| display_path(root));
-        format!("{SEARCH_SOURCE_LABEL_PREFIX}{name}")
-    })
-}
-
-/// Only the prefix of `active_roots` the walk actually entered is eligible as
-/// a result origin; a capped/cancelled walk leaves the tail untouched (BH17).
-fn walked_search_roots(roots: &[PathBuf], stats: SearchRunStats) -> &[PathBuf] {
-    &roots[..walked_root_count(stats, roots.len()).min(roots.len())]
-}
-
-/// Missing-target refusal for a rename redo, symmetric to
-/// [`undo_missing_status`] but classified as a redo failure. Keeping it pure
-/// lets the pre-flight wording (and its red colour) be regression-tested
-/// without a live GPUI `Context`.
-fn redo_missing_status(path: &std::path::Path) -> String {
-    format!(
-        "{STATUS_REDO_FAILED}: {}{STATUS_UNDO_MISSING_SUFFIX}",
-        display_path(path)
-    )
-}
-
-/// Existing-target refusal for a rename redo, symmetric to
-/// [`redo_missing_status`] and [`undo_exists_status`].
-fn redo_exists_status(path: &std::path::Path) -> String {
-    format!(
-        "{STATUS_REDO_FAILED}: {}{STATUS_UNDO_EXISTS_SUFFIX}",
-        display_path(path)
-    )
-}
-
-/// Error text for a failed trash listing (U06). Kept pure so the wording and
-/// its red colour classification can be regression-tested.
-fn trash_load_error_status(error: &str) -> String {
-    format!("{STATUS_ERROR_PREFIX}{STATUS_TRASH_LOAD_FAILED_PREFIX}{error}")
-}
-
-/// Display text of a load error: add the shared error prefix exactly once
-/// (U06). Some load errors already carry it at their source (the trash path),
-/// so a blind `format!` at the render site would print "エラー: エラー: …".
-fn load_error_display_text(error: &str) -> String {
-    if error.starts_with(STATUS_ERROR_PREFIX) {
-        error.to_string()
-    } else {
-        format!("{STATUS_ERROR_PREFIX}{error}")
-    }
-}
-
-/// DESIGN §6.4: 一覧中央の overlay でのみエラー文言を規定語へ寄せる。
-///
-/// 通知（status bar）は `FsError::message_ja()` の「見つかりません」/
-/// 「アクセスが拒否されました」を維持し、ここでは「削除されました」/
-/// 「アクセスできません」へ置き換える。曖昧な文言や未知のエラーはそのまま
-/// 表示し、接頭辞が二重にならないよう `load_error_display_text` を通す。
-pub(crate) fn load_error_overlay_text(error: &str) -> String {
-    let text = load_error_display_text(error);
-    if text.contains("アクセスが拒否されました") {
-        text.replace("アクセスが拒否されました", LOAD_ERROR_PERMISSION_DISPLAY)
-    } else if text.contains("見つかりません") {
-        text.replace("見つかりません", LOAD_ERROR_NOT_FOUND_DISPLAY)
-    } else {
-        text
-    }
-}
-
-/// Compose the missing-target undo refusal so its wording and red colour can
-/// be regression-tested without a live GPUI `Context`.
-fn undo_missing_status(path: &std::path::Path) -> String {
-    format!(
-        "{STATUS_UNDO_FAILED}: {}{STATUS_UNDO_MISSING_SUFFIX}",
-        display_path(path)
-    )
-}
-
-/// Compose the existing-target undo refusal. Symmetric to
-/// [`undo_missing_status`]: the wording and red colour are regression-tested
-/// without a live GPUI `Context`, and the rename undo site shares this helper.
-fn undo_exists_status(path: &std::path::Path) -> String {
-    format!(
-        "{STATUS_UNDO_FAILED}: {}{STATUS_UNDO_EXISTS_SUFFIX}",
-        display_path(path)
-    )
-}
-
-/// Label for a tab: the directory's last component, or "ルート" for `/`.
-pub(crate) fn tab_label(path: &std::path::Path) -> String {
-    if path == std::path::Path::new("/") {
-        return "ルート".to_string();
-    }
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| display_path(path))
-}
-
 /// Emit an event at a runtime-selected level. `tracing::event!` requires a
 /// constant level (its callsite is a `static`), so dispatch to the level macros.
 macro_rules! transfer_event {
@@ -430,11 +208,6 @@ macro_rules! transfer_event {
 /// Target of a middle click on a row: a directory row opens that directory in
 /// the new tab; a file row (or any non-directory entry) keeps the current
 /// directory. Pure so the rule can be tested without a GPUI window.
-/// Version text shown at the right edge of the status bar.
-fn version_label() -> String {
-    format!("v{}", env!("CARGO_PKG_VERSION"))
-}
-
 fn middle_click_tab_dir(entry: &Entry, cwd: &Path) -> PathBuf {
     if entry.is_dir {
         entry.path.clone()
@@ -483,11 +256,8 @@ use crate::strings::{
     DIALOG_FOOTER_DELETE_SUFFIX, DIALOG_FOOTER_HINT, EMPTY_AREA_MENU_NEW_FOLDER,
     EMPTY_AREA_MENU_RELOAD, EMPTY_SEARCH, ERR_FOLDER_CREATE, FUZZY_JUMP_LABEL,
     FUZZY_JUMP_OVERLAY_FOOTER_HINT, HELP_SECTIONS, KEYMAP_DIALOG_FOOTER_GUIDANCE,
-    KEYMAP_FORMAT_HINT, KEYMAP_INPUT_HINT, LABEL_CANCEL, LOADING, LOAD_ERROR_NOT_FOUND_DISPLAY,
-    LOAD_ERROR_PERMISSION_DISPLAY, PARENT_FOLDER_LABEL, PREVIEW_OVERLAY_FOOTER_HINT, RELOAD_WORD,
-    SEARCH_IN_PROGRESS_LABEL, SEARCH_SOURCE_LABEL_PREFIX, SEARCH_SUMMARY_LIMIT_PREFIX,
-    SEARCH_SUMMARY_LIMIT_SUFFIX, SEARCH_SUMMARY_NON_UTF8_PREFIX, SEARCH_SUMMARY_NON_UTF8_SUFFIX,
-    SEARCH_SUMMARY_SKIPPED_LARGE_PREFIX, SEARCH_SUMMARY_SKIPPED_LARGE_SUFFIX, STATUS_ACCESS_DENIED,
+    KEYMAP_FORMAT_HINT, KEYMAP_INPUT_HINT, LABEL_CANCEL, LOADING, PARENT_FOLDER_LABEL,
+    PREVIEW_OVERLAY_FOOTER_HINT, RELOAD_WORD, SEARCH_IN_PROGRESS_LABEL,
     STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT,
     STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED, STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND,
     STATUS_DROP_NO_DESTINATION, STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY,
@@ -500,10 +270,10 @@ use crate::strings::{
     STATUS_NO_CLIPBOARD, STATUS_NO_SELECTION, STATUS_OPENED_DEFAULT_SUFFIX,
     STATUS_OP_FAILED_SUFFIX, STATUS_OP_IN_PROGRESS_SUFFIX, STATUS_OP_RUNNING,
     STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_PATH_COPIED, STATUS_PATH_GONE, STATUS_PLACE_GONE_HINT,
-    STATUS_PREVIEW_ONLY_DIRECTORY, STATUS_PRIORITY, STATUS_PROPERTIES_ONLY_DIRECTORY,
-    STATUS_REDO_EMPTY, STATUS_REDO_FAILED, STATUS_REDO_NO_TARGET, STATUS_RENAME_EXISTS_PREFIX,
-    STATUS_RENAME_FAILED, STATUS_RENAME_NO_PARENT, STATUS_RENAME_SAVED_PREFIX,
-    STATUS_RESCAN_FAILED, STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED, STATUS_REVEALED_PREFIX,
+    STATUS_PREVIEW_ONLY_DIRECTORY, STATUS_PROPERTIES_ONLY_DIRECTORY, STATUS_REDO_EMPTY,
+    STATUS_REDO_FAILED, STATUS_REDO_NO_TARGET, STATUS_RENAME_EXISTS_PREFIX, STATUS_RENAME_FAILED,
+    STATUS_RENAME_NO_PARENT, STATUS_RENAME_SAVED_PREFIX, STATUS_RESCAN_FAILED,
+    STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED, STATUS_REVEALED_PREFIX,
     STATUS_SAME_DIRECTORY_NO_MOVE, STATUS_SAVED_SEARCH_NAME_REQUIRED,
     STATUS_SAVED_SEARCH_QUERY_REQUIRED, STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN,
     STATUS_SEARCH_ONLY_DIRECTORY, STATUS_SEARCH_PROMPT, STATUS_SEARCH_STALE, STATUS_SETTINGS_SAVED,
@@ -511,15 +281,16 @@ use crate::strings::{
     STATUS_SPECIAL_FILE_NO_COPY, STATUS_SYMLINK_NO_PREVIEW, STATUS_TABS_ONLY_DIRECTORY,
     STATUS_TAB_MOVED_LEFT, STATUS_TAB_MOVED_RIGHT, STATUS_TAB_RESTORED, STATUS_TAB_RESTORE_EMPTY,
     STATUS_TARGET_GONE, STATUS_TARGET_MISSING, STATUS_TERMINAL_COMMAND_DISABLED,
-    STATUS_TERMINAL_COMMAND_INVALID, STATUS_THEME_CHANGED_PREFIX, STATUS_TRASH_ALL_FAILED,
-    STATUS_TRASH_LOADING, STATUS_TRASH_LOAD_FAILED_PREFIX, STATUS_TRASH_NO_AUTO_REFRESH,
-    STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_CUT, STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE,
-    STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT, STATUS_TRASH_NO_TERMINAL_PREFIX,
-    STATUS_TRASH_PARTIAL_FAILED, STATUS_UNDO_EMPTY, STATUS_UNDO_EXISTS_SUFFIX, STATUS_UNDO_FAILED,
-    STATUS_UNDO_HISTORY_HINT, STATUS_UNDO_MISSING_SUFFIX, STATUS_WATCH_COUNT_SUFFIX,
-    STATUS_WATCH_DISABLED, STATUS_WATCH_INIT_FAILED, STATUS_WATCH_PARTIAL, STATUS_WATCH_PREFIX,
+    STATUS_TERMINAL_COMMAND_INVALID, STATUS_THEME_CHANGED_PREFIX, STATUS_TRASH_LOADING,
+    STATUS_TRASH_NO_AUTO_REFRESH, STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_CUT,
+    STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE, STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT,
+    STATUS_TRASH_NO_TERMINAL_PREFIX, STATUS_TRASH_PARTIAL_FAILED, STATUS_UNDO_EMPTY,
+    STATUS_UNDO_FAILED, STATUS_UNDO_HISTORY_HINT, STATUS_WATCH_COUNT_SUFFIX, STATUS_WATCH_DISABLED,
+    STATUS_WATCH_INIT_FAILED, STATUS_WATCH_PARTIAL, STATUS_WATCH_PREFIX,
     TERMINAL_COMMAND_DESCRIPTION, THEME_LABEL_DARK, THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
 };
+#[cfg(test)]
+use crate::strings::{STATUS_ACCESS_DENIED, STATUS_PRIORITY};
 #[cfg(test)]
 use crate::strings::{
     STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL, STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH,
@@ -539,12 +310,6 @@ use modals::*;
 /// Boxed context-menu builder, used where the trash and directory views need
 /// different menus for the same row.
 type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
-
-/// Internal cut/copy clipboard: one slot holding the current selection.
-///
-/// Global result cap shared by every search root (the per-root fair share and
-/// the summary's 「上限 … 件に達しました」 notice both derive from this).
-const SEARCH_GLOBAL_CAP: usize = 2_000;
 
 /// BM07: 同時に既定アプリへ渡す項目数の上限。検索の `SEARCH_GLOBAL_CAP` と同じ
 /// 「上限を超えた件数を通知する」パターンを使い、誤操作で数十件のアプリが
@@ -571,58 +336,6 @@ fn directory_view_entries(
 ) -> Vec<Entry> {
     let filtered = filter_results(all, SearchKind::All, None, name_filter);
     visible_entries(&filtered, show_hidden, order)
-}
-
-/// Incomplete-search counters collected by the background walk and shown in
-/// the result summary (BC09 / BC10).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct SearchRunStats {
-    /// The merged result set reached `SEARCH_GLOBAL_CAP`.
-    limit_reached: bool,
-    /// Files skipped because they exceeded 1 MiB.
-    skipped_large_files: usize,
-    /// Files that could not be searched exactly because they are not UTF-8.
-    non_utf8_files: usize,
-    /// Roots the walk actually entered. The cap or cancellation can leave the
-    /// remaining roots untouched, so the summary must not show all roots (BH17).
-    walked_roots: usize,
-}
-
-/// Number of roots a completed search reports in its scope label (BH17).
-/// A capped or cancelled walk leaves the tail of `active_roots` untouched, so
-/// the walked count wins whenever the walk actually entered a root; the active
-/// list is only the fallback for sessions that recorded no walk stats. Pure so
-/// the "3 active roots, 2 walked" case is directly unit-testable.
-fn walked_root_count(stats: SearchRunStats, active_roots: usize) -> usize {
-    if stats.walked_roots > 0 {
-        stats.walked_roots
-    } else {
-        active_roots
-    }
-}
-
-/// Build the incomplete-search part of the result summary. Kept as a pure
-/// function so the exact wording is unit-testable without a GPUI context.
-fn search_summary_notices(stats: SearchRunStats) -> String {
-    let mut notices = String::new();
-    if stats.limit_reached {
-        notices.push_str(&format!(
-            "{SEARCH_SUMMARY_LIMIT_PREFIX}{SEARCH_GLOBAL_CAP}{SEARCH_SUMMARY_LIMIT_SUFFIX}"
-        ));
-    }
-    if stats.skipped_large_files > 0 {
-        notices.push_str(&format!(
-            "{SEARCH_SUMMARY_SKIPPED_LARGE_PREFIX}{}{SEARCH_SUMMARY_SKIPPED_LARGE_SUFFIX}",
-            stats.skipped_large_files
-        ));
-    }
-    if stats.non_utf8_files > 0 {
-        notices.push_str(&format!(
-            "{SEARCH_SUMMARY_NON_UTF8_PREFIX}{}{SEARCH_SUMMARY_NON_UTF8_SUFFIX}",
-            stats.non_utf8_files
-        ));
-    }
-    notices
 }
 
 /// Recursive search state, grouped so `Explorer` keeps a manageable field list.
@@ -10642,31 +10355,6 @@ impl Render for Explorer {
     }
 }
 
-/// Format a pre-flight `open_path` / `reveal` I/O error for the status bar.
-fn format_open_path_error(path: &Path, error: &std::io::Error) -> String {
-    match error.kind() {
-        std::io::ErrorKind::NotFound => format!("{STATUS_PATH_GONE}: {}", display_path(path)),
-        std::io::ErrorKind::PermissionDenied => {
-            format!("{STATUS_ACCESS_DENIED}: {}", display_path(path))
-        }
-        _ => format!("{STATUS_ERROR_PREFIX}{}: {error}", display_path(path)),
-    }
-}
-
-/// Format the all-failed trash status message including `failures.len()` (#46).
-fn format_trash_all_failed_message(failures: &[(PathBuf, String)]) -> String {
-    let count = failures.len();
-    let detail = failures
-        .first()
-        .map(|(_, message)| message.as_str())
-        .unwrap_or_default();
-    if detail.is_empty() {
-        format!("{STATUS_TRASH_ALL_FAILED}（{count} 件失敗）")
-    } else {
-        format!("{STATUS_TRASH_ALL_FAILED}（{count} 件失敗）: {detail}")
-    }
-}
-
 // ---------------------------------------------------------- settings overlay
 
 use crate::settings_ui::{
@@ -14370,8 +14058,8 @@ mod tests {
 
         // The status side reads the count through the pure helper; pin the
         // helper body too so it cannot silently switch to `active_roots`.
-        let helper = guard_region(
-            source,
+        let helper = source_region(
+            include_str!("search_summary.rs"),
             "fn walked_root_count(stats: SearchRunStats, active_roots: usize) -> usize {",
             "/// Build the incomplete-search part of the result summary.",
         );
