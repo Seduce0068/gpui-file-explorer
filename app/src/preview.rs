@@ -28,6 +28,18 @@ pub const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
 /// Maximum thumbnail edge length (pixels). Larger images are downsampled on the
 /// background thread before being cached and handed to GPUI.
 pub const MAX_THUMBNAIL_EDGE_PX: u32 = 128;
+/// Maximum number of frames accepted in an animated image preview (GIF/WebP/APNG).
+pub const MAX_ANIMATED_FRAMES: u64 = 512;
+/// Maximum number of frames accepted when decoding an animated image that cannot
+/// be sliced to its first frame before thumbnail decoding (e.g. animated WebP).
+pub const MAX_THUMBNAIL_ANIMATED_FRAMES: u64 = 120;
+/// Maximum total decoded pixels across all frames for animated thumbnail decoding
+/// (16M pixels = 64 MiB RGBA).
+pub const MAX_THUMBNAIL_ANIMATED_PIXELS: u64 = 16 * 1024 * 1024;
+/// Maximum SVG file size (bytes) accepted for automatic directory thumbnails.
+pub const MAX_SVG_THUMBNAIL_BYTES: u64 = 512 * 1024;
+/// Maximum declared SVG pixel area accepted for automatic directory thumbnails.
+pub const MAX_THUMBNAIL_SVG_PIXELS: u64 = 16 * 1024 * 1024;
 
 /// Width/height declared by an image header. Pure and I/O-free: callers run
 /// this on the already-read leading bytes before GPUI starts a decode.
@@ -350,6 +362,334 @@ pub fn pixels_exceed_limit(width: u32, height: u32) -> bool {
     u64::from(width).saturating_mul(u64::from(height)) > MAX_IMAGE_PIXELS
 }
 
+/// Total decoded pixel-budget predicate across `frames` frames.
+pub fn total_pixels_exceed_limit(width: u32, height: u32, frames: u64, max_pixels: u64) -> bool {
+    u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_mul(frames.max(1))
+        > max_pixels
+}
+
+/// Skip a GIF sub-block chain starting at `at`, returning the index immediately
+/// after the terminating `0x00` byte.
+fn gif_skip_sub_blocks(bytes: &[u8], mut at: usize) -> Option<usize> {
+    loop {
+        let len = usize::from(*bytes.get(at)?);
+        at += 1;
+        if len == 0 {
+            return Some(at);
+        }
+        at = at.checked_add(len)?;
+        if at > bytes.len() {
+            return None;
+        }
+    }
+}
+
+/// Walk GIF blocks to count image descriptors (`0x2C`), stopping early once
+/// `MAX_ANIMATED_FRAMES + 1` frames are seen. Header-only or single-frame GIFs
+/// return `1`.
+pub fn gif_frame_count(bytes: &[u8]) -> u64 {
+    if bytes.len() < 13 || !(bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        return 1;
+    }
+    let mut at = 13usize;
+    let packed = bytes[10];
+    if packed & 0x80 != 0 {
+        let gct_len = 3usize << ((packed & 0x07) + 1);
+        at = match at.checked_add(gct_len) {
+            Some(next) if next <= bytes.len() => next,
+            _ => return 1,
+        };
+    }
+    let mut frames = 0u64;
+    let cap = MAX_ANIMATED_FRAMES.saturating_add(1);
+    while at < bytes.len() && frames < cap {
+        match bytes[at] {
+            0x3b => break, // Trailer
+            0x21 => {
+                // Extension introducer: 1-byte label + sub-blocks
+                let Some(next) = at
+                    .checked_add(2)
+                    .and_then(|p| gif_skip_sub_blocks(bytes, p))
+                else {
+                    break;
+                };
+                at = next;
+            }
+            0x2c => {
+                // Image Descriptor: 1 introducer + 9 header bytes
+                frames += 1;
+                let Some(local_packed) = bytes.get(at + 9).copied() else {
+                    break;
+                };
+                let mut pos = match at.checked_add(10) {
+                    Some(p) if p <= bytes.len() => p,
+                    _ => break,
+                };
+                if local_packed & 0x80 != 0 {
+                    let lct_len = 3usize << ((local_packed & 0x07) + 1);
+                    pos = match pos.checked_add(lct_len) {
+                        Some(p) if p <= bytes.len() => p,
+                        _ => break,
+                    };
+                }
+                // 1 byte LZW minimum code size + image data sub-blocks
+                let Some(next) = pos
+                    .checked_add(1)
+                    .and_then(|p| gif_skip_sub_blocks(bytes, p))
+                else {
+                    break;
+                };
+                at = next;
+            }
+            _ => break,
+        }
+    }
+    frames.max(1)
+}
+
+/// Slice a multi-frame GIF down to a spec-valid single-frame GIF containing
+/// only its first image descriptor (plus global header/color table/preceding
+/// extensions) followed by the `0x3B` GIF trailer.
+///
+/// Used for thumbnails so GPUI's GIF decoder never decodes or allocates frames
+/// beyond frame 0.
+pub fn extract_gif_first_frame(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() < 13 || !(bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        return None;
+    }
+    let mut at = 13usize;
+    let packed = bytes[10];
+    if packed & 0x80 != 0 {
+        let gct_len = 3usize << ((packed & 0x07) + 1);
+        at = at.checked_add(gct_len)?;
+        if at > bytes.len() {
+            return None;
+        }
+    }
+    while at < bytes.len() {
+        match bytes[at] {
+            0x3b => return None,
+            0x21 => {
+                at = gif_skip_sub_blocks(bytes, at.checked_add(2)?)?;
+            }
+            0x2c => {
+                let local_packed = *bytes.get(at + 9)?;
+                let mut pos = at.checked_add(10)?;
+                if pos > bytes.len() {
+                    return None;
+                }
+                if local_packed & 0x80 != 0 {
+                    let lct_len = 3usize << ((local_packed & 0x07) + 1);
+                    pos = pos.checked_add(lct_len)?;
+                    if pos > bytes.len() {
+                        return None;
+                    }
+                }
+                let frame_end = gif_skip_sub_blocks(bytes, pos.checked_add(1)?)?;
+                let mut out = Vec::with_capacity(frame_end + 1);
+                out.extend_from_slice(&bytes[..frame_end]);
+                out.push(0x3b);
+                return Some(out);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Count `ANMF` animation frame chunks in a RIFF/WebP container, stopping early
+/// once `MAX_ANIMATED_FRAMES + 1` frames are seen. Static WebPs return `1`.
+pub fn webp_frame_count(bytes: &[u8]) -> u64 {
+    if bytes.len() < 20 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return 1;
+    }
+    let mut offset = 12usize;
+    let mut frames = 0u64;
+    let cap = MAX_ANIMATED_FRAMES.saturating_add(1);
+    let mut chunks_scanned = 0usize;
+    while offset.saturating_add(8) <= bytes.len() && frames < cap && chunks_scanned < 4096 {
+        chunks_scanned += 1;
+        let Some(size_u32) = le_u32(bytes, offset + 4) else {
+            break;
+        };
+        let size = size_u32 as usize;
+        let Some(end) = offset.checked_add(8).and_then(|d| d.checked_add(size)) else {
+            break;
+        };
+        if end > bytes.len() {
+            break;
+        }
+        if &bytes[offset..offset + 4] == b"ANMF" {
+            frames += 1;
+        }
+        let Some(next) = end.checked_add(size & 1) else {
+            break;
+        };
+        offset = next;
+    }
+    frames.max(1)
+}
+
+/// Read the APNG `acTL` chunk's `num_frames` field if present before `IDAT`.
+/// Static PNGs return `1`.
+pub fn apng_frame_count(bytes: &[u8]) -> u64 {
+    if !bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return 1;
+    }
+    let mut offset = 8usize;
+    let mut chunks_scanned = 0usize;
+    while offset.saturating_add(12) <= bytes.len() && chunks_scanned < 128 {
+        chunks_scanned += 1;
+        let len = u32::from_be_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]) as usize;
+        let chunk_type = &bytes[offset + 4..offset + 8];
+        let Some(data_end) = offset.checked_add(8).and_then(|d| d.checked_add(len)) else {
+            break;
+        };
+        let Some(next) = data_end.checked_add(4) else {
+            break;
+        };
+        if next > bytes.len() {
+            break;
+        }
+        if chunk_type == b"acTL" && len >= 8 {
+            let num_frames = u32::from_be_bytes([
+                bytes[offset + 8],
+                bytes[offset + 9],
+                bytes[offset + 10],
+                bytes[offset + 11],
+            ]);
+            return u64::from(num_frames).max(1);
+        }
+        if chunk_type == b"IDAT" || chunk_type == b"IEND" {
+            break;
+        }
+        offset = next;
+    }
+    1
+}
+
+/// Declared frame count for formats that support animation (GIF, WebP, APNG).
+/// Static formats always return `1`.
+pub fn declared_frame_count(format: ImageFormat, bytes: &[u8]) -> u64 {
+    match format {
+        ImageFormat::Gif => gif_frame_count(bytes),
+        ImageFormat::Webp => webp_frame_count(bytes),
+        ImageFormat::Png => apng_frame_count(bytes),
+        _ => 1,
+    }
+}
+
+/// Parse an SVG length attribute (e.g. `"128"`, `"128px"`, `"10in"`, `"200pt"`)
+/// into CSS pixels at 96 DPI. Percentage lengths return `None` so the caller
+/// falls back to `viewBox`.
+fn parse_svg_length_px(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.ends_with('%') {
+        return None;
+    }
+    let split = trimmed
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '+' | '-' | 'e' | 'E')))
+        .unwrap_or(trimmed.len());
+    let value: f64 = trimmed[..split].parse().ok()?;
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let unit = trimmed[split..].trim().to_ascii_lowercase();
+    let scale = match unit.as_str() {
+        "" | "px" => 1.0,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        "pt" => 96.0 / 72.0,
+        "pc" => 16.0,
+        _ => return None,
+    };
+    let px = (value * scale).ceil();
+    if !px.is_finite() || px <= 0.0 {
+        return None;
+    }
+    Some(px.min(f64::from(u32::MAX)) as u32)
+}
+
+/// Extract an attribute's quoted value from an `<svg ...>` opening tag.
+fn extract_svg_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let bytes = tag.as_bytes();
+    let name_bytes = name.as_bytes();
+    let mut i = 0usize;
+    while i + name_bytes.len() < bytes.len() {
+        if bytes[i..].len() > name_bytes.len()
+            && bytes[i..i + name_bytes.len()].eq_ignore_ascii_case(name_bytes)
+        {
+            let prev_ok = i == 0
+                || bytes[i - 1].is_ascii_whitespace()
+                || matches!(bytes[i - 1], b'<' | b'"' | b'\'');
+            if prev_ok {
+                let mut j = i + name_bytes.len();
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'=') {
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if let Some(&quote) = bytes.get(j) {
+                        if quote == b'"' || quote == b'\'' {
+                            let start = j + 1;
+                            if let Some(rel_end) = bytes[start..].iter().position(|&b| b == quote) {
+                                return tag.get(start..start + rel_end);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Header-only parser for declared SVG dimensions from the `<svg ...>` root
+/// element (`width`/`height` attributes or `viewBox` fallback) within the first
+/// 8 KiB. Returns `None` when no concrete dimensions are declared.
+pub fn svg_declared_dimensions(bytes: &[u8]) -> Option<ImageDimensions> {
+    let head = &bytes[..bytes.len().min(8192)];
+    let text = std::str::from_utf8(head).ok()?;
+    let lower = text.to_ascii_lowercase();
+    let start = lower.find("<svg")?;
+    let rest = text.get(start..)?;
+    let end = rest.find('>')?;
+    let tag = &rest[..=end];
+
+    let attr_w = extract_svg_attr(tag, "width").and_then(parse_svg_length_px);
+    let attr_h = extract_svg_attr(tag, "height").and_then(parse_svg_length_px);
+    if let (Some(width), Some(height)) = (attr_w, attr_h) {
+        return Some(ImageDimensions { width, height });
+    }
+    if let Some(vb) = extract_svg_attr(tag, "viewBox") {
+        let mut nums = vb
+            .split(|c: char| c.is_ascii_whitespace() || c == ',')
+            .filter(|part| !part.is_empty());
+        let _min_x: f64 = nums.next()?.parse().ok()?;
+        let _min_y: f64 = nums.next()?.parse().ok()?;
+        let vb_w: f64 = nums.next()?.parse().ok()?;
+        let vb_h: f64 = nums.next()?.parse().ok()?;
+        if vb_w.is_finite() && vb_h.is_finite() && vb_w > 0.0 && vb_h > 0.0 {
+            let width = attr_w.unwrap_or_else(|| vb_w.ceil().min(f64::from(u32::MAX)) as u32);
+            let height = attr_h.unwrap_or_else(|| vb_h.ceil().min(f64::from(u32::MAX)) as u32);
+            return Some(ImageDimensions { width, height });
+        }
+    }
+    None
+}
+
 /// Image format guessed from a file name extension.
 pub fn image_format_for_name(name: &str) -> Option<ImageFormat> {
     let extension = name.rsplit_once('.').map(|(_, extension)| extension)?;
@@ -547,18 +887,45 @@ pub fn read_image_preview(
     }
     match sniff_image_format(&bytes) {
         Some(format) => {
-            if format != ImageFormat::Svg {
+            if format == ImageFormat::Svg {
+                if let Some(dims) = svg_declared_dimensions(&bytes) {
+                    if pixels_exceed_limit(dims.width, dims.height) {
+                        return Err(format!(
+                            "画像のピクセル数が大きすぎます（{}x{}、上限 {MAX_IMAGE_PIXELS}）",
+                            dims.width, dims.height
+                        ));
+                    }
+                }
+            } else {
                 // BC11: the guard is format-agnostic. A 100000x100000 JPEG/
                 // WebP/GIF header must be rejected just like the PNG bomb
                 // case. Fail closed when a raster header declares no size:
                 // a truncated header (`declared_dimensions` == None) must not
-                // sail past the pixel cap into the decoder. SVG is exempt
-                // because its size is not a raster dimension field.
+                // sail past the pixel cap into the decoder.
                 match declared_dimensions(&bytes) {
                     Some(dims) => {
                         if pixels_exceed_limit(dims.width, dims.height) {
                             return Err(format!(
                                 "画像のピクセル数が大きすぎます（{}x{}、上限 {MAX_IMAGE_PIXELS}）",
+                                dims.width, dims.height
+                            ));
+                        }
+                        let frames = declared_frame_count(format, &bytes);
+                        if frames > MAX_ANIMATED_FRAMES {
+                            return Err(format!(
+                                "アニメーション画像のフレーム数が多すぎます（上限 {MAX_ANIMATED_FRAMES} フレーム）"
+                            ));
+                        }
+                        if frames > 1
+                            && total_pixels_exceed_limit(
+                                dims.width,
+                                dims.height,
+                                frames,
+                                MAX_IMAGE_PIXELS,
+                            )
+                        {
+                            return Err(format!(
+                                "アニメーション画像の総ピクセル数が大きすぎます（{}x{}×{frames}、上限 {MAX_IMAGE_PIXELS}）",
                                 dims.width, dims.height
                             ));
                         }
@@ -751,12 +1118,104 @@ pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> 
     Some(png)
 }
 
+/// Outcome of header-only thumbnail budget & dimension planning.
+///
+/// Pure and GPUI-free so every fast path, animated frame-budget guard, first-frame
+/// GIF extraction, and SVG cap can be unit-tested headlessly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThumbnailDecodePlan {
+    /// Image is already static and within `<= MAX_THUMBNAIL_EDGE_PX` on both
+    /// axes (or a single-frame GIF extracted from an animated GIF within that
+    /// bound): return directly with zero full decode and zero buffer clone.
+    ReturnDirect(ImageBytes),
+    /// Image must be decoded on the background thread (moving `bytes` without
+    /// cloning), downsampled to `<= MAX_THUMBNAIL_EDGE_PX` if larger, and
+    /// re-encoded as a compact static PNG.
+    DecodeToStaticPng(ImageBytes),
+}
+
+/// Inspect image headers without performing a full decode, enforce thumbnail
+/// memory budgets for animated images and SVGs, and decide whether full
+/// decoding is needed.
+pub fn plan_thumbnail_decode(image: ImageBytes) -> Result<ThumbnailDecodePlan, String> {
+    if image.format == ImageFormat::Svg {
+        if bytes_exceed_limit(image.bytes.len() as u64, MAX_SVG_THUMBNAIL_BYTES) {
+            return Err(image_too_large_error(MAX_SVG_THUMBNAIL_BYTES));
+        }
+        if let Some(dims) = svg_declared_dimensions(&image.bytes) {
+            if total_pixels_exceed_limit(dims.width, dims.height, 1, MAX_THUMBNAIL_SVG_PIXELS) {
+                return Err(format!(
+                    "SVG サムネイルのピクセル数が大きすぎます（{}x{}、上限 {MAX_THUMBNAIL_SVG_PIXELS}）",
+                    dims.width, dims.height
+                ));
+            }
+            if dims.width > 0
+                && dims.height > 0
+                && dims.width <= MAX_THUMBNAIL_EDGE_PX
+                && dims.height <= MAX_THUMBNAIL_EDGE_PX
+            {
+                return Ok(ThumbnailDecodePlan::ReturnDirect(image));
+            }
+        }
+        return Ok(ThumbnailDecodePlan::DecodeToStaticPng(image));
+    }
+
+    let dims = declared_dimensions(&image.bytes).ok_or_else(|| {
+        "画像の寸法情報を確認できません（画像ヘッダーが不正または途中です）".to_string()
+    })?;
+    if dims.width == 0 || dims.height == 0 {
+        return Err("サムネイルの寸法が不正です".to_string());
+    }
+    let within_edge = dims.width <= MAX_THUMBNAIL_EDGE_PX && dims.height <= MAX_THUMBNAIL_EDGE_PX;
+    let frames = declared_frame_count(image.format, &image.bytes);
+
+    if image.format == ImageFormat::Gif && frames > 1 {
+        if let Some(first_frame) = extract_gif_first_frame(&image.bytes) {
+            let static_gif = ImageBytes {
+                format: ImageFormat::Gif,
+                bytes: first_frame,
+            };
+            return Ok(if within_edge {
+                ThumbnailDecodePlan::ReturnDirect(static_gif)
+            } else {
+                ThumbnailDecodePlan::DecodeToStaticPng(static_gif)
+            });
+        }
+    }
+
+    if frames == 1 && within_edge {
+        return Ok(ThumbnailDecodePlan::ReturnDirect(image));
+    }
+
+    if frames > 1 {
+        if frames > MAX_THUMBNAIL_ANIMATED_FRAMES {
+            return Err(format!(
+                "アニメーションサムネイルのフレーム数が多すぎます（上限 {MAX_THUMBNAIL_ANIMATED_FRAMES} フレーム）"
+            ));
+        }
+        if total_pixels_exceed_limit(
+            dims.width,
+            dims.height,
+            frames,
+            MAX_THUMBNAIL_ANIMATED_PIXELS,
+        ) {
+            return Err(format!(
+                "アニメーションサムネイルの総ピクセル数が大きすぎます（{}x{}×{frames}、上限 {MAX_THUMBNAIL_ANIMATED_PIXELS}）",
+                dims.width, dims.height
+            ));
+        }
+    }
+
+    Ok(ThumbnailDecodePlan::DecodeToStaticPng(image))
+}
+
 /// Read an image file on a background thread and downsample it to at most
 /// [`MAX_THUMBNAIL_EDGE_PX`] on its longer edge before caching/handing to GPUI.
 ///
 /// Preserves every safety check of [`read_image_preview`] (`O_NOFOLLOW`, byte
-/// cap, content sniffing, declared-dimension pixel cap) and avoids uploading
-/// multi-megapixel textures for tiny list/grid thumbnails.
+/// cap, content sniffing, declared-dimension & animated total-pixel caps),
+/// performs header-only dimension checks before any full decode or buffer clone,
+/// and guarantees animated/oversized images become compact static thumbnails.
 pub fn read_thumbnail_image(
     path: &Path,
     expected: ImageFormat,
@@ -764,7 +1223,11 @@ pub fn read_thumbnail_image(
     svg_renderer: gpui_kit::SvgRenderer,
 ) -> Result<ImageBytes, String> {
     let image = read_image_preview(path, expected, max_bytes)?;
-    let decoded = gpui_kit::Image::from_bytes(image.format, image.bytes.clone())
+    let to_decode = match plan_thumbnail_decode(image)? {
+        ThumbnailDecodePlan::ReturnDirect(direct) => return Ok(direct),
+        ThumbnailDecodePlan::DecodeToStaticPng(img) => img,
+    };
+    let decoded = gpui_kit::Image::from_bytes(to_decode.format, to_decode.bytes)
         .to_image_data(svg_renderer)
         .map_err(|error| format!("サムネイルのデコードに失敗しました: {error}"))?;
     let size = decoded.size(0);
@@ -772,9 +1235,6 @@ pub fn read_thumbnail_image(
     let src_h = u32::try_from(size.height.0).unwrap_or(0);
     if src_w == 0 || src_h == 0 {
         return Err("サムネイルの寸法が不正です".to_string());
-    }
-    if src_w <= MAX_THUMBNAIL_EDGE_PX && src_h <= MAX_THUMBNAIL_EDGE_PX {
-        return Ok(image);
     }
     let (dst_w, dst_h) = thumbnail_target_dimensions(src_w, src_h, MAX_THUMBNAIL_EDGE_PX);
     let bgra = decoded
@@ -2037,5 +2497,236 @@ mod workflow_tests {
             })
         );
         assert!(large_png.len() < 70 * 1024);
+    }
+
+    fn build_gif_frames(width: u16, height: u16, frame_count: usize) -> Vec<u8> {
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&width.to_le_bytes());
+        gif.extend_from_slice(&height.to_le_bytes());
+        gif.extend_from_slice(&[0x00, 0x00, 0x00]); // no GCT
+        for _ in 0..frame_count {
+            gif.push(0x2c); // Image Descriptor
+            gif.extend_from_slice(&0u16.to_le_bytes());
+            gif.extend_from_slice(&0u16.to_le_bytes());
+            gif.extend_from_slice(&width.to_le_bytes());
+            gif.extend_from_slice(&height.to_le_bytes());
+            gif.push(0x00); // no LCT
+            gif.push(0x02); // LZW min code size
+            gif.push(0x02); // 2-byte sub-block
+            gif.extend_from_slice(&[0x4c, 0x01]);
+            gif.push(0x00); // sub-block terminator
+        }
+        gif.push(0x3b); // Trailer
+        gif
+    }
+
+    fn build_animated_webp(width: u32, height: u32, frame_count: usize) -> Vec<u8> {
+        let mut body = Vec::new();
+        // VP8X chunk (flags=0x02 animation, canvas w-1, h-1)
+        let mut vp8x = vec![0x02, 0, 0, 0];
+        let w = width - 1;
+        let h = height - 1;
+        vp8x.extend_from_slice(&[
+            (w & 0xff) as u8,
+            ((w >> 8) & 0xff) as u8,
+            ((w >> 16) & 0xff) as u8,
+            (h & 0xff) as u8,
+            ((h >> 8) & 0xff) as u8,
+            ((h >> 16) & 0xff) as u8,
+        ]);
+        body.extend_from_slice(b"VP8X");
+        body.extend_from_slice(&(vp8x.len() as u32).to_le_bytes());
+        body.extend_from_slice(&vp8x);
+        for _ in 0..frame_count {
+            let anmf = [0u8; 16];
+            body.extend_from_slice(b"ANMF");
+            body.extend_from_slice(&(anmf.len() as u32).to_le_bytes());
+            body.extend_from_slice(&anmf);
+        }
+        let mut out = b"RIFF".to_vec();
+        out.extend_from_slice(&((4 + body.len()) as u32).to_le_bytes());
+        out.extend_from_slice(b"WEBP");
+        out.extend_from_slice(&body);
+        out
+    }
+
+    fn build_apng_header(width: u32, height: u32, num_frames: u32) -> Vec<u8> {
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        let mut ihdr = [0u8; 13];
+        ihdr[0..4].copy_from_slice(&width.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+        ihdr[8] = 8;
+        ihdr[9] = 6;
+        super::push_png_chunk(&mut out, b"IHDR", &ihdr);
+        let mut actl = [0u8; 8];
+        actl[0..4].copy_from_slice(&num_frames.to_be_bytes());
+        super::push_png_chunk(&mut out, b"acTL", &actl);
+        super::push_png_chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    #[test]
+    fn plan_thumbnail_decode_returns_small_static_raster_directly_without_decode() {
+        let rgba = [255u8, 0, 0, 255].repeat(64 * 64);
+        let png = encode_rgba_png(&rgba, 64, 64).expect("encode 64x64 png");
+        let plan = super::plan_thumbnail_decode(super::ImageBytes {
+            format: ImageFormat::Png,
+            bytes: png.clone(),
+        })
+        .expect("64x64 static png should succeed");
+        assert_eq!(
+            plan,
+            super::ThumbnailDecodePlan::ReturnDirect(super::ImageBytes {
+                format: ImageFormat::Png,
+                bytes: png,
+            })
+        );
+    }
+
+    #[test]
+    fn plan_thumbnail_decode_marks_oversized_raster_for_downsampling() {
+        let rgba = [0u8, 255, 0, 255].repeat(200 * 100);
+        let png = encode_rgba_png(&rgba, 200, 100).expect("encode 200x100 png");
+        let plan = super::plan_thumbnail_decode(super::ImageBytes {
+            format: ImageFormat::Png,
+            bytes: png,
+        })
+        .expect("200x100 static png should plan downsample");
+        assert!(matches!(
+            plan,
+            super::ThumbnailDecodePlan::DecodeToStaticPng(_)
+        ));
+    }
+
+    #[test]
+    fn gif_first_frame_extraction_slices_multi_frame_gif_to_single_frame() {
+        let multi = build_gif_frames(64, 64, 25);
+        assert_eq!(super::gif_frame_count(&multi), 25);
+
+        let plan = super::plan_thumbnail_decode(super::ImageBytes {
+            format: ImageFormat::Gif,
+            bytes: multi.clone(),
+        })
+        .expect("64x64 multi-frame gif should slice to single frame");
+        match plan {
+            super::ThumbnailDecodePlan::ReturnDirect(single) => {
+                assert_eq!(single.format, ImageFormat::Gif);
+                assert_eq!(super::gif_frame_count(&single.bytes), 1);
+                assert!(single.bytes.len() < multi.len());
+            }
+            other => panic!("expected ReturnDirect single-frame gif, got {other:?}"),
+        }
+
+        // Larger multi-frame GIF also slices to 1 frame before decoding.
+        let large_multi = build_gif_frames(256, 256, 25);
+        let large_plan = super::plan_thumbnail_decode(super::ImageBytes {
+            format: ImageFormat::Gif,
+            bytes: large_multi,
+        })
+        .expect("256x256 multi-frame gif should slice to single frame before decode");
+        match large_plan {
+            super::ThumbnailDecodePlan::DecodeToStaticPng(single) => {
+                assert_eq!(super::gif_frame_count(&single.bytes), 1);
+            }
+            other => panic!("expected DecodeToStaticPng single-frame gif, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn animated_webp_and_apng_enforce_frame_and_total_pixel_budgets() {
+        // 1000x1000 x 20 frames = 20M pixels (> MAX_THUMBNAIL_ANIMATED_PIXELS 16M).
+        let heavy_webp = build_animated_webp(1000, 1000, 20);
+        assert_eq!(super::webp_frame_count(&heavy_webp), 20);
+        let err = super::plan_thumbnail_decode(super::ImageBytes {
+            format: ImageFormat::Webp,
+            bytes: heavy_webp,
+        })
+        .unwrap_err();
+        assert!(err.contains("総ピクセル数が大きすぎます"), "{err}");
+
+        // Exceeding MAX_THUMBNAIL_ANIMATED_FRAMES (120) on small canvas is rejected too.
+        let many_frames_webp = build_animated_webp(64, 64, 150);
+        let err = super::plan_thumbnail_decode(super::ImageBytes {
+            format: ImageFormat::Webp,
+            bytes: many_frames_webp,
+        })
+        .unwrap_err();
+        assert!(err.contains("フレーム数が多すぎます"), "{err}");
+
+        // Moderate animated WebP (64x64 x 10 frames) is decoded to a static PNG.
+        let small_webp = build_animated_webp(64, 64, 10);
+        assert!(matches!(
+            super::plan_thumbnail_decode(super::ImageBytes {
+                format: ImageFormat::Webp,
+                bytes: small_webp,
+            })
+            .expect("small animated webp should plan static PNG"),
+            super::ThumbnailDecodePlan::DecodeToStaticPng(_)
+        ));
+
+        // APNG frame count is parsed from acTL and bounded.
+        let heavy_apng = build_apng_header(1000, 1000, 20);
+        assert_eq!(super::apng_frame_count(&heavy_apng), 20);
+        let err = super::plan_thumbnail_decode(super::ImageBytes {
+            format: ImageFormat::Png,
+            bytes: heavy_apng,
+        })
+        .unwrap_err();
+        assert!(err.contains("総ピクセル数が大きすぎます"), "{err}");
+    }
+
+    #[test]
+    fn svg_dimensions_and_thumbnail_caps_prevent_unbounded_rasterization() {
+        assert_eq!(
+            super::svg_declared_dimensions(
+                br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"></svg>"#
+            ),
+            Some(ImageDimensions {
+                width: 64,
+                height: 48,
+            })
+        );
+        assert_eq!(
+            super::svg_declared_dimensions(
+                br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 128"></svg>"#
+            ),
+            Some(ImageDimensions {
+                width: 256,
+                height: 128,
+            })
+        );
+        // Small SVG returns directly without rasterizing.
+        let small_svg =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"></svg>"#.to_vec();
+        assert!(matches!(
+            super::plan_thumbnail_decode(super::ImageBytes {
+                format: ImageFormat::Svg,
+                bytes: small_svg,
+            })
+            .expect("small svg should return directly"),
+            super::ThumbnailDecodePlan::ReturnDirect(_)
+        ));
+
+        // Huge SVG canvas is rejected before rasterization.
+        let bomb_svg =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="50000" height="50000"></svg>"#
+                .to_vec();
+        let err = super::plan_thumbnail_decode(super::ImageBytes {
+            format: ImageFormat::Svg,
+            bytes: bomb_svg,
+        })
+        .unwrap_err();
+        assert!(err.contains("ピクセル数が大きすぎます"), "{err}");
+
+        // Oversized SVG payload (> MAX_SVG_THUMBNAIL_BYTES) is rejected.
+        let mut huge_bytes =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">"#.to_vec();
+        huge_bytes.resize(super::MAX_SVG_THUMBNAIL_BYTES as usize + 16, b' ');
+        let err = super::plan_thumbnail_decode(super::ImageBytes {
+            format: ImageFormat::Svg,
+            bytes: huge_bytes,
+        })
+        .unwrap_err();
+        assert!(err.contains("大きすぎます"), "{err}");
     }
 }

@@ -80,15 +80,15 @@ use gfe_core::trash_view::{
 const C_BASE: u32 = 0x1e1e2e;
 const C_MANTLE: u32 = 0x181825;
 const C_SURFACE: u32 = 0x313244;
-const C_OVERLAY: u32 = 0x45475a;
+const C_OVERLAY: u32 = 0x3b3d50;
 const C_TEXT: u32 = 0xcdd6f4;
-const C_SUBTEXT: u32 = 0xa6adc8;
-const C_MUTED: u32 = 0x9ea5c0;
-const C_DIM: u32 = 0x959cb6;
-const C_BLUE: u32 = 0x89b4fa;
+const C_SUBTEXT: u32 = 0xbac2de;
+const C_MUTED: u32 = 0xb0b8d4;
+const C_DIM: u32 = 0xa6aecb;
+const C_BLUE: u32 = 0x94bbfb;
 const C_GREEN: u32 = 0xa6e3a1;
 const C_YELLOW: u32 = 0xf9e2af;
-const C_RED: u32 = 0xf38ba8;
+const C_RED: u32 = 0xf69cb5;
 const C_MAUVE: u32 = 0xcba6f7;
 const C_TEAL: u32 = 0x94e2d5;
 const C_LAVENDER: u32 = 0xb4befe;
@@ -144,24 +144,24 @@ impl AppPalette {
     }
 
     /// Catppuccin Latte tuned so every text and status color meets WCAG 2.1 AA
-    /// (>= 4.5:1 contrast) against `base`, `mantle`, and `surface` (#46).
+    /// (>= 4.5:1 contrast) against `base`, `mantle`, `surface`, and `overlay` (#46).
     const fn light() -> Self {
         Self {
             base: 0xeff1f5,
             mantle: 0xe6e9ef,
-            surface: 0xccd0da,
-            overlay: 0xbcc0cc,
-            text: 0x303347,
-            subtext: 0x43465d,
-            muted: 0x4d5068,
-            dim: 0x545770,
-            blue: 0x1449b8,
-            green: 0x1e6014,
-            yellow: 0x7d4c05,
-            red: 0xa60c2d,
-            mauve: 0x6724be,
-            teal: 0x0b5e63,
-            lavender: 0x3a4bc4,
+            surface: 0xd8dce6,
+            overlay: 0xc7cbd6,
+            text: 0x2c2f42,
+            subtext: 0x3c3f55,
+            muted: 0x454860,
+            dim: 0x4c4f69,
+            blue: 0x1244ad,
+            green: 0x1b5712,
+            yellow: 0x704304,
+            red: 0x9b0b2a,
+            mauve: 0x6221b5,
+            teal: 0x0a565b,
+            lavender: 0x3444b8,
             focus: 0xdad9e9,
         }
     }
@@ -2666,6 +2666,35 @@ impl Drop for ThumbnailSlotGuard {
     }
 }
 
+/// Decision made when a background thumbnail task finishes and releases its
+/// concurrency slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThumbnailCompletionAction {
+    /// Generation matches: remove from pending, commit result, and notify.
+    ApplyAndNotify,
+    /// Generation changed (e.g. directory switched) while thumbnails remain
+    /// enabled: discard stale result without touching the new generation's
+    /// cache/pending sets, but still schedule a debounced notify so rows
+    /// skipped while slots were full can acquire the newly freed slot.
+    DiscardAndNotify,
+    /// Generation changed and thumbnails are turned off: discard silently.
+    DiscardSilent,
+}
+
+fn thumbnail_completion_action(
+    task_generation: u64,
+    current_generation: u64,
+    show_thumbnails: bool,
+) -> ThumbnailCompletionAction {
+    if task_generation == current_generation {
+        ThumbnailCompletionAction::ApplyAndNotify
+    } else if show_thumbnails {
+        ThumbnailCompletionAction::DiscardAndNotify
+    } else {
+        ThumbnailCompletionAction::DiscardSilent
+    }
+}
+
 const MAX_THUMBNAIL_CACHE_ENTRIES: usize = 128;
 /// Upper bound on remembered failed thumbnail loads, evicting the oldest
 /// remembered failure first so the set cannot grow without bound either.
@@ -3631,6 +3660,14 @@ fn should_force_reapply_after_suppressed_watch(
 /// or (re)installs the dialog with stale content. Kept pure for a focused test.
 fn should_apply_properties_read(current_serial: u64, read_serial: u64) -> bool {
     current_serial == read_serial
+}
+
+/// Pure predicate for [`Explorer::set_active_modal`]: any modal transition that
+/// is not installing a Properties dialog must invalidate in-flight properties
+/// metadata reads so a slow read cannot resurrect Properties and clobber the
+/// newly active modal.
+fn should_invalidate_props_read(next: Option<ModalKind>) -> bool {
+    next != Some(ModalKind::Properties)
 }
 
 /// Identity of one background operation.
@@ -5336,7 +5373,16 @@ impl Explorer {
 
     /// Replace the active modal exclusively, releasing any GPU image assets or
     /// background scan tasks owned by the outgoing modal (#46).
+    ///
+    /// Whenever the transition does not install a Properties modal, any
+    /// in-flight properties metadata read is invalidated (`props_serial` bumped
+    /// and `props_read_task` dropped) so a late completion cannot resurrect
+    /// Properties and clobber the active modal.
     fn set_active_modal(&mut self, next: Option<ActiveModal>, cx: &mut Context<Self>) {
+        if should_invalidate_props_read(next.as_ref().map(ActiveModal::kind)) {
+            self.props_serial = self.props_serial.wrapping_add(1);
+            self.props_read_task = None;
+        }
         if let Some(previous) = self.active_modal.take() {
             match previous {
                 ActiveModal::Preview(mut prev) => {
@@ -9215,10 +9261,19 @@ impl Explorer {
         cx.spawn(async move |this, cx| {
             let result = background.await;
             let _ = this.update(cx, |this, cx| {
-                this.thumbnail_pending.remove(&key);
-                if generation != this.thumbnail_generation {
-                    return;
+                match thumbnail_completion_action(
+                    generation,
+                    this.thumbnail_generation,
+                    this.settings.show_thumbnails,
+                ) {
+                    ThumbnailCompletionAction::DiscardSilent => return,
+                    ThumbnailCompletionAction::DiscardAndNotify => {
+                        this.schedule_thumbnail_notify(cx);
+                        return;
+                    }
+                    ThumbnailCompletionAction::ApplyAndNotify => {}
                 }
+                this.thumbnail_pending.remove(&key);
                 match result {
                     Ok(image) => {
                         let displaced = thumbnail_cache_insert_bounded(
@@ -24051,6 +24106,7 @@ mod tests {
                 ("base", palette.base),
                 ("mantle", palette.mantle),
                 ("surface", palette.surface),
+                ("overlay", palette.overlay),
             ];
             let foregrounds = [
                 ("text", palette.text),
@@ -24112,5 +24168,38 @@ mod tests {
         let msg_pd = format_open_path_error(path, &denied);
         assert!(msg_pd.contains(STATUS_ACCESS_DENIED));
         assert_eq!(status_color(&msg_pd), C_RED);
+    }
+
+    #[test]
+    fn thumbnail_completion_action_notifies_on_generation_mismatch_when_enabled() {
+        use super::{thumbnail_completion_action, ThumbnailCompletionAction};
+        assert_eq!(
+            thumbnail_completion_action(5, 5, true),
+            ThumbnailCompletionAction::ApplyAndNotify
+        );
+        // After a directory switch (generation bumped) with thumbnails still
+        // enabled, releasing a worker slot must still schedule a redraw so
+        // waiting new-directory rows can acquire the freed slot.
+        assert_eq!(
+            thumbnail_completion_action(5, 6, true),
+            ThumbnailCompletionAction::DiscardAndNotify
+        );
+        // When thumbnails were disabled, stale tasks discard silently.
+        assert_eq!(
+            thumbnail_completion_action(5, 6, false),
+            ThumbnailCompletionAction::DiscardSilent
+        );
+    }
+
+    #[test]
+    fn set_active_modal_invalidates_props_read_unless_installing_properties() {
+        use super::{should_invalidate_props_read, ModalKind};
+        assert!(!should_invalidate_props_read(Some(ModalKind::Properties)));
+        assert!(should_invalidate_props_read(None));
+        assert!(should_invalidate_props_read(Some(ModalKind::Help)));
+        assert!(should_invalidate_props_read(Some(ModalKind::Preview)));
+        assert!(should_invalidate_props_read(Some(ModalKind::Renaming)));
+        assert!(should_invalidate_props_read(Some(ModalKind::Fuzzy)));
+        assert!(should_invalidate_props_read(Some(ModalKind::SettingsUi)));
     }
 }
