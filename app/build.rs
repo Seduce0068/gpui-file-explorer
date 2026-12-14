@@ -23,8 +23,10 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
-    // The X11 link shim below is a Linux-only workaround.
-    if !cfg!(target_os = "linux") {
+    // The X11 link shim below is a Linux-target-only workaround.
+    // Use CARGO_CFG_TARGET_OS (not cfg!(target_os)) so cross-compilation from
+    // Linux to Windows/macOS/Wasm does not add a Linux linker search path.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
         return;
     }
 

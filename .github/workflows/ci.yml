@@ -3,6 +3,7 @@
 # ゲート: fmt → check → test → clippy → core/win32/poc と
 # クロスターゲット（wasm32 / windows-gnu）の追加ゲート。
 # cargo audit / cargo deny / cargo vet は supply-chain ジョブで実行する。
+# PWA（node --check / node --test）と .desktop 検証は pwa-desktop ジョブで実行する。
 # GPUI 系のビルドに必要な Linux 開発パッケージのみ導入する。
 #
 # 共有ワークフローには cargo-deny / cargo-vet 用の入力が無く（2026-11 時点）、
@@ -12,12 +13,10 @@
 # そのためサプライチェーン監査は別ジョブでルート基準に実行する。
 # 共通ワークフロー側に入力が追加された場合は委譲して本ジョブを削除する。
 #
-# 対象外: PWA（node --test pwa/main.test.js）と Debian パッケージ検証
-# （packaging/linux/build-deb.sh --verify）は Node / dpkg ツールチェーンを
-# 要するため、この CI では実行しない（node ステップは存在しない）。
-# これらはローカルの scripts/check.sh がゲートし、ビルド成果物が無い
-# clean checkout では SKIPPED（--strict では失敗）となる。したがって
-# check.sh のスキップ文言に「CI runs it」を含めてはならない。
+# 対象外: Debian パッケージ検証（packaging/linux/build-deb.sh --verify）は
+# リリースビルド成果物を要するため、この CI では実行しない。
+# ローカルの scripts/check.sh がゲートし、ビルド成果物が無い clean checkout では
+# SKIPPED（--strict では失敗）となる。
 name: CI
 
 on:
@@ -36,8 +35,8 @@ permissions:
 
 jobs:
   gates:
-    # 共有ワークフローは現行アカウント名で参照する。
-    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@v1
+    # 共有ワークフローは現行アカウント名で参照し、コミット SHA でピン留めする。
+    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@9d1277e910b0ddefd4e482e822cf1cb6b7b16f50 # v1
     with:
       # AGENTS.md §5: まず共通ワークフロー側を確認。rust-gates.yml は既に
       # timeout_minutes 入力（既定 60）を持ち、其内部ジョブへ timeout-minutes を
@@ -81,6 +80,30 @@ jobs:
         (cd ../poc && cargo test --all-targets --locked)
         (cd ../poc && cargo clippy --all-targets --locked -- -D warnings)
 
+  pwa-desktop:
+    name: PWA & .desktop gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: チェックアウト
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: PWA 構文・単体テスト
+        run: |
+          node --check pwa/sw.js
+          node --check pwa/main.js
+          node --test pwa/main.test.js
+
+      - name: .desktop ファイル検証
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils
+          desktop-file-validate packaging/linux/gpui-file-explorer.desktop
+
   supply-chain:
     name: Supply-chain audit
     runs-on: ubuntu-24.04
@@ -90,6 +113,8 @@ jobs:
     steps:
       - name: チェックアウト
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: 監査ツールの導入
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
