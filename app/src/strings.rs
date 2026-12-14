@@ -472,8 +472,9 @@ mod dialog_and_bar_hint_tests {
             helper.contains("KeyAction::ToggleUndoHistory"),
             "Ctrl+Shift+U (ToggleUndoHistory) must be a close action"
         );
+        let keymap_source = include_str!("keymap.rs");
         assert!(
-            main_source.contains("binding(\"u\", true, false, Some(true), ToggleUndoHistory)"),
+            keymap_source.contains("binding(\"u\", true, false, Some(true), ToggleUndoHistory)"),
             "the advertised chord must still be bound to ToggleUndoHistory"
         );
     }
