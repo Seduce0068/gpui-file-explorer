@@ -4407,8 +4407,10 @@ mod preview_safety_source_guard_tests {
             ),
             "thumbnail_eligible must pass the cached is_file flag, not a fresh stat"
         );
+        let main_source = include_str!("main.rs");
         assert!(
-            !thumbnails_source.contains("entry.is_file())"),
+            !thumbnails_source.contains("entry.is_file())")
+                && !main_source.contains("entry.is_file())"),
             "#45: thumbnail_eligible must not stat per row via a method call"
         );
         let model_source = include_str!("../../core/src/model.rs");

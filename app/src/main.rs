@@ -13,6 +13,7 @@ mod fuzzy;
 mod history;
 mod icons;
 mod keymap;
+mod layout;
 mod modals;
 mod model;
 mod mounts;
@@ -27,6 +28,7 @@ mod settings_ui;
 mod strings;
 mod system_icons;
 mod tabs;
+mod terminal;
 mod thumbnails;
 mod trash_view;
 mod undo;
@@ -34,7 +36,6 @@ mod watcher;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -62,8 +63,8 @@ use crate::undo::{UndoAction, UndoStack};
 use crate::watcher::{removed_paths, DirWatcher, FsEvent};
 use gfe_core::model::{
     breadcrumb_segments, clamp_index, create_unique_folder, display_path, entry_for_path,
-    fingerprint, first_index, grid_columns, grid_row_count, human_age_at, human_datetime,
-    human_size, is_hidden_name, last_index, parent_dir, read_entries, read_entries_with_failures,
+    fingerprint, first_index, grid_row_count, human_age_at, human_datetime, human_size,
+    is_hidden_name, last_index, parent_dir, read_entries, read_entries_with_failures,
     resolve_location_input, sort_entries, step_selection, visible_entries, Entry, FsError,
     FsErrorKind, ReadEntriesOutcome, Selection, SortKey, SortOrder, SortSpec,
 };
@@ -83,7 +84,9 @@ use gfe_core::trash_view::{
 // use `Explorer::palette`, which selects the Mocha or Latte set from the
 // effective theme.
 
+use layout::*;
 use palette::*;
+use terminal::*;
 use thumbnails::*;
 
 const SELF_OP_SUPPRESS: Duration = Duration::from_millis(1500);
@@ -92,90 +95,6 @@ const PROGRESS_THROTTLE: Duration = Duration::from_millis(80);
 /// BN18: a column-width drag only updates memory; the settings file is written
 /// once after the pointer has settled for this long (the drag has ended).
 const COLUMN_WIDTH_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
-/// Layout metrics shared by the list page-step and the icon grid. Keeping
-/// them named avoids drift between the row height and the grid cell height.
-const ROW_HEIGHT_PX: f64 = 28.0;
-const LIST_CHROME_HEIGHT_PX: f64 = 140.0;
-/// Single source of truth for the sidebar width: used both when rendering the
-/// sidebar and when subtracting it from the viewport for the icon grid.
-const SIDEBAR_WIDTH_PX: f32 = 190.0;
-const GRID_CELL_WIDTH_PX: f32 = 108.0;
-/// `grid_row` adds `.px_3()` (24px total horizontal padding) and `.gap_2()`
-/// (8px between cells). The column calculation must budget for both or the
-/// last column overflows the viewport (U-17).
-const GRID_ROW_PADDING_PX: f32 = 24.0;
-const GRID_GAP_PX: f32 = 8.0;
-
-// --- Responsive layout thresholds -----------------------------------------
-// Above `SIDEBAR_FULL_VIEWPORT_PX` nothing changes: the sidebar keeps its
-// original 190px and dialogs keep their requested widths. Below
-// `SIDEBAR_COLLAPSE_VIEWPORT_PX` the sidebar is removed entirely so a phone
-// viewport can use the full width for the file list.
-const SIDEBAR_FULL_VIEWPORT_PX: f32 = 900.0;
-const SIDEBAR_COLLAPSE_VIEWPORT_PX: f32 = 520.0;
-/// Horizontal breathing room kept on each side of a responsive dialog.
-const DIALOG_VIEWPORT_MARGIN_PX: f32 = 32.0;
-/// Floor that keeps a dialog usable even on a very narrow viewport.
-const DIALOG_MIN_WIDTH_PX: f32 = 280.0;
-
-/// Sidebar width for a given viewport width.
-///
-/// Pure and deterministic so it can be tested without a GPUI window. Wide
-/// (>= 900px) viewports get the unchanged `SIDEBAR_WIDTH_PX`; narrow
-/// (<= 520px) viewports collapse it to zero; the in-between range interpolates
-/// linearly so resizing never snaps the layout.
-fn effective_sidebar_width(viewport: f32) -> f32 {
-    if viewport >= SIDEBAR_FULL_VIEWPORT_PX {
-        SIDEBAR_WIDTH_PX
-    } else if viewport <= SIDEBAR_COLLAPSE_VIEWPORT_PX {
-        0.0
-    } else {
-        let span = SIDEBAR_FULL_VIEWPORT_PX - SIDEBAR_COLLAPSE_VIEWPORT_PX;
-        SIDEBAR_WIDTH_PX * ((viewport - SIDEBAR_COLLAPSE_VIEWPORT_PX) / span)
-    }
-}
-
-/// Sidebar width after applying the user's explicit toggle.
-///
-/// Pure so both the sidebar render and the icon-grid column calculation agree:
-/// forcing the sidebar open uses the full `SIDEBAR_WIDTH_PX` even on a phone
-/// viewport where [`effective_sidebar_width`] would collapse it to zero. The
-/// toggle is an override, not a third width mode — without it behaviour is
-/// unchanged at every viewport size.
-fn resolved_sidebar_width(viewport: f32, forced_open: bool) -> f32 {
-    if forced_open {
-        SIDEBAR_WIDTH_PX
-    } else {
-        effective_sidebar_width(viewport)
-    }
-}
-
-/// Dialog width for a requested size and viewport width.
-///
-/// `pub(crate)` so `settings_ui` can drive its card through the same clamp.
-/// The result never exceeds `viewport - 32px` and never drops below 280px.
-pub(crate) fn effective_dialog_width(requested: f32, viewport: f32) -> f32 {
-    requested
-        .min(viewport - DIALOG_VIEWPORT_MARGIN_PX)
-        .max(DIALOG_MIN_WIDTH_PX)
-}
-
-/// Icon-grid column count for a viewport, subtracting the effective sidebar
-/// width first. Wide viewports therefore produce exactly the same count as the
-/// previous `viewport - SIDEBAR_WIDTH_PX` calculation.
-fn grid_columns_for_viewport(viewport: f32, sidebar_width: f32) -> usize {
-    grid_columns_for_width(viewport - sidebar_width)
-}
-
-/// Icon-grid column count for the width left after the sidebar, folding the
-/// row padding and inter-cell gaps into `grid_columns`.
-fn grid_columns_for_width(content_width: f32) -> usize {
-    grid_columns(
-        content_width - GRID_ROW_PADDING_PX - GRID_GAP_PX,
-        GRID_CELL_WIDTH_PX + GRID_GAP_PX,
-    )
-}
-
 /// Presence check that also sees dangling symlinks.
 ///
 /// `Path::exists` follows the link target, so a broken symlink looks absent
@@ -1322,30 +1241,6 @@ fn transfer_skip_notice(parts: &[(&str, usize)]) -> String {
 
 // ------------------------------------------------------------- F6-50 terminal
 
-/// Directory in which "open terminal here" starts the child process.
-///
-/// A selected directory is used as-is; a selected file uses its parent so the
-/// shell opens where the file lives. `fallback` is the listing's current
-/// directory when nothing is selected (or the path has no parent).
-fn terminal_dir_for(path: &Path, is_dir: bool, fallback: &Path) -> PathBuf {
-    if is_dir {
-        return path.to_path_buf();
-    }
-    path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| fallback.to_path_buf())
-}
-
-/// Resolve the terminal working directory from the focused row, falling back
-/// to the current directory when the listing is empty.
-fn terminal_target_dir(entry: Option<&Entry>, cwd: &Path) -> PathBuf {
-    match entry {
-        Some(entry) => terminal_dir_for(&entry.path, entry.is_dir, cwd),
-        None => cwd.to_path_buf(),
-    }
-}
-
 /// Target of a middle click on a row: a directory row opens that directory in
 /// the new tab; a file row (or any non-directory entry) keeps the current
 /// directory. Pure so the rule can be tested without a GPUI window.
@@ -1360,50 +1255,6 @@ fn middle_click_tab_dir(entry: &Entry, cwd: &Path) -> PathBuf {
     } else {
         cwd.to_path_buf()
     }
-}
-
-/// Build the child process from an already-split argv. The target path never
-/// enters the command line: it is passed only via `Command::current_dir`, so a
-/// user-controlled path cannot be interpreted as a shell fragment (F6-50).
-fn terminal_process(argv: &[String], dir: &Path) -> Option<Command> {
-    let (program, args) = argv.split_first()?;
-    let mut command = Command::new(program);
-    command.args(args).current_dir(dir);
-    Some(command)
-}
-
-/// Normalize the text typed in the terminal-command settings dialog: trim
-/// surrounding whitespace, and map a blank command to `None` (the "disabled"
-/// state persisted as an empty string). Pure so the rule is unit-testable
-/// without constructing a GPUI input entity.
-fn normalize_terminal_command(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-/// Status shown when the configured terminal command is missing or unusable.
-/// The reason / recovery hint lives in `strings.rs` so its wording is shared
-/// with the colour-classification and wording tests (S07).
-fn terminal_disabled_status() -> String {
-    format!("ターミナルを{STATUS_CANNOT_OPEN_SUFFIX}{STATUS_TERMINAL_DISABLED_HINT}")
-}
-
-/// Status shown after a successful launch (command plus target directory).
-fn terminal_started_status(argv: &[String], dir: &Path) -> String {
-    format!(
-        "ターミナルを起動しました: {}（{}）",
-        argv.join(" "),
-        display_path(dir)
-    )
-}
-
-/// Status shown when the spawn itself failed, including the OS error so the
-/// user can tell a missing emulator from a missing directory.
-fn terminal_failed_status(error: &std::io::Error, dir: &Path) -> String {
-    format!(
-        "{STATUS_TERMINAL_START_PREFIX}{STATUS_OP_FAILED_SUFFIX}: {error}（{}）",
-        display_path(dir)
-    )
 }
 
 #[cfg(test)]
@@ -1598,18 +1449,19 @@ use crate::strings::{
     STATUS_SPECIAL_FILE_NO_COPY, STATUS_SYMLINK_NO_PREVIEW, STATUS_TABS_ONLY_DIRECTORY,
     STATUS_TAB_MOVED_LEFT, STATUS_TAB_MOVED_RIGHT, STATUS_TAB_RESTORED, STATUS_TAB_RESTORE_EMPTY,
     STATUS_TARGET_GONE, STATUS_TARGET_MISSING, STATUS_TERMINAL_COMMAND_DISABLED,
-    STATUS_TERMINAL_COMMAND_INVALID, STATUS_TERMINAL_DISABLED_HINT, STATUS_TERMINAL_START_PREFIX,
-    STATUS_THEME_CHANGED_PREFIX, STATUS_TRANSFER_VERIFY_SUFFIX, STATUS_TRASH_ALL_FAILED,
-    STATUS_TRASH_LOADING, STATUS_TRASH_LOAD_FAILED_PREFIX, STATUS_TRASH_MISSING_REASON,
-    STATUS_TRASH_NO_AUTO_REFRESH, STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_CUT,
-    STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE, STATUS_TRASH_NO_PURGE, STATUS_TRASH_NO_RENAME,
-    STATUS_TRASH_NO_SORT, STATUS_TRASH_NO_TERMINAL_PREFIX, STATUS_TRASH_PARTIAL_FAILED,
-    STATUS_TRASH_RESTORE_OCCUPIED, STATUS_UNDO_EMPTY, STATUS_UNDO_EXISTS_SUFFIX,
-    STATUS_UNDO_FAILED, STATUS_UNDO_HISTORY_HINT, STATUS_UNDO_MISSING_SUFFIX,
-    STATUS_WATCH_COUNT_SUFFIX, STATUS_WATCH_DISABLED, STATUS_WATCH_INIT_FAILED,
-    STATUS_WATCH_PARTIAL, STATUS_WATCH_PREFIX, TERMINAL_COMMAND_DESCRIPTION, THEME_LABEL_DARK,
-    THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
+    STATUS_TERMINAL_COMMAND_INVALID, STATUS_THEME_CHANGED_PREFIX, STATUS_TRANSFER_VERIFY_SUFFIX,
+    STATUS_TRASH_ALL_FAILED, STATUS_TRASH_LOADING, STATUS_TRASH_LOAD_FAILED_PREFIX,
+    STATUS_TRASH_MISSING_REASON, STATUS_TRASH_NO_AUTO_REFRESH, STATUS_TRASH_NO_COPY,
+    STATUS_TRASH_NO_CUT, STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE, STATUS_TRASH_NO_PURGE,
+    STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT, STATUS_TRASH_NO_TERMINAL_PREFIX,
+    STATUS_TRASH_PARTIAL_FAILED, STATUS_TRASH_RESTORE_OCCUPIED, STATUS_UNDO_EMPTY,
+    STATUS_UNDO_EXISTS_SUFFIX, STATUS_UNDO_FAILED, STATUS_UNDO_HISTORY_HINT,
+    STATUS_UNDO_MISSING_SUFFIX, STATUS_WATCH_COUNT_SUFFIX, STATUS_WATCH_DISABLED,
+    STATUS_WATCH_INIT_FAILED, STATUS_WATCH_PARTIAL, STATUS_WATCH_PREFIX,
+    TERMINAL_COMMAND_DESCRIPTION, THEME_LABEL_DARK, THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
 };
+#[cfg(test)]
+use crate::strings::{STATUS_TERMINAL_DISABLED_HINT, STATUS_TERMINAL_START_PREFIX};
 
 /// One sidebar "place".
 ///
