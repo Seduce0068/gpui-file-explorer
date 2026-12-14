@@ -412,9 +412,9 @@ impl SettingsUiState {
         true
     }
 
-    /// Resolve the column action if a Files-tab column control currently owns
-    /// keyboard focus (used by both `Enter` and `Space`).
-    pub fn focused_column_action(&self, window: &Window) -> Option<SettingsUiAction> {
+    /// Identify which Files-tab column control currently owns keyboard focus,
+    /// even if that control has just become disabled.
+    fn focused_column_control(&self, window: &Window) -> Option<(usize, SettingsColumnControl)> {
         if self.tab != SettingsTab::Files {
             return None;
         }
@@ -425,11 +425,38 @@ impl SettingsUiState {
                 SettingsColumnControl::MoveDown,
             ] {
                 if handles[control.slot()].is_focused(window) {
-                    return settings_column_control_action(key_index, control, &self.column_prefs);
+                    return Some((key_index, control));
                 }
             }
         }
         None
+    }
+
+    /// Resolve the column action if a Files-tab column control currently owns
+    /// keyboard focus (used by `Space`). Disabled column controls return `None`.
+    pub fn focused_column_action(&self, window: &Window) -> Option<SettingsUiAction> {
+        let (key_index, control) = self.focused_column_control(window)?;
+        settings_column_control_action(key_index, control, &self.column_prefs)
+    }
+
+    /// If keyboard focus currently rests on a disabled Files-tab column control
+    /// (for example, `MoveUp` after reaching the first visible column or
+    /// `MoveDown` after reaching the last), move focus to a valid neighbor on
+    /// the same row. Returns `true` when focus was relocated.
+    pub fn relocate_disabled_column_focus(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some((key_index, control)) = self.focused_column_control(window) else {
+            return false;
+        };
+        let Some(next_control) =
+            settings_column_focus_fallback(key_index, control, &self.column_prefs)
+        else {
+            return false;
+        };
+        let Some(handle) = self.column_focus_handle(key_index, next_control) else {
+            return false;
+        };
+        handle.focus(window, cx);
+        true
     }
 
     /// Whether any text input in the settings dialog currently has an active
@@ -444,13 +471,13 @@ impl SettingsUiState {
     /// current focus (column controls or `cancel_focus`), `read_only` mode,
     /// and IME composition.
     pub fn enter_action(&self, window: &Window, cx: &App) -> Option<SettingsUiAction> {
-        if self.is_composing(cx) {
-            return None;
-        }
-        if let Some(action) = self.focused_column_action(window) {
-            return Some(action);
-        }
-        settings_enter_action(self.cancel_focus.is_focused(window), self.read_only, false)
+        settings_enter_action_with_column(
+            self.focused_column_control(window),
+            &self.column_prefs,
+            self.cancel_focus.is_focused(window),
+            self.read_only,
+            self.is_composing(cx),
+        )
     }
 }
 
@@ -475,6 +502,29 @@ pub fn settings_enter_action(
     } else {
         Some(SettingsUiAction::Save)
     }
+}
+
+/// Decide what `Enter` should do in the settings dialog when a Files-tab column
+/// control may own keyboard focus.
+///
+/// Unlike falling back to [`settings_enter_action`] on `None`, a focused but
+/// currently disabled column control (such as `MoveUp` after moving a column
+/// into the first slot) is consumed as a no-op (`None`) instead of accidentally
+/// triggering `Save` or `Cancel`.
+pub fn settings_enter_action_with_column(
+    focused_column: Option<(usize, SettingsColumnControl)>,
+    prefs: &ColumnPrefs,
+    cancel_focused: bool,
+    read_only: bool,
+    ime_composing: bool,
+) -> Option<SettingsUiAction> {
+    if ime_composing {
+        return None;
+    }
+    if let Some((key_index, control)) = focused_column {
+        return settings_column_control_action(key_index, control, prefs);
+    }
+    settings_enter_action(cancel_focused, read_only, false)
 }
 
 // ---------------------------------------------------------------------------
@@ -1577,6 +1627,37 @@ pub fn settings_column_control_action(
             }
         }
     }
+}
+
+/// Choose a valid fallback control on the same column row when keyboard focus
+/// rests on a column control that just became disabled (for example, `MoveUp`
+/// after reaching the first visible slot, `MoveDown` after reaching the last
+/// visible slot, or either move button after hiding a column).
+///
+/// Returns `None` if the focused control is still enabled (so focus should stay
+/// put) or if `key_index` is out of range.
+pub fn settings_column_focus_fallback(
+    key_index: usize,
+    control: SettingsColumnControl,
+    prefs: &ColumnPrefs,
+) -> Option<SettingsColumnControl> {
+    COLUMN_KEYS.get(key_index)?;
+    if settings_column_control_action(key_index, control, prefs).is_some() {
+        return None;
+    }
+    let candidates = match control {
+        SettingsColumnControl::MoveUp => [
+            SettingsColumnControl::MoveDown,
+            SettingsColumnControl::Toggle,
+        ],
+        SettingsColumnControl::MoveDown => {
+            [SettingsColumnControl::MoveUp, SettingsColumnControl::Toggle]
+        }
+        SettingsColumnControl::Toggle => return None,
+    };
+    candidates
+        .into_iter()
+        .find(|&candidate| settings_column_control_action(key_index, candidate, prefs).is_some())
 }
 
 /// Keyboard-focusable controls of the settings card, in visual order.
@@ -5067,6 +5148,158 @@ mod tests {
         );
         assert_eq!(
             settings_column_control_action(modified_idx, MoveDown, &prefs),
+            None
+        );
+    }
+
+    #[test]
+    fn disabled_column_controls_do_not_fall_through_on_enter_and_relocate_focus() {
+        use super::{
+            settings_column_focus_fallback, settings_enter_action_with_column,
+            SettingsColumnControl::{MoveDown, MoveUp, Toggle},
+        };
+        use crate::settings::{ColumnPrefs, COLUMN_KEYS};
+
+        let idx = |key: &str| COLUMN_KEYS.iter().position(|k| *k == key).unwrap();
+        let name_idx = idx("name");
+        let size_idx = idx("size");
+        let modified_idx = idx("modified");
+
+        // Two visible columns: ["size", "name"]; "modified" is hidden.
+        let prefs = ColumnPrefs {
+            visible: vec!["size".to_string(), "name".to_string()],
+            widths: Default::default(),
+        };
+
+        // Focused disabled MoveUp on first visible column ("size") must NOT fall
+        // through to Save (or Cancel) when Enter is pressed.
+        assert_eq!(
+            settings_enter_action_with_column(
+                Some((size_idx, MoveUp)),
+                &prefs,
+                false,
+                false,
+                false
+            ),
+            None
+        );
+        // Focused disabled MoveDown on last visible column ("name") also stays a no-op.
+        assert_eq!(
+            settings_enter_action_with_column(
+                Some((name_idx, MoveDown)),
+                &prefs,
+                false,
+                false,
+                false
+            ),
+            None
+        );
+        // Focused disabled move buttons on a hidden column stay a no-op.
+        assert_eq!(
+            settings_enter_action_with_column(
+                Some((modified_idx, MoveUp)),
+                &prefs,
+                false,
+                false,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            settings_enter_action_with_column(
+                Some((modified_idx, MoveDown)),
+                &prefs,
+                false,
+                false,
+                false
+            ),
+            None
+        );
+
+        // Enabled column control still activates on Enter; IME composition blocks it.
+        assert_eq!(
+            settings_enter_action_with_column(
+                Some((size_idx, MoveDown)),
+                &prefs,
+                false,
+                false,
+                false
+            ),
+            Some(SettingsUiAction::MoveColumn {
+                key: "size".to_string(),
+                delta: 1,
+            })
+        );
+        assert_eq!(
+            settings_enter_action_with_column(
+                Some((size_idx, MoveDown)),
+                &prefs,
+                false,
+                false,
+                true
+            ),
+            None
+        );
+        // Without column focus, Enter still routes to Cancel or Save as before.
+        assert_eq!(
+            settings_enter_action_with_column(None, &prefs, false, false, false),
+            Some(SettingsUiAction::Save)
+        );
+        assert_eq!(
+            settings_enter_action_with_column(None, &prefs, true, false, false),
+            Some(SettingsUiAction::Cancel)
+        );
+        assert_eq!(
+            settings_enter_action_with_column(None, &prefs, false, true, false),
+            None
+        );
+
+        // Focus fallback moves off newly disabled MoveUp/MoveDown to a valid neighbor.
+        assert_eq!(
+            settings_column_focus_fallback(size_idx, MoveUp, &prefs),
+            Some(MoveDown)
+        );
+        assert_eq!(
+            settings_column_focus_fallback(name_idx, MoveDown, &prefs),
+            Some(MoveUp)
+        );
+        // Still-enabled controls keep focus where it is.
+        assert_eq!(
+            settings_column_focus_fallback(size_idx, MoveDown, &prefs),
+            None
+        );
+        assert_eq!(
+            settings_column_focus_fallback(name_idx, MoveUp, &prefs),
+            None
+        );
+        assert_eq!(
+            settings_column_focus_fallback(size_idx, Toggle, &prefs),
+            None
+        );
+        // Hidden column or single-visible-column falls back to Toggle.
+        assert_eq!(
+            settings_column_focus_fallback(modified_idx, MoveUp, &prefs),
+            Some(Toggle)
+        );
+        assert_eq!(
+            settings_column_focus_fallback(modified_idx, MoveDown, &prefs),
+            Some(Toggle)
+        );
+        let single_visible = ColumnPrefs {
+            visible: vec!["size".to_string()],
+            widths: Default::default(),
+        };
+        assert_eq!(
+            settings_column_focus_fallback(size_idx, MoveUp, &single_visible),
+            Some(Toggle)
+        );
+        assert_eq!(
+            settings_column_focus_fallback(size_idx, MoveDown, &single_visible),
+            Some(Toggle)
+        );
+        // Out-of-range index is safely ignored.
+        assert_eq!(
+            settings_column_focus_fallback(COLUMN_KEYS.len(), MoveUp, &prefs),
             None
         );
     }
