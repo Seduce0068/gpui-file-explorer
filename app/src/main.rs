@@ -14493,7 +14493,7 @@ mod tests {
         // live GPUI context, so pin its wiring in source and check that the
         // composed message still classifies as red when mirrored.
         let source = include_str!("main.rs");
-        let handler = source_region(source, "    fn on_settings_action(", "fn classify_cli(");
+        let handler = source_region(source, "    fn on_settings_action(", "fn bounds_visible(");
         assert!(handler.contains("STATUS_KEYMAP_INVALID_PREFIX"));
         assert!(
             handler.contains("KEYMAP_FORMAT_HINT"),
@@ -14643,7 +14643,7 @@ mod tests {
             ),
             (
                 "    fn on_settings_action(",
-                "fn classify_cli(",
+                "fn bounds_visible(",
                 "self.apply_theme_choice(theme, cx);",
             ),
         ] {
@@ -18442,7 +18442,7 @@ mod tests {
         let save = source_region(
             source,
             "            SettingsUiAction::Save => {",
-            "fn classify_cli(",
+            "fn bounds_visible(",
         );
         let failure = save
             .find("if settings_write_needs_rollback(saved) {")
