@@ -453,15 +453,16 @@ mod dialog_and_bar_hint_tests {
         // 文言だけを変えても、キールートだけを変えてもこのテストは落ちる。
         assert!(HISTORY_DIALOG_FOOTER_HINT.contains("Ctrl+Shift+U"));
         let main_source = include_str!("main.rs");
+        let routing_source = include_str!("view_routing.rs");
         assert!(
-            main_source.contains("fn undo_history_key_closes(action: KeyAction) -> bool"),
-            "main.rs must define the pure undo-history close helper"
+            routing_source.contains("fn undo_history_key_closes(action: KeyAction) -> bool"),
+            "view_routing.rs must define the pure undo-history close helper"
         );
         assert!(
             main_source.contains("undo_history_key_closes(action)"),
             "the dialog guard must dispatch through the close helper"
         );
-        let helper = main_source
+        let helper = routing_source
             .split("fn undo_history_key_closes(action: KeyAction) -> bool")
             .nth(1)
             .expect("close helper")
