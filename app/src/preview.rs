@@ -1738,11 +1738,7 @@ mod image_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        declared_dimensions, downsample_bgra_to_rgba, encode_rgba_png, read_preview,
-        sniff_image_format, thumbnail_target_dimensions, ImageDimensions, ImageFormat,
-        MAX_PREVIEW_BYTES,
-    };
+    use super::{read_preview, MAX_PREVIEW_BYTES};
     use std::fs;
     use std::path::PathBuf;
 
@@ -1873,8 +1869,9 @@ mod tests {
 #[cfg(test)]
 mod workflow_tests {
     use super::{
-        preview_key_action, preview_parent, previewable_indices, step_preview_index,
-        PreviewKeyAction,
+        declared_dimensions, downsample_bgra_to_rgba, encode_rgba_png, preview_key_action,
+        preview_parent, previewable_indices, sniff_image_format, step_preview_index,
+        thumbnail_target_dimensions, ImageDimensions, ImageFormat, PreviewKeyAction,
     };
     use crate::model::Entry;
     use std::ffi::OsString;
