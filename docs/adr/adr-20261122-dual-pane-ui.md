@@ -49,10 +49,10 @@ status: draft
   ADR 表の ADR-002 行も同じ方針。
   `DESIGN.md` の「タブ / 複数ウィンドウ」行は P2 △ / P3 ◎ とし、
   分割ビューは明記されていない。
-- `notes/task-discovery/round-2/competitor.md:37-41`（r2-cmp-01）は、
+- `notes/archive/task-discovery/round-2/competitor.md:37-41`（r2-cmp-01）は、
   「単一 Entity 前提の ADR-002 を再設計し、ペインごとの
   Listing/Selection/Watcher を管理する必要がある」と effort: L で記録済み。
-- `notes/task-discovery/round-2/scenario.md:61`（r2-scn-01）も、
+- `notes/archive/task-discovery/round-2/scenario.md:61`（r2-scn-01）も、
   「各ペインが独立した cwd・選択・スクロールを持つ分割レイアウト」を
   effort: L で提起し、ADR-002 の 1 状態からの拡張を指摘している。
 
@@ -216,8 +216,8 @@ ADR-002 を維持し、現在の単一ペイン UX の改善を先に行う。
 - `app/src/tabs.rs`: `struct Tab`
 - `DESIGN.md`: 「タブ / 複数ウィンドウ」行、「決定（ADR-002）: P0 は単一
   Entity」（§4.2）、ADR 表の ADR-002 行
-- `notes/task-discovery/round-2/competitor.md:37-41`（r2-cmp-01）
-- `notes/task-discovery/round-2/scenario.md:61-62`（r2-scn-01, r2-scn-02）
+- `notes/archive/task-discovery/round-2/competitor.md:37-41`（r2-cmp-01）
+- `notes/archive/task-discovery/round-2/scenario.md:61-62`（r2-scn-01, r2-scn-02）
 - `app/Cargo.toml:7`, `app/src/main.rs:1`
 - [モバイル対応 ADR][mobile]
 
