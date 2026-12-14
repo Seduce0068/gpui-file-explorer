@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bookmark_ops;
 mod cli;
 mod column_prefs;
 mod empty_state;
@@ -38,6 +39,7 @@ mod system_icons;
 mod tabs;
 mod terminal;
 mod thumbnails;
+mod transfer_ops;
 mod trash_ops;
 mod trash_undo;
 mod trash_view;
@@ -60,6 +62,11 @@ use gpui_kit::component::{Icon, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+pub(crate) use crate::bookmark_ops::labeled_display_name;
+use crate::bookmark_ops::{
+    bookmark_label_is_settable, bookmark_label_not_set_status, bookmark_label_rejection_reason,
+    bookmark_label_set_rejection, bookmark_toggle_rejection,
+};
 use crate::empty_state::empty_state_message;
 use crate::history::{History, NavMode};
 use crate::icons::{icon_for_entry, kind_for_entry};
@@ -104,6 +111,15 @@ use crate::settings_status::{
 };
 use crate::system_icons::SystemIconResolver;
 use crate::tabs::{Tab, Tabs};
+pub(crate) use crate::transfer_ops::path_present;
+#[cfg(test)]
+use crate::transfer_ops::PROGRESS_THROTTLE;
+use crate::transfer_ops::{
+    classify_source_path, clipboard_all_sources_missing, reject_drop_destination,
+    should_clear_clipboard, should_forward_progress, source_presence, summarize_op,
+    transfer_log_level, transfer_progress_status, transfer_skip_notice, ClipboardSlot,
+    SourcePresence,
+};
 use crate::trash_ops::{core_trash_items, record_trashed_paths, restore_trash_ids, trash_batch};
 #[cfg(test)]
 use crate::trash_ops::{restore_outcome_with_occupied_paths, trashed_ids_from_snapshot};
@@ -152,63 +168,9 @@ use thumbnails::*;
 
 const SELF_OP_SUPPRESS: Duration = Duration::from_millis(1500);
 /// Throttle progress-bar updates so a fast copy does not flood the UI.
-const PROGRESS_THROTTLE: Duration = Duration::from_millis(80);
 /// BN18: a column-width drag only updates memory; the settings file is written
 /// once after the pointer has settled for this long (the drag has ended).
 const COLUMN_WIDTH_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
-/// Presence check that also sees dangling symlinks.
-///
-/// `Path::exists` follows the link target, so a broken symlink looks absent
-/// even though the directory entry is still there. Undo and reveal must treat
-/// such a link as present; the check mirrors `copy_entry` / `move_entry`.
-pub(crate) fn path_present(path: &Path) -> bool {
-    path.exists() || path.is_symlink()
-}
-
-/// `symlink_metadata` の結果を転送元の状態に分類する。
-///
-/// `NotFound` だけが「存在しない」の確認。`PermissionDenied` 等は読み取り不能
-/// として扱い、転送側で本来の IO エラーを報告させる（消えたことにしない）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SourcePresence {
-    Present,
-    Missing,
-    Unreadable,
-}
-
-fn source_presence(metadata: &std::io::Result<std::fs::Metadata>) -> SourcePresence {
-    match metadata {
-        Ok(_) => SourcePresence::Present,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => SourcePresence::Missing,
-        Err(_) => SourcePresence::Unreadable,
-    }
-}
-
-/// パスを symlink 自身も含めて調べる（壊れた symlink は `Present`）。
-fn classify_source_path(path: &Path) -> SourcePresence {
-    source_presence(&std::fs::symlink_metadata(path))
-}
-
-/// ドロップ先を却下すべきかどうかの純粋判定。
-///
-/// 確認済みの NotFound、または確実にディレクトリでない場合だけ却下する。
-/// 権限不足で stat できなかった場合は転送へ任せ、誤った「見つかりません」を
-/// 表示しない（`Path::is_dir` は全エラーを false に折りたたんでいた）。
-fn reject_drop_destination(metadata: std::io::Result<std::fs::Metadata>) -> bool {
-    match metadata {
-        Ok(metadata) => !metadata.is_dir(),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    }
-}
-
-/// クリップボードを破棄してよいのは、全ソースが確認済み NotFound のときだけ。
-///
-/// 読み取り不能なソースや「同じフォルダ」でスキップしたソースが残っている
-/// 場合はスロットを保持し、後から再試行できるようにする。
-fn clipboard_all_sources_missing(missing: usize, transferable: usize, same_dir: usize) -> bool {
-    missing > 0 && transferable == 0 && same_dir == 0
-}
-
 /// Secondary right-side status-bar slots in descending priority (U-10).
 /// The watch slot is last because `STATUS_PRIORITY` lists "監視状態" last;
 /// it is therefore the first slot dropped on a narrow bar.
@@ -384,83 +346,6 @@ fn redo_exists_status(path: &std::path::Path) -> String {
     )
 }
 
-/// Row name with a bookmark label prefixed. The original name stays visible so
-/// the underlying entry can still be recognised (F6-49).
-pub(crate) fn labeled_display_name(base: &str, label: Option<&str>) -> String {
-    match label {
-        Some(label) if !label.trim().is_empty() => format!("[{}] {}", label.trim(), base),
-        _ => base.to_owned(),
-    }
-}
-
-/// Why would `set_bookmark_label` refuse this input? (U04)
-///
-/// Mirrors the same three checks as the `bookmark_label_is_settable` pre-flight
-/// (the path rules of `Settings::sane_path`, `BookmarkLabel::new`, then the
-/// `MAX_BOOKMARK_LABELS` cap which does not apply to an existing entry), in the
-/// same order. Returning the exact reason instead of a bare `bool` lets the
-/// rejection caption tell the user how to recover. Kept pure for regression
-/// tests; the wording comes from `strings.rs`.
-fn bookmark_label_rejection_reason(
-    settings: &Settings,
-    path: &std::path::Path,
-    label: &str,
-) -> Option<&'static str> {
-    // `sane_path` is private to `settings.rs`; replicate its contract here so
-    // this pre-flight agrees with the real setter on unsanitary paths (E09).
-    let bytes = path.as_os_str().as_encoded_bytes();
-    if bytes.is_empty()
-        || bytes.len() > crate::settings::MAX_PATH_BYTES
-        || bytes.contains(&0)
-        || path.to_str().is_none()
-    {
-        return Some(STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH);
-    }
-    if crate::model::BookmarkLabel::new(path, label).is_none() {
-        return Some(STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL);
-    }
-    if settings.bookmark_label(path).is_none()
-        && settings.bookmark_labels.len() >= crate::model::MAX_BOOKMARK_LABELS
-    {
-        return Some(STATUS_BOOKMARK_LABEL_REASON_LIMIT);
-    }
-    None
-}
-
-/// Pure pre-flight check for `commit_label_editor`: would `set_bookmark_label`
-/// accept this label? Validating before `ensure_bookmark_for_label` keeps a
-/// rejected label from leaving behind a bookmark with no label attached.
-fn bookmark_label_is_settable(settings: &Settings, path: &std::path::Path, label: &str) -> bool {
-    bookmark_label_rejection_reason(settings, path, label).is_none()
-}
-
-/// Rejection caption when a bookmark label cannot be set (R05 / U04). Kept pure
-/// so the composed wording and its red colour classification can be regression
-/// tested against the exact string the editor handler emits. `reason` is `None`
-/// only when the setter refused for a cause the pre-flight cannot see.
-fn bookmark_label_set_rejection(path: &std::path::Path, reason: Option<&'static str>) -> String {
-    let base = format!(
-        "{STATUS_BOOKMARK_LABEL_SET_FAILED_PREFIX}{}",
-        display_path(path)
-    );
-    match reason {
-        Some(reason) => format!("{base}{reason}"),
-        None => base,
-    }
-}
-
-/// Rejection caption when no bookmark label was set (U05). Both the label
-/// editor and the row context menu emit this text; composing it with
-/// `STATUS_ERROR_PREFIX` keeps the refusal red instead of letting the inline
-/// literal fall through to success green. Kept pure so the exact handler copy
-/// can be regression-tested.
-fn bookmark_label_not_set_status(path: &std::path::Path) -> String {
-    format!(
-        "{STATUS_ERROR_PREFIX}{STATUS_BOOKMARK_LABEL_NOT_SET_PREFIX}{}",
-        display_path(path)
-    )
-}
-
 /// Error text for a failed trash listing (U06). Kept pure so the wording and
 /// its red colour classification can be regression-tested.
 fn trash_load_error_status(error: &str) -> String {
@@ -524,83 +409,6 @@ pub(crate) fn tab_label(path: &std::path::Path) -> String {
         .unwrap_or_else(|| display_path(path))
 }
 
-/// One-line result message for a completed copy/move operation.
-fn summarize_op(verb: &str, stats: &OpStats) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if stats.files > 0 {
-        parts.push(format!("{} {OP_FILES_SUFFIX}", stats.files));
-    }
-    if stats.dirs > 0 {
-        parts.push(format!("{} {OP_DIRS_SUFFIX}", stats.dirs));
-    }
-    if !stats.skipped.is_empty() {
-        parts.push(format!("{} {OP_SKIPPED_SUFFIX}", stats.skipped.len()));
-    }
-    let mut message = format!("{verb}{OP_DONE_SUFFIX}");
-    if !parts.is_empty() {
-        message.push_str(&format!("（{}）", parts.join(" / ")));
-    }
-    if let Some(dest) = stats.created.first() {
-        if let Some(name) = dest.file_name() {
-            message.push_str(&format!(": {}", name.to_string_lossy()));
-        }
-    }
-    message
-}
-
-/// Base log level for a finished transfer, derived from its outcome.
-///
-/// Cancellation is routine user behaviour (debug), a clean run is informational
-/// and any recorded error is at least a failure. The caller downgrades `ERROR`
-/// to `WARN` when some items were still transferred (partial failure).
-fn transfer_log_level(first_error: &Option<OpError>, cancelled: bool) -> Level {
-    if cancelled || matches!(first_error, Some(OpError::Cancelled)) {
-        Level::DEBUG
-    } else if first_error.is_none() {
-        Level::INFO
-    } else {
-        Level::ERROR
-    }
-}
-
-/// Status text for a byte-progress update during a transfer (U08). Building it
-/// here keeps the parenthesised cancel guidance on the shared
-/// `STATUS_CANCEL_HINT` constant instead of a hand-copied inline literal.
-/// Whether a byte-progress sample should reach the UI (BB06).
-///
-/// `emitted_any` — not `last_bytes == 0` — decides whether this is the first
-/// update. Using the byte count meant every `done == 0` sample (skipped or
-/// instant moves) was treated as a first update and bypassed the ~80 ms
-/// throttle. Zero samples are now throttled like every other repeat, while a
-/// genuine first sample is always shown immediately.
-fn should_forward_progress(
-    emitted_any: bool,
-    done: u64,
-    last_bytes: u64,
-    since_last: Duration,
-) -> bool {
-    if done < last_bytes || (done == last_bytes && done != 0) {
-        return false;
-    }
-    !emitted_any || since_last >= PROGRESS_THROTTLE
-}
-
-fn transfer_progress_status(verb: &str, done: u64, total: u64) -> String {
-    // BB07: BA01 verification runs *after* the last byte is reported and emits
-    // no progress of its own, so a plain "100%" looks like a frozen operation.
-    // Spell out that the bytes are done and the destination is being verified.
-    let phase_hint = if total > 0 && done >= total {
-        format!("（{verb}{STATUS_TRANSFER_VERIFY_SUFFIX}）")
-    } else {
-        String::new()
-    };
-    format!(
-        "{verb}中… {} / {} {phase_hint}{STATUS_CANCEL_HINT}",
-        human_size(done),
-        human_size(total)
-    )
-}
-
 /// Emit an event at a runtime-selected level. `tracing::event!` requires a
 /// constant level (its callsite is a `static`), so dispatch to the level macros.
 macro_rules! transfer_event {
@@ -615,29 +423,6 @@ macro_rules! transfer_event {
             tracing::debug!($($fields)*)
         }
     };
-}
-
-/// Final-status suffix for sources filtered out *before* a transfer starts.
-///
-/// `run_transfer` replaces `status` immediately with its "…中…" message, so a
-/// caller that pre-filters missing/special entries must hand its notice through
-/// the transfer instead of assigning it to `status` beforehand.
-///
-/// T02: every caller hands `(reason, count)` pairs instead of a hand-written
-/// sentence, so the wording lives only in `strings.rs`
-/// (`STATUS_SKIPPED_PREFIX` / `STATUS_SKIPPED_SUFFIX`). This keeps the paste,
-/// move and external-drop paths in sync instead of drifting into three
-/// different inline spellings.
-fn transfer_skip_notice(parts: &[(&str, usize)]) -> String {
-    if parts.is_empty() {
-        return String::new();
-    }
-    let body = parts
-        .iter()
-        .map(|(reason, count)| format!("{reason} {count}"))
-        .collect::<Vec<_>>()
-        .join(" / ");
-    format!("{STATUS_SKIPPED_PREFIX}{body}{STATUS_SKIPPED_SUFFIX}")
 }
 
 // ------------------------------------------------------------- F6-50 terminal
@@ -699,15 +484,11 @@ use crate::strings::{
     EMPTY_AREA_MENU_RELOAD, EMPTY_SEARCH, ERR_FOLDER_CREATE, FUZZY_JUMP_LABEL,
     FUZZY_JUMP_OVERLAY_FOOTER_HINT, HELP_SECTIONS, KEYMAP_DIALOG_FOOTER_GUIDANCE,
     KEYMAP_FORMAT_HINT, KEYMAP_INPUT_HINT, LABEL_CANCEL, LOADING, LOAD_ERROR_NOT_FOUND_DISPLAY,
-    LOAD_ERROR_PERMISSION_DISPLAY, OP_DIRS_SUFFIX, OP_DONE_SUFFIX, OP_FILES_SUFFIX,
-    OP_SKIPPED_SUFFIX, PARENT_FOLDER_LABEL, PREVIEW_OVERLAY_FOOTER_HINT, RELOAD_WORD,
+    LOAD_ERROR_PERMISSION_DISPLAY, PARENT_FOLDER_LABEL, PREVIEW_OVERLAY_FOOTER_HINT, RELOAD_WORD,
     SEARCH_IN_PROGRESS_LABEL, SEARCH_SOURCE_LABEL_PREFIX, SEARCH_SUMMARY_LIMIT_PREFIX,
     SEARCH_SUMMARY_LIMIT_SUFFIX, SEARCH_SUMMARY_NON_UTF8_PREFIX, SEARCH_SUMMARY_NON_UTF8_SUFFIX,
     SEARCH_SUMMARY_SKIPPED_LARGE_PREFIX, SEARCH_SUMMARY_SKIPPED_LARGE_SUFFIX, STATUS_ACCESS_DENIED,
-    STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_BOOKMARK_LABEL_NOT_SET_PREFIX,
-    STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL, STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH,
-    STATUS_BOOKMARK_LABEL_REASON_LIMIT, STATUS_BOOKMARK_LABEL_SET_FAILED_PREFIX,
-    STATUS_BOOKMARK_NOT_PERSISTABLE, STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT,
+    STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT,
     STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED, STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND,
     STATUS_DROP_NO_DESTINATION, STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY,
     STATUS_ERROR_PREFIX, STATUS_FILE_NO_NEW_TAB_PREFIX, STATUS_FOLDER_CREATED,
@@ -726,12 +507,11 @@ use crate::strings::{
     STATUS_SAME_DIRECTORY_NO_MOVE, STATUS_SAVED_SEARCH_NAME_REQUIRED,
     STATUS_SAVED_SEARCH_QUERY_REQUIRED, STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN,
     STATUS_SEARCH_ONLY_DIRECTORY, STATUS_SEARCH_PROMPT, STATUS_SEARCH_STALE, STATUS_SETTINGS_SAVED,
-    STATUS_SKIPPED_PREFIX, STATUS_SKIPPED_SUFFIX, STATUS_SKIP_REASON_MISSING,
-    STATUS_SKIP_REASON_SAME_DIRECTORY, STATUS_SKIP_REASON_SPECIAL, STATUS_SPECIAL_FILE_NO_COPY,
-    STATUS_SYMLINK_NO_PREVIEW, STATUS_TABS_ONLY_DIRECTORY, STATUS_TAB_MOVED_LEFT,
-    STATUS_TAB_MOVED_RIGHT, STATUS_TAB_RESTORED, STATUS_TAB_RESTORE_EMPTY, STATUS_TARGET_GONE,
-    STATUS_TARGET_MISSING, STATUS_TERMINAL_COMMAND_DISABLED, STATUS_TERMINAL_COMMAND_INVALID,
-    STATUS_THEME_CHANGED_PREFIX, STATUS_TRANSFER_VERIFY_SUFFIX, STATUS_TRASH_ALL_FAILED,
+    STATUS_SKIP_REASON_MISSING, STATUS_SKIP_REASON_SAME_DIRECTORY, STATUS_SKIP_REASON_SPECIAL,
+    STATUS_SPECIAL_FILE_NO_COPY, STATUS_SYMLINK_NO_PREVIEW, STATUS_TABS_ONLY_DIRECTORY,
+    STATUS_TAB_MOVED_LEFT, STATUS_TAB_MOVED_RIGHT, STATUS_TAB_RESTORED, STATUS_TAB_RESTORE_EMPTY,
+    STATUS_TARGET_GONE, STATUS_TARGET_MISSING, STATUS_TERMINAL_COMMAND_DISABLED,
+    STATUS_TERMINAL_COMMAND_INVALID, STATUS_THEME_CHANGED_PREFIX, STATUS_TRASH_ALL_FAILED,
     STATUS_TRASH_LOADING, STATUS_TRASH_LOAD_FAILED_PREFIX, STATUS_TRASH_NO_AUTO_REFRESH,
     STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_CUT, STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE,
     STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT, STATUS_TRASH_NO_TERMINAL_PREFIX,
@@ -739,6 +519,11 @@ use crate::strings::{
     STATUS_UNDO_HISTORY_HINT, STATUS_UNDO_MISSING_SUFFIX, STATUS_WATCH_COUNT_SUFFIX,
     STATUS_WATCH_DISABLED, STATUS_WATCH_INIT_FAILED, STATUS_WATCH_PARTIAL, STATUS_WATCH_PREFIX,
     TERMINAL_COMMAND_DESCRIPTION, THEME_LABEL_DARK, THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
+};
+#[cfg(test)]
+use crate::strings::{
+    STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL, STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH,
+    STATUS_BOOKMARK_LABEL_REASON_LIMIT, STATUS_BOOKMARK_NOT_PERSISTABLE,
 };
 #[cfg(test)]
 use crate::strings::{
@@ -757,28 +542,6 @@ type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -
 
 /// Internal cut/copy clipboard: one slot holding the current selection.
 ///
-/// The OS clipboard is deliberately not used for file cut/copy: its cut/copy
-/// semantics are platform-specific and it would overwrite whatever the user
-/// had copied. Paste resolves the source path at operation time.
-#[derive(Clone, Debug)]
-struct ClipboardSlot {
-    paths: Vec<PathBuf>,
-    cut: bool,
-}
-
-/// 完了時にカット用クリップボードを消すかどうかの純粋判定。
-///
-/// 操作開始後に Ctrl+C / Ctrl+X で新しいスロットが入った（世代が進んだ）
-/// 場合は、そのスロットを触らずに残す。
-fn should_clear_clipboard(
-    start_generation: u64,
-    current_generation: u64,
-    cut: bool,
-    fully_succeeded: bool,
-) -> bool {
-    cut && fully_succeeded && start_generation == current_generation
-}
-
 /// Global result cap shared by every search root (the per-root fair share and
 /// the summary's 「上限 … 件に達しました」 notice both derive from this).
 const SEARCH_GLOBAL_CAP: usize = 2_000;
@@ -1161,21 +924,6 @@ fn apply_debug_settings_overrides(
     }
     if overrides.search_history {
         settings.recent_searches = vec!["TODO".to_string(), "rs".to_string(), "config".to_string()];
-    }
-}
-
-/// Pure guard for the Ctrl+D bookmark toggle. `Some(status)` means the path
-/// cannot be persisted and the caller must return before touching
-/// `toggle_bookmark` (and its `debug_assert_eq!`); `None` means toggle normally.
-///
-/// Kept separate from the GPUI method so every unpersistable-path rejection
-/// (empty / NUL / non-UTF-8 / oversized) is regression-testable without a
-/// running window (T04).
-fn bookmark_toggle_rejection(path: &Path) -> Option<String> {
-    if Settings::can_persist_path(path) {
-        None
-    } else {
-        Some(STATUS_BOOKMARK_NOT_PERSISTABLE.to_string())
     }
 }
 
