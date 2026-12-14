@@ -298,7 +298,7 @@ pub(crate) fn settings_restoring_recent_search(snapshot: &Settings, live: &Setti
 }
 
 /// R2/BK06: whether a refused-save re-read changed derived theme state that
-/// [`Explorer::save_settings`] cannot re-apply itself (it has no GPUI
+/// `Explorer::save_settings` cannot re-apply itself (it has no GPUI
 /// `Context`). A palette mismatch catches a resolved-mode change; the
 /// `follow_system` comparison is also required because `Dark -> System` at the
 /// same resolved mode leaves the palette unchanged while GPUI must switch from
@@ -314,7 +314,7 @@ pub(crate) fn settings_theme_resync_needed(
 
 /// BH13: restore the in-memory settings from the persisted file after a real
 /// write refusal. `disk` is freshly read from the settings file (see
-/// [`Explorer::save_settings`]); previewed fields such as bookmarks, saved
+/// `Explorer::save_settings`); previewed fields such as bookmarks, saved
 /// searches, `last_dir` / `recent_dirs` and tabs must come from it, otherwise
 /// a ChangedOnDisk refusal leaves them in memory and a restart loses them.
 /// Only the live-only state (failure Cells and the **pre-reload** fingerprint)

@@ -1,0 +1,121 @@
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use gfe_core::model::{display_path, FsError, FsErrorKind};
+
+use crate::modals::ModalKind;
+use crate::strings::{STATUS_ACCESS_DENIED, STATUS_ERROR_PREFIX, STATUS_PATH_GONE};
+
+/// Whether a finished properties metadata read may still be applied.
+///
+/// `props_serial` is bumped on every open and close, so a callback from a
+/// superseded read must be discarded before it writes status, triggers a reload,
+/// or (re)installs the dialog with stale content. Kept pure for a focused test.
+pub(crate) fn should_apply_properties_read(current_serial: u64, read_serial: u64) -> bool {
+    current_serial == read_serial
+}
+
+/// Pure predicate for `Explorer::set_active_modal`: any modal transition that
+/// is not installing a Properties dialog must invalidate in-flight properties
+/// metadata reads so a slow read cannot resurrect Properties and clobber the
+/// newly active modal.
+pub(crate) fn should_invalidate_props_read(next: Option<ModalKind>) -> bool {
+    next != Some(ModalKind::Properties)
+}
+
+/// Metadata collected for the read-only properties dialog.
+///
+/// All fields are plain data so the blocking reads can happen on the background
+/// executor and only the finished snapshot is applied on the UI thread.
+#[derive(Debug)]
+pub(crate) struct PropertiesSnapshot {
+    pub(crate) is_symlink: bool,
+    pub(crate) is_dir: bool,
+    pub(crate) size: Option<u64>,
+    pub(crate) modified: Option<SystemTime>,
+    pub(crate) permissions: Option<String>,
+    pub(crate) symlink_target: Option<PathBuf>,
+}
+
+/// Read a file's metadata for the properties dialog.
+///
+/// Blocking: call from the background executor only, never from render. The
+/// order and fallbacks mirror the previous inline implementation exactly.
+pub(crate) fn read_properties_snapshot(path: &Path) -> Result<PropertiesSnapshot, FsError> {
+    // `symlink_metadata` sees broken links too and never follows them. Keep the
+    // io error so the caller can distinguish "gone" from "denied" and other
+    // failures instead of always blaming a vanished path.
+    let link_metadata = std::fs::symlink_metadata(path)
+        .map_err(|err| FsError::from_io(path.to_path_buf(), &err))?;
+    let is_symlink = link_metadata.file_type().is_symlink();
+    let metadata = std::fs::metadata(path).ok().or(Some(link_metadata.clone()));
+    let size = if link_metadata.is_dir() {
+        None
+    } else {
+        metadata.as_ref().map(|metadata| metadata.len())
+    };
+    let modified = metadata
+        .as_ref()
+        .and_then(|metadata| metadata.modified().ok());
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.as_ref().map(|metadata| {
+            gfe_core::model::permissions_string(metadata.permissions().mode() & 0o777)
+        })
+    };
+    #[cfg(not(unix))]
+    let permissions: Option<String> = None;
+    let symlink_target = if is_symlink {
+        std::fs::read_link(path).ok()
+    } else {
+        None
+    };
+    Ok(PropertiesSnapshot {
+        is_symlink,
+        is_dir: link_metadata.is_dir(),
+        size,
+        modified,
+        permissions,
+        symlink_target,
+    })
+}
+
+/// Pure mapping from a failed properties metadata read to the UI reaction.
+/// Only `NotFound` reloads the listing; a permission error and every other
+/// failure keep the current view and show a distinct status.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PropertiesErrorReaction {
+    PathGone,
+    AccessDenied,
+    Other,
+}
+
+impl PropertiesErrorReaction {
+    pub(crate) fn for_error(error: &FsError) -> Self {
+        match error {
+            FsError::Fs { kind, .. } | FsError::FsCause { kind, .. } => match kind {
+                FsErrorKind::NotFound => Self::PathGone,
+                FsErrorKind::PermissionDenied => Self::AccessDenied,
+                _ => Self::Other,
+            },
+            _ => Self::Other,
+        }
+    }
+
+    /// `(status text, whether to reload)` — pure so it can be tested directly.
+    pub(crate) fn apply(self, path: &Path, error: &FsError) -> (String, bool) {
+        match self {
+            Self::PathGone => (format!("{STATUS_PATH_GONE}: {}", display_path(path)), true),
+            // R02: 共有の STATUS_ACCESS_DENIED（strings.rs）を色分類表と同じく参照する。
+            Self::AccessDenied => (
+                format!("{STATUS_ACCESS_DENIED}: {}", display_path(path)),
+                false,
+            ),
+            Self::Other => (
+                format!("{STATUS_ERROR_PREFIX}{}", error.message_ja()),
+                false,
+            ),
+        }
+    }
+}
