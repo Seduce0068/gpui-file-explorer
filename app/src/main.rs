@@ -80,15 +80,15 @@ use gfe_core::trash_view::{
 const C_BASE: u32 = 0x1e1e2e;
 const C_MANTLE: u32 = 0x181825;
 const C_SURFACE: u32 = 0x313244;
-const C_OVERLAY: u32 = 0x45475a;
+const C_OVERLAY: u32 = 0x3b3d50;
 const C_TEXT: u32 = 0xcdd6f4;
-const C_SUBTEXT: u32 = 0xa6adc8;
-const C_MUTED: u32 = 0x6c7086;
-const C_DIM: u32 = 0x585b70;
-const C_BLUE: u32 = 0x89b4fa;
+const C_SUBTEXT: u32 = 0xbac2de;
+const C_MUTED: u32 = 0xb0b8d4;
+const C_DIM: u32 = 0xa6aecb;
+const C_BLUE: u32 = 0x94bbfb;
 const C_GREEN: u32 = 0xa6e3a1;
 const C_YELLOW: u32 = 0xf9e2af;
-const C_RED: u32 = 0xf38ba8;
+const C_RED: u32 = 0xf69cb5;
 const C_MAUVE: u32 = 0xcba6f7;
 const C_TEAL: u32 = 0x94e2d5;
 const C_LAVENDER: u32 = 0xb4befe;
@@ -143,25 +143,25 @@ impl AppPalette {
         }
     }
 
-    /// Catppuccin Latte. `dim` maps to Latte `surface2`, the same rung Mocha
-    /// uses for its de-emphasized text.
+    /// Catppuccin Latte tuned so every text and status color meets WCAG 2.1 AA
+    /// (>= 4.5:1 contrast) against `base`, `mantle`, `surface`, and `overlay` (#46).
     const fn light() -> Self {
         Self {
             base: 0xeff1f5,
             mantle: 0xe6e9ef,
-            surface: 0xccd0da,
-            overlay: 0xbcc0cc,
-            text: 0x4c4f69,
-            subtext: 0x5c5f77,
-            muted: 0x6c6f85,
-            dim: 0xacb0be,
-            blue: 0x1e66f5,
-            green: 0x40a02b,
-            yellow: 0xdf8e1d,
-            red: 0xd20f39,
-            mauve: 0x8839ef,
-            teal: 0x179299,
-            lavender: 0x7287fd,
+            surface: 0xd8dce6,
+            overlay: 0xc7cbd6,
+            text: 0x2c2f42,
+            subtext: 0x3c3f55,
+            muted: 0x454860,
+            dim: 0x4c4f69,
+            blue: 0x1244ad,
+            green: 0x1b5712,
+            yellow: 0x704304,
+            red: 0x9b0b2a,
+            mauve: 0x6221b5,
+            teal: 0x0a565b,
+            lavender: 0x3444b8,
             focus: 0xdad9e9,
         }
     }
@@ -201,6 +201,29 @@ impl AppPalette {
             FileKind::Unknown => self.muted,
         }
     }
+}
+
+/// WCAG 2.1 relative luminance for a `0xRRGGBB` sRGB color.
+#[cfg(test)]
+fn wcag_relative_luminance(rgb: u32) -> f64 {
+    fn channel(byte: u32) -> f64 {
+        let v = f64::from(byte & 0xff) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(rgb >> 16) + 0.7152 * channel(rgb >> 8) + 0.0722 * channel(rgb)
+}
+
+/// WCAG 2.1 contrast ratio between two `0xRRGGBB` sRGB colors.
+#[cfg(test)]
+fn wcag_contrast_ratio(fg: u32, bg: u32) -> f64 {
+    let l1 = wcag_relative_luminance(fg);
+    let l2 = wcag_relative_luminance(bg);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
 }
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(10);
@@ -2612,6 +2635,66 @@ fn thumbnail_key(entry: &Entry) -> ThumbnailKey {
 /// evicts only the least-recently-used entries (with asset release) instead
 /// of growing unbounded; draining the whole cache would make a directory
 /// with more images than the bound reload every thumbnail on each render.
+/// Maximum number of concurrent background thumbnail decode/downsample tasks.
+const MAX_CONCURRENT_THUMBNAIL_LOADS: usize = 4;
+/// Debounce interval coalescing thumbnail completion redraws while scrolling.
+const THUMBNAIL_NOTIFY_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(40);
+
+/// Atomically acquire a thumbnail worker slot up to `max`.
+fn try_acquire_thumbnail_slot(counter: &std::sync::atomic::AtomicUsize, max: usize) -> bool {
+    let mut current = counter.load(std::sync::atomic::Ordering::Acquire);
+    while current < max {
+        match counter.compare_exchange_weak(
+            current,
+            current + 1,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        ) {
+            Ok(_) => return true,
+            Err(observed) => current = observed,
+        }
+    }
+    false
+}
+
+/// RAII guard releasing a thumbnail worker slot even on cancellation or panic.
+struct ThumbnailSlotGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for ThumbnailSlotGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Decision made when a background thumbnail task finishes and releases its
+/// concurrency slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThumbnailCompletionAction {
+    /// Generation matches: remove from pending, commit result, and notify.
+    ApplyAndNotify,
+    /// Generation changed (e.g. directory switched) while thumbnails remain
+    /// enabled: discard stale result without touching the new generation's
+    /// cache/pending sets, but still schedule a debounced notify so rows
+    /// skipped while slots were full can acquire the newly freed slot.
+    DiscardAndNotify,
+    /// Generation changed and thumbnails are turned off: discard silently.
+    DiscardSilent,
+}
+
+fn thumbnail_completion_action(
+    task_generation: u64,
+    current_generation: u64,
+    show_thumbnails: bool,
+) -> ThumbnailCompletionAction {
+    if task_generation == current_generation {
+        ThumbnailCompletionAction::ApplyAndNotify
+    } else if show_thumbnails {
+        ThumbnailCompletionAction::DiscardAndNotify
+    } else {
+        ThumbnailCompletionAction::DiscardSilent
+    }
+}
+
 const MAX_THUMBNAIL_CACHE_ENTRIES: usize = 128;
 /// Upper bound on remembered failed thumbnail loads, evicting the oldest
 /// remembered failure first so the set cannot grow without bound either.
@@ -3089,11 +3172,92 @@ struct PreviewState {
 /// GPUI keeps the decoded `RenderImage` alive until `remove_asset` is called.
 /// Every replacement path (new preview, new image, close) goes through here so
 /// navigating a folder of images cannot grow the asset cache without bound.
-fn release_preview_image_asset(preview: &mut Option<PreviewState>, cx: &mut App) {
-    if let Some(state) = preview.as_mut() {
-        if let Some(image) = state.image_asset.take() {
-            image.remove_asset(cx);
+fn release_preview_image_asset(state: &mut PreviewState, cx: &mut App) {
+    if let Some(image) = state.image_asset.take() {
+        image.remove_asset(cx);
+    }
+}
+
+/// Discriminant for [`ActiveModal`], keeping key-handling, rendering, and
+/// transition rules driven from a single source of truth (#46).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModalKind {
+    Renaming,
+    LabelEditor,
+    TerminalCommandEditor,
+    KeymapEditor,
+    SettingsUi,
+    Fuzzy,
+    Help,
+    Location,
+    UndoHistory,
+    Preview,
+    Properties,
+}
+
+/// Exclusive modal state for `Explorer` (#46).
+///
+/// Replaces the 11 independent `Option<...>` / `bool` modal fields so at most
+/// one modal can be open at any time, opening a new modal always closes and
+/// cleans up any previous one, and `on_key_down` / `render` dispatch from a
+/// single `match`.
+enum ActiveModal {
+    Renaming(Box<RenameState>),
+    LabelEditor(Box<LabelState>),
+    TerminalCommandEditor(Box<TerminalCommandState>),
+    KeymapEditor(Box<KeymapEditorState>),
+    SettingsUi(Box<SettingsUiState>),
+    Fuzzy(Box<FuzzyState>),
+    Help,
+    Location(Box<LocationState>),
+    UndoHistory,
+    Preview(Box<PreviewState>),
+    Properties(Box<PropsState>),
+}
+
+impl ActiveModal {
+    fn kind(&self) -> ModalKind {
+        match self {
+            Self::Renaming(_) => ModalKind::Renaming,
+            Self::LabelEditor(_) => ModalKind::LabelEditor,
+            Self::TerminalCommandEditor(_) => ModalKind::TerminalCommandEditor,
+            Self::KeymapEditor(_) => ModalKind::KeymapEditor,
+            Self::SettingsUi(_) => ModalKind::SettingsUi,
+            Self::Fuzzy(_) => ModalKind::Fuzzy,
+            Self::Help => ModalKind::Help,
+            Self::Location(_) => ModalKind::Location,
+            Self::UndoHistory => ModalKind::UndoHistory,
+            Self::Preview(_) => ModalKind::Preview,
+            Self::Properties(_) => ModalKind::Properties,
         }
+    }
+}
+
+/// Pure modal transition rule used for unit-testing exclusive modal behavior
+/// without a GPUI window (#46).
+#[cfg(test)]
+fn modal_transition_open(current: &mut Option<ModalKind>, next: ModalKind) -> Option<ModalKind> {
+    current.replace(next)
+}
+
+#[cfg(test)]
+fn modal_transition_toggle(current: &mut Option<ModalKind>, target: ModalKind) -> bool {
+    if *current == Some(target) {
+        *current = None;
+        false
+    } else {
+        *current = Some(target);
+        true
+    }
+}
+
+#[cfg(test)]
+fn modal_transition_close_if(current: &mut Option<ModalKind>, target: ModalKind) -> bool {
+    if *current == Some(target) {
+        *current = None;
+        true
+    } else {
+        false
     }
 }
 
@@ -3496,6 +3660,14 @@ fn should_force_reapply_after_suppressed_watch(
 /// or (re)installs the dialog with stale content. Kept pure for a focused test.
 fn should_apply_properties_read(current_serial: u64, read_serial: u64) -> bool {
     current_serial == read_serial
+}
+
+/// Pure predicate for [`Explorer::set_active_modal`]: any modal transition that
+/// is not installing a Properties dialog must invalidate in-flight properties
+/// metadata reads so a slow read cannot resurrect Properties and clobber the
+/// newly active modal.
+fn should_invalidate_props_read(next: Option<ModalKind>) -> bool {
+    next != Some(ModalKind::Properties)
 }
 
 /// Identity of one background operation.
@@ -4031,32 +4203,12 @@ struct Explorer {
     op_token: u64,
     /// Byte progress of the running copy/move: (done, total). `None` when idle.
     op_progress: Option<(u64, u64)>,
-    /// Inline rename dialog (F2 / context menu). `None` when closed.
-    renaming: Option<RenameState>,
-    /// Inline bookmark-label editor (F6-49). `None` when closed.
-    label_editor: Option<LabelState>,
-    /// Read-only properties dialog state.
-    properties: Option<PropsState>,
-    /// Whether the F1 keyboard help overlay is open.
-    help_open: bool,
-    /// Path input opened with Ctrl+L.
-    location: Option<LocationState>,
-    /// Terminal-command settings dialog (Alt+T). `None` when closed.
-    terminal_command_editor: Option<TerminalCommandState>,
-    /// Full preferences overlay (Ctrl+,). `None` when closed.
-    settings_ui: Option<SettingsUiState>,
-    /// Keymap settings dialog (Alt+K). `None` when closed.
-    keymap_editor: Option<KeymapEditorState>,
+    /// Exclusive active modal dialog/overlay (#46). `None` when no modal is open.
+    active_modal: Option<ActiveModal>,
     /// Personalized key map (F6-51). Defaults to the shipped bindings.
     keymap: KeyMap,
-    /// Ctrl+P fuzzy jump overlay state. `None` when closed.
-    fuzzy: Option<FuzzyState>,
-    /// Text preview overlay (Space / F3).
-    preview: Option<PreviewState>,
     /// Bounded undo/redo stack for reversible operations (rename, trash).
     undo: UndoStack,
-    /// Whether the undo-history overlay (Ctrl+Shift+H) is open.
-    undo_history_open: bool,
     /// Whether the sidebar is explicitly held open (Ctrl+B). Lets a narrow
     /// viewport show the full 190px sidebar instead of the collapsed zero-width
     /// one; purely a UI toggle, never persisted.
@@ -4081,6 +4233,12 @@ struct Explorer {
     /// Bumped whenever the caches are cleared (directory move, thumbnails
     /// turned off); loads started before the bump are discarded on arrival.
     thumbnail_generation: u64,
+    /// Number of thumbnail background decode/downsample jobs currently running
+    /// (capped by [`MAX_CONCURRENT_THUMBNAIL_LOADS`]).
+    thumbnail_inflight: Arc<std::sync::atomic::AtomicUsize>,
+    /// Debounced notification task coalescing rapid thumbnail completions into
+    /// a single `cx.notify()` redraw.
+    thumbnail_notify_task: Option<Task<()>>,
 }
 
 /// The subset of development env hooks that mutate freshly loaded settings.
@@ -4710,19 +4868,9 @@ impl Explorer {
             op_cancel: None,
             op_token: 0,
             op_progress: None,
-            renaming: None,
-            label_editor: None,
-            properties: None,
-            help_open: false,
-            location: None,
-            terminal_command_editor: None,
-            settings_ui: None,
-            keymap_editor: None,
+            active_modal: None,
             keymap,
-            fuzzy: None,
-            preview: None,
             undo: UndoStack::new(),
-            undo_history_open: false,
             sidebar_forced_open: false,
             focus_list_on_next_render: false,
             debug,
@@ -4732,6 +4880,8 @@ impl Explorer {
             thumbnail_failed: std::collections::HashSet::new(),
             thumbnail_failed_order: std::collections::VecDeque::new(),
             thumbnail_generation: 0,
+            thumbnail_inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            thumbnail_notify_task: None,
         };
 
         // Remember the directory we actually started in (also proves the
@@ -5211,9 +5361,184 @@ impl Explorer {
         cx.notify();
     }
 
+    // --------------------------------------------------------- modal accessors
+
+    fn has_active_modal(&self) -> bool {
+        self.active_modal.is_some()
+    }
+
+    fn active_modal_kind(&self) -> Option<ModalKind> {
+        self.active_modal.as_ref().map(ActiveModal::kind)
+    }
+
+    /// Replace the active modal exclusively, releasing any GPU image assets or
+    /// background scan tasks owned by the outgoing modal (#46).
+    ///
+    /// Whenever the transition does not install a Properties modal, any
+    /// in-flight properties metadata read is invalidated (`props_serial` bumped
+    /// and `props_read_task` dropped) so a late completion cannot resurrect
+    /// Properties and clobber the active modal.
+    fn set_active_modal(&mut self, next: Option<ActiveModal>, cx: &mut Context<Self>) {
+        if should_invalidate_props_read(next.as_ref().map(ActiveModal::kind)) {
+            self.props_serial = self.props_serial.wrapping_add(1);
+            self.props_read_task = None;
+        }
+        if let Some(previous) = self.active_modal.take() {
+            match previous {
+                ActiveModal::Preview(mut prev) => {
+                    release_preview_image_asset(&mut prev, cx);
+                }
+                ActiveModal::Properties(mut props) => {
+                    if let Some(cancel) = props.size_cancel.take() {
+                        cancel.cancel();
+                    }
+                    props.size_task = None;
+                }
+                _ => {}
+            }
+        }
+        self.active_modal = next;
+    }
+
+    fn close_modal_if(&mut self, kind: ModalKind, cx: &mut Context<Self>) -> bool {
+        if self.active_modal_kind() == Some(kind) {
+            self.set_active_modal(None, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn renaming(&self) -> Option<&RenameState> {
+        match self.active_modal.as_ref() {
+            Some(ActiveModal::Renaming(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn renaming_mut(&mut self) -> Option<&mut RenameState> {
+        match self.active_modal.as_mut() {
+            Some(ActiveModal::Renaming(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn label_editor(&self) -> Option<&LabelState> {
+        match self.active_modal.as_ref() {
+            Some(ActiveModal::LabelEditor(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn terminal_command_editor(&self) -> Option<&TerminalCommandState> {
+        match self.active_modal.as_ref() {
+            Some(ActiveModal::TerminalCommandEditor(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn terminal_command_editor_mut(&mut self) -> Option<&mut TerminalCommandState> {
+        match self.active_modal.as_mut() {
+            Some(ActiveModal::TerminalCommandEditor(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn keymap_editor(&self) -> Option<&KeymapEditorState> {
+        match self.active_modal.as_ref() {
+            Some(ActiveModal::KeymapEditor(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn keymap_editor_mut(&mut self) -> Option<&mut KeymapEditorState> {
+        match self.active_modal.as_mut() {
+            Some(ActiveModal::KeymapEditor(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn settings_ui(&self) -> Option<&SettingsUiState> {
+        match self.active_modal.as_ref() {
+            Some(ActiveModal::SettingsUi(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn settings_ui_mut(&mut self) -> Option<&mut SettingsUiState> {
+        match self.active_modal.as_mut() {
+            Some(ActiveModal::SettingsUi(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn fuzzy(&self) -> Option<&FuzzyState> {
+        match self.active_modal.as_ref() {
+            Some(ActiveModal::Fuzzy(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn fuzzy_mut(&mut self) -> Option<&mut FuzzyState> {
+        match self.active_modal.as_mut() {
+            Some(ActiveModal::Fuzzy(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn is_help_open(&self) -> bool {
+        self.active_modal_kind() == Some(ModalKind::Help)
+    }
+
+    fn location(&self) -> Option<&LocationState> {
+        match self.active_modal.as_ref() {
+            Some(ActiveModal::Location(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn location_mut(&mut self) -> Option<&mut LocationState> {
+        match self.active_modal.as_mut() {
+            Some(ActiveModal::Location(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn is_undo_history_open(&self) -> bool {
+        self.active_modal_kind() == Some(ModalKind::UndoHistory)
+    }
+
+    fn preview(&self) -> Option<&PreviewState> {
+        match self.active_modal.as_ref() {
+            Some(ActiveModal::Preview(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn preview_mut(&mut self) -> Option<&mut PreviewState> {
+        match self.active_modal.as_mut() {
+            Some(ActiveModal::Preview(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn properties(&self) -> Option<&PropsState> {
+        match self.active_modal.as_ref() {
+            Some(ActiveModal::Properties(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    fn properties_mut(&mut self) -> Option<&mut PropsState> {
+        match self.active_modal.as_mut() {
+            Some(ActiveModal::Properties(state)) => Some(state),
+            _ => None,
+        }
+    }
+
     /// Open the inline label editor for a directory row (F6-49).
     fn open_label_editor(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.label_editor.is_some() {
+        if self.label_editor().is_some() {
             return;
         }
         let existing = self
@@ -5229,11 +5554,14 @@ impl Explorer {
         });
         let focus = input.read(cx).focus_handle(cx).clone();
         focus.focus(window, cx);
-        self.label_editor = Some(LabelState {
-            path,
-            input,
-            _subscription: subscription,
-        });
+        self.set_active_modal(
+            Some(ActiveModal::LabelEditor(Box::new(LabelState {
+                path,
+                input,
+                _subscription: subscription,
+            }))),
+            cx,
+        );
         cx.notify();
     }
 
@@ -5241,7 +5569,7 @@ impl Explorer {
     /// `Settings::set_bookmark_label`'s own contract (F6-49).
     fn commit_label_editor(&mut self, cx: &mut Context<Self>) {
         let (path, value) = {
-            let Some(editor) = self.label_editor.as_ref() else {
+            let Some(editor) = self.label_editor() else {
                 return;
             };
             (
@@ -5324,7 +5652,7 @@ impl Explorer {
     }
 
     fn close_label_editor(&mut self, cx: &mut Context<Self>) {
-        if self.label_editor.take().is_some() {
+        if self.close_modal_if(ModalKind::LabelEditor, cx) {
             // Dropping the editor also drops its focused input; hand focus back
             // to the list on the next render (commit / Esc / Cancel / delete
             // all funnel through here).
@@ -6210,18 +6538,27 @@ impl Explorer {
     /// Open a target by path. Resolved at click time (never captured by row
     /// index) so a watcher-driven re-sort cannot redirect the action.
     fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if !path.exists() {
-            self.status = format!("{STATUS_PATH_GONE}: {}", display_path(&path));
-            self.reload(cx);
-            return;
-        }
-        if path.is_dir() {
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                self.status = format_open_path_error(&path, &error);
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    self.reload(cx);
+                } else {
+                    cx.notify();
+                }
+                return;
+            }
+        };
+        if meta.is_dir() {
             self.navigate_to(path, cx);
         } else {
             let name = path
                 .file_name()
                 .map(|name| name.to_string_lossy().to_string())
                 .unwrap_or_else(|| display_path(&path));
+            // Note: GPUI's `App::open_with_system` returns `()` (fire-and-forget);
+            // pre-flight metadata errors above are caught and surfaced in `status`.
             cx.open_with_system(&path);
             self.status = format!("{name} {STATUS_OPENED_DEFAULT_SUFFIX}");
             cx.notify();
@@ -6471,7 +6808,7 @@ impl Explorer {
     /// Alt+T: open the terminal-command settings dialog, prefilled with the
     /// persisted command (or the platform default when none is configured).
     fn open_terminal_command_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal_command_editor.is_some() {
+        if self.terminal_command_editor().is_some() {
             return;
         }
         let current = self.settings.terminal_command.trim();
@@ -6484,7 +6821,7 @@ impl Explorer {
         let subscription =
             cx.subscribe(&input, |this, _input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
-                    if let Some(editor) = this.terminal_command_editor.as_mut() {
+                    if let Some(editor) = this.terminal_command_editor_mut() {
                         if clear_dialog_error(&mut editor.error) {
                             cx.notify();
                         }
@@ -6495,16 +6832,21 @@ impl Explorer {
             });
         let focus = input.read(cx).focus_handle(cx).clone();
         focus.focus(window, cx);
-        self.terminal_command_editor = Some(TerminalCommandState {
-            input,
-            _subscription: subscription,
-            error: None,
-        });
+        self.set_active_modal(
+            Some(ActiveModal::TerminalCommandEditor(Box::new(
+                TerminalCommandState {
+                    input,
+                    _subscription: subscription,
+                    error: None,
+                },
+            ))),
+            cx,
+        );
         cx.notify();
     }
 
     fn close_terminal_command_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal_command_editor.take().is_some() {
+        if self.close_modal_if(ModalKind::TerminalCommandEditor, cx) {
             self.focus_handle.focus(window, cx);
             self.focus_list_on_next_render = true;
             cx.notify();
@@ -6516,7 +6858,7 @@ impl Explorer {
     /// or containing control characters) keeps the dialog open with an error.
     fn confirm_terminal_command(&mut self, cx: &mut Context<Self>) {
         let raw = {
-            let Some(editor) = self.terminal_command_editor.as_ref() else {
+            let Some(editor) = self.terminal_command_editor() else {
                 return;
             };
             editor.input.read(cx).value().to_string()
@@ -6539,7 +6881,7 @@ impl Explorer {
             self.set_terminal_command_error(&reason, cx);
             return;
         }
-        self.terminal_command_editor = None;
+        self.close_modal_if(ModalKind::TerminalCommandEditor, cx);
         self.focus_list_on_next_render = true;
         self.status = settings_write_status(
             &self.settings,
@@ -6555,7 +6897,7 @@ impl Explorer {
     }
 
     fn set_terminal_command_error(&mut self, error: &str, cx: &mut Context<Self>) {
-        if let Some(editor) = self.terminal_command_editor.as_mut() {
+        if let Some(editor) = self.terminal_command_editor_mut() {
             editor.error = Some(error.to_string());
         }
         // AJ03: ダイアローグ内のエラーだけに留めず、設定カードと同じ
@@ -6567,7 +6909,7 @@ impl Explorer {
 
     /// Modal overlay for the terminal-command settings dialog (Alt+T).
     fn terminal_command_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let editor = self.terminal_command_editor.as_ref()?;
+        let editor = self.terminal_command_editor()?;
         let p = self.palette;
         let backdrop = div()
             .absolute()
@@ -6661,14 +7003,14 @@ impl Explorer {
     /// deliberately avoided because GPUI's `key_down` is global and a modal
     /// input cannot claim arbitrary chords without stealing Escape / F1.
     fn open_keymap_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keymap_editor.is_some() {
+        if self.keymap_editor().is_some() {
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx).default_value("open_preview "));
         let subscription =
             cx.subscribe(&input, |this, _input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
-                    if let Some(editor) = this.keymap_editor.as_mut() {
+                    if let Some(editor) = this.keymap_editor_mut() {
                         if clear_dialog_error(&mut editor.error) {
                             cx.notify();
                         }
@@ -6679,16 +7021,19 @@ impl Explorer {
             });
         let focus = input.read(cx).focus_handle(cx).clone();
         focus.focus(window, cx);
-        self.keymap_editor = Some(KeymapEditorState {
-            input,
-            _subscription: subscription,
-            error: None,
-        });
+        self.set_active_modal(
+            Some(ActiveModal::KeymapEditor(Box::new(KeymapEditorState {
+                input,
+                _subscription: subscription,
+                error: None,
+            }))),
+            cx,
+        );
         cx.notify();
     }
 
     fn close_keymap_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keymap_editor.take().is_some() {
+        if self.close_modal_if(ModalKind::KeymapEditor, cx) {
             self.focus_handle.focus(window, cx);
             self.focus_list_on_next_render = true;
             cx.notify();
@@ -6701,7 +7046,7 @@ impl Explorer {
     /// error; Esc closes it.
     fn confirm_keymap(&mut self, cx: &mut Context<Self>) {
         let raw = {
-            let Some(editor) = self.keymap_editor.as_ref() else {
+            let Some(editor) = self.keymap_editor() else {
                 return;
             };
             editor.input.read(cx).value().to_string()
@@ -6751,14 +7096,14 @@ impl Explorer {
             self.set_keymap_error(&reason, cx);
             return;
         }
-        self.keymap_editor = None;
+        self.close_modal_if(ModalKind::KeymapEditor, cx);
         self.focus_list_on_next_render = true;
         self.status = settings_write_status(&self.settings, saved, attempted, status);
         cx.notify();
     }
 
     fn set_keymap_error(&mut self, error: &str, cx: &mut Context<Self>) {
-        if let Some(editor) = self.keymap_editor.as_mut() {
+        if let Some(editor) = self.keymap_editor_mut() {
             editor.error = Some(error.to_string());
         }
         // AJ03: 設定カードの検証エラーと同じく、ステータスバーにもミラーする。
@@ -6769,7 +7114,7 @@ impl Explorer {
 
     /// Modal overlay for the keymap settings dialog (Alt+K).
     fn keymap_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let editor = self.keymap_editor.as_ref()?;
+        let editor = self.keymap_editor()?;
         let p = self.palette;
         let backdrop = div()
             .absolute()
@@ -6870,239 +7215,206 @@ impl Explorer {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let modifiers = &event.keystroke.modifiers;
-        // While the rename dialog is open the text input owns most keys; only
-        // Escape is handled here (Enter arrives as `InputEvent::PressEnter`).
-        if self.renaming.is_some() {
-            if key == "escape" {
-                self.cancel_rename(window, cx);
-            }
-            return;
-        }
-        if self.label_editor.is_some() {
-            // The label input owns keys while open; only Escape closes it.
-            if key == "escape" {
-                self.close_label_editor(cx);
-            }
-            return;
-        }
-        if self.terminal_command_editor.is_some() {
-            // The command input owns keys while open; only Escape closes it.
-            if key == "escape" {
-                self.close_terminal_command_settings(window, cx);
-            }
-            return;
-        }
-        if self.keymap_editor.is_some() {
-            // The keymap input owns keys while open; only Escape closes it.
-            // Enter arrives as `InputEvent::PressEnter`.
-            if key == "escape" {
-                self.close_keymap_settings(window, cx);
-            }
-            return;
-        }
-        if self.settings_ui.is_some() {
-            // The preferences card owns the keyboard; its inputs receive typing.
-            // Escape cancels and Enter saves, reusing the same action handler as
-            // the footer buttons. This guard sits before F1 so the help overlay
-            // can never be stacked on top of the settings dialog.
-            //
-            // The main keymap binds Ctrl+Tab / Ctrl+Shift+Tab to NextTab /
-            // PrevTab, but that dispatch is unreachable while this guard holds.
-            // Reuse the chords here to step through the five settings pages
-            // instead; no settings action claimed them before (G08).
-            if key == "tab" && modifiers.control {
-                let delta = if modifiers.shift { -1 } else { 1 };
-                self.cycle_settings_tab(delta, cx);
-                return;
-            }
-            // N05: compute input focus once, ahead of Alt+S and the row
-            // shortcuts, so neither can fire while a settings text input owns
-            // the keystroke. Tab / Escape / Enter below keep their original
-            // handling and deliberately ignore this flag.
-            let typing = self.settings_ui.as_ref().is_some_and(|state| {
-                [
-                    Some(&state.search_input),
-                    Some(&state.keymap_input),
-                    Some(&state.terminal_input),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
-            });
-            // I05: bare Tab / Shift+Tab cycles focus through the visible
-            // controls (search box, the active tab's text editor when present,
-            // then the Cancel/Save buttons). Ctrl+Tab above still switches pages.
-            if key == "tab" {
-                if let Some(state) = self.settings_ui.as_ref() {
-                    state.cycle_focus(window, cx, modifiers.shift);
+        // #46: single-source exclusive modal dispatch. Every open modal owns
+        // keyboard events before F1 or the main keymap can fire.
+        if let Some(modal_kind) = self.active_modal_kind() {
+            match modal_kind {
+                ModalKind::Renaming => {
+                    // While the rename dialog is open the text input owns most keys;
+                    // only Escape is handled here (Enter arrives as `InputEvent::PressEnter`).
+                    if key == "escape" {
+                        self.cancel_rename(window, cx);
+                    }
                 }
-                return;
-            }
-            // K07: Alt+1..Alt+5 jump straight to a page. This gives the
-            // "matches in another tab" search hint a keyboard action instead
-            // of a static pointer. Ctrl remains excluded so Ctrl+Alt+digit is
-            // left alone.
-            if modifiers.alt && !modifiers.control {
-                if let Some(tab) = settings_tab_from_digit_key(key) {
-                    self.on_settings_action(SettingsUiAction::Tab(tab), cx);
-                    return;
+                ModalKind::LabelEditor => {
+                    // The label input owns keys while open; only Escape closes it.
+                    if key == "escape" {
+                        self.close_label_editor(cx);
+                    }
                 }
-                // K08: RadioGroup/Switch are not in the Tab focus cycle, so
-                // the Files-tab sort order gets its own direct chord. N05:
-                // a focused text input keeps its `s` instead of sorting.
-                if key == "s" && !typing {
-                    let next_sort = self
-                        .settings_ui
-                        .as_ref()
-                        .filter(|state| state.tab == SettingsTab::Files)
-                        .map(|state| settings_sort_next(&state.sort_choice));
-                    if let Some(next_sort) = next_sort {
-                        self.on_settings_action(
-                            SettingsUiAction::SetSort(next_sort.to_string()),
-                            cx,
-                        );
+                ModalKind::TerminalCommandEditor => {
+                    // The command input owns keys while open; only Escape closes it.
+                    if key == "escape" {
+                        self.close_terminal_command_settings(window, cx);
+                    }
+                }
+                ModalKind::KeymapEditor => {
+                    // The keymap input owns keys while open; only Escape closes it.
+                    // Enter arrives as `InputEvent::PressEnter`.
+                    if key == "escape" {
+                        self.close_keymap_settings(window, cx);
+                    }
+                }
+                ModalKind::SettingsUi => {
+                    // The preferences card owns the keyboard; its inputs receive typing.
+                    // Escape cancels and Enter saves (unless IME composition is active),
+                    // reusing the same action handler as the footer buttons.
+                    //
+                    // The main keymap binds Ctrl+Tab / Ctrl+Shift+Tab to NextTab /
+                    // PrevTab, but that dispatch is unreachable while this guard holds.
+                    // Reuse the chords here to step through the five settings pages
+                    // instead; no settings action claimed them before (G08).
+                    if key == "tab" && modifiers.control {
+                        let delta = if modifiers.shift { -1 } else { 1 };
+                        self.cycle_settings_tab(delta, cx);
                         return;
                     }
-                }
-            }
-            // M08: single-letter shortcuts for settings rows that are outside
-            // the Tab focus cycle (theme / view / hidden). Skipped while a
-            // text input owns focus, and only for a bare chord: the helper
-            // contract rejects modified chords so global shortcuts survive (N01).
-            let bare = settings_row_key_is_bare(modifiers);
-            let row_shortcut = if bare && !typing {
-                self.settings_ui.as_ref().and_then(|state| {
-                    let query = state.search_input.read(cx).value().to_string();
-                    if !settings_row_is_visible(state.tab, key, &query) {
-                        return None;
+                    // N05: compute input focus once, ahead of Alt+S and the row
+                    // shortcuts, so neither can fire while a settings text input owns
+                    // the keystroke. Tab / Escape / Enter below keep their original
+                    // handling and deliberately ignore this flag.
+                    let typing = self.settings_ui().is_some_and(|state| {
+                        [
+                            Some(&state.search_input),
+                            Some(&state.keymap_input),
+                            Some(&state.terminal_input),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
+                    });
+                    // I05: bare Tab / Shift+Tab cycles focus through the visible
+                    // controls (search box, the active tab's text editor when present,
+                    // then the Cancel/Save buttons). Ctrl+Tab above still switches pages.
+                    if key == "tab" {
+                        if let Some(state) = self.settings_ui() {
+                            state.cycle_focus(window, cx, modifiers.shift);
+                        }
+                        return;
                     }
-                    let values = SettingsRowValues {
-                        theme: &state.theme_choice,
-                        view: &state.view_choice,
-                        hidden: state.show_hidden,
-                        thumbnails: state.show_thumbnails,
+                    // K07: Alt+1..Alt+5 jump straight to a page.
+                    if modifiers.alt && !modifiers.control {
+                        if let Some(tab) = settings_tab_from_digit_key(key) {
+                            self.on_settings_action(SettingsUiAction::Tab(tab), cx);
+                            return;
+                        }
+                        // K08: RadioGroup/Switch are not in the Tab focus cycle, so
+                        // the Files-tab sort order gets its own direct chord.
+                        if key == "s" && !typing {
+                            let next_sort = self
+                                .settings_ui()
+                                .filter(|state| state.tab == SettingsTab::Files)
+                                .map(|state| settings_sort_next(&state.sort_choice));
+                            if let Some(next_sort) = next_sort {
+                                self.on_settings_action(
+                                    SettingsUiAction::SetSort(next_sort.to_string()),
+                                    cx,
+                                );
+                                return;
+                            }
+                        }
+                    }
+                    // M08: single-letter shortcuts for settings rows outside the Tab
+                    // focus cycle (theme / view / hidden).
+                    let bare = settings_row_key_is_bare(modifiers);
+                    let row_shortcut = if bare && !typing {
+                        self.settings_ui().and_then(|state| {
+                            let query = state.search_input.read(cx).value().to_string();
+                            if !settings_row_is_visible(state.tab, key, &query) {
+                                return None;
+                            }
+                            let values = SettingsRowValues {
+                                theme: &state.theme_choice,
+                                view: &state.view_choice,
+                                hidden: state.show_hidden,
+                                thumbnails: state.show_thumbnails,
+                            };
+                            settings_row_shortcut(state.tab, key, values)
+                        })
+                    } else {
+                        None
                     };
-                    settings_row_shortcut(state.tab, key, values)
-                })
-            } else {
-                None
-            };
-            if let Some(action) = row_shortcut {
-                self.on_settings_action(action, cx);
-                return;
-            }
-            match key {
-                "escape" => self.dismiss_settings_ui(cx),
-                "enter" => {
-                    let action = self
-                        .settings_ui
-                        .as_ref()
-                        .and_then(|state| state.enter_action(window));
-                    if let Some(action) = action {
+                    if let Some(action) = row_shortcut {
+                        self.on_settings_action(action, cx);
+                        return;
+                    }
+                    match key {
+                        "escape" => self.dismiss_settings_ui(cx),
+                        "enter" => {
+                            let action = self
+                                .settings_ui()
+                                .and_then(|state| state.enter_action(window, cx));
+                            if let Some(action) = action {
+                                match action {
+                                    SettingsUiAction::Cancel => self.dismiss_settings_ui(cx),
+                                    other => self.on_settings_action(other, cx),
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                ModalKind::Fuzzy => {
+                    // F6-51: the fuzzy overlay owns the keyboard while open.
+                    match key {
+                        "escape" => self.close_fuzzy(cx),
+                        "up" => self.move_fuzzy_selection(-1, cx),
+                        "down" => self.move_fuzzy_selection(1, cx),
+                        _ => {}
+                    }
+                }
+                ModalKind::Help => {
+                    // Keyboard scrolling is intentionally skipped here: the overlay
+                    // body is a plain `.overflow_y_scroll()` div and `ScrollHandle`
+                    // exposes no `scroll_by`. P02: F1 also closes help here.
+                    if key == "escape" || key == "f1" {
+                        self.close_modal_if(ModalKind::Help, cx);
+                        cx.notify();
+                    }
+                }
+                ModalKind::Location => {
+                    if key == "escape" {
+                        self.close_location(cx);
+                    }
+                }
+                ModalKind::UndoHistory => {
+                    if key == "escape" {
+                        // AX18: a running operation owns the first Escape.
+                        if self.op_cancel.is_some() {
+                            self.cancel_op(cx);
+                        } else {
+                            self.close_modal_if(ModalKind::UndoHistory, cx);
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    // AW25/AX07/BC07: keep the keyboard path inside the dialog
+                    // equivalent to its buttons.
+                    let action =
+                        self.keymap
+                            .resolve(key, modifiers.control, modifiers.shift, modifiers.alt);
+                    if undo_history_key_closes(action) {
+                        self.close_modal_if(ModalKind::UndoHistory, cx);
                         match action {
-                            SettingsUiAction::Cancel => self.dismiss_settings_ui(cx),
-                            other => self.on_settings_action(other, cx),
+                            KeyAction::Undo => self.undo_last(cx),
+                            KeyAction::Redo => self.redo_last(cx),
+                            // ToggleUndoHistory: dismissing the dialog is the action.
+                            _ => cx.notify(),
                         }
                     }
                 }
-                _ => {}
-            }
-            return;
-        }
-        // F6-51: the fuzzy overlay owns the keyboard while open. Typing goes to
-        // its input (Change / PressEnter subscriptions); only navigation and
-        // dismissal are handled here. This guard runs before F1 so a second
-        // dialog can never be opened on top of the fuzzy overlay.
-        if self.fuzzy.is_some() {
-            match key {
-                "escape" => self.close_fuzzy(cx),
-                "up" => self.move_fuzzy_selection(-1, cx),
-                "down" => self.move_fuzzy_selection(1, cx),
-                _ => {}
-            }
-            return;
-        }
-        if self.help_open {
-            // Keyboard scrolling is intentionally skipped here: the overlay
-            // body is a plain `.overflow_y_scroll()` div and gpui-pre 0.3.12
-            // `ScrollHandle` exposes no `scroll_by`, so PageUp/PageDown/
-            // Home/End have no scroll action to reach. Mouse wheel works.
-            // P02: F1 also closes help here, so the key keeps toggling in both
-            // directions after the open-toggle moved below the modal guards.
-            if key == "escape" || key == "f1" {
-                self.help_open = false;
-                cx.notify();
-            }
-            return;
-        }
-        if self.location.is_some() {
-            if key == "escape" {
-                self.close_location(cx);
-            }
-            return;
-        }
-        if self.undo_history_open {
-            // Same limitation as the F1 overlay: no `ScrollHandle::scroll_by`
-            // API exists for its `.overflow_y_scroll()` body, so scrolling stays
-            // mouse-wheel only. Escape dismisses, Ctrl+Z (or its rebind) undoes.
-            if key == "escape" {
-                // AX18: a running operation owns the first Escape, exactly as in
-                // the Search view. Cancel it first; the next Escape dismisses
-                // the history overlay.
-                if self.op_cancel.is_some() {
-                    self.cancel_op(cx);
-                } else {
-                    self.undo_history_open = false;
-                    cx.notify();
+                ModalKind::Preview => {
+                    // The preview overlay owns the keyboard: route its keys through a
+                    // pure mapping so the normal keymap below is left untouched.
+                    match preview::preview_key_action(key, modifiers.control) {
+                        preview::PreviewKeyAction::Close => self.close_preview(cx),
+                        preview::PreviewKeyAction::Next => self.move_preview(1, cx),
+                        preview::PreviewKeyAction::Prev => self.move_preview(-1, cx),
+                        preview::PreviewKeyAction::OpenNewTab => self.preview_open_in_new_tab(cx),
+                        preview::PreviewKeyAction::None => {}
+                    }
                 }
-                return;
-            }
-            // AW25/AX07/BC07: keep the keyboard path inside the dialog
-            // equivalent to its buttons. The keymap is consulted so rebound
-            // Undo/Redo chords keep working here; Escape stays literal and is
-            // handled above. The toggle chord that opened the dialog must also
-            // close it — it used to fall through `_ => {}` while the footer
-            // advertised Ctrl+Shift+U as a dismiss key.
-            let action =
-                self.keymap
-                    .resolve(key, modifiers.control, modifiers.shift, modifiers.alt);
-            if undo_history_key_closes(action) {
-                self.undo_history_open = false;
-                match action {
-                    KeyAction::Undo => self.undo_last(cx),
-                    KeyAction::Redo => self.redo_last(cx),
-                    // ToggleUndoHistory: dismissing the dialog is the action.
-                    _ => cx.notify(),
+                ModalKind::Properties => {
+                    if key == "escape" {
+                        self.close_properties(cx);
+                    }
                 }
             }
             return;
         }
-        if self.preview.is_some() {
-            // The preview overlay owns the keyboard: route its keys through a
-            // pure mapping so the normal keymap below is left untouched.
-            match preview::preview_key_action(key, modifiers.control) {
-                preview::PreviewKeyAction::Close => self.close_preview(cx),
-                preview::PreviewKeyAction::Next => self.move_preview(1, cx),
-                preview::PreviewKeyAction::Prev => self.move_preview(-1, cx),
-                preview::PreviewKeyAction::OpenNewTab => self.preview_open_in_new_tab(cx),
-                preview::PreviewKeyAction::None => {}
-            }
-            return;
-        }
-        if self.properties.is_some() {
-            if key == "escape" {
-                self.close_properties(cx);
-            }
-            return;
-        }
-        // P02: F1 opens help only after every modal dialog has had a chance to
-        // consume the key. This toggle used to sit above these guards, so F1 in
-        // a dialog stacked help underneath it and the next Escape closed help
-        // instead of the dialog (two Escapes needed). Settings and the fuzzy
-        // overlay return even earlier; the help guard above handles F1 when
-        // help is already open, keeping the toggle symmetric.
+        // P02: F1 opens help only when no modal is active.
         if key == "f1" {
-            self.help_open = !self.help_open;
+            self.set_active_modal(Some(ActiveModal::Help), cx);
             cx.notify();
             return;
         }
@@ -7261,7 +7573,9 @@ impl Explorer {
             Undo => self.undo_last(cx),
             Redo => self.redo_last(cx),
             ToggleUndoHistory => {
-                self.undo_history_open = !self.undo_history_open;
+                if !self.close_modal_if(ModalKind::UndoHistory, cx) {
+                    self.set_active_modal(Some(ActiveModal::UndoHistory), cx);
+                }
                 cx.notify();
             }
             NewTab => self.new_tab(cx),
@@ -7706,9 +8020,8 @@ impl Explorer {
         // AW09: cancelling a running operation must not leave the keymap or
         // preferences overlay open on top of it. Their inputs own Escape while
         // visible, so close them here as part of the same cancel transition.
-        let had_dialog = self.keymap_editor.is_some() || self.settings_ui.is_some();
-        self.keymap_editor = None;
-        self.settings_ui = None;
+        let had_dialog = self.close_modal_if(ModalKind::KeymapEditor, cx)
+            || self.close_modal_if(ModalKind::SettingsUi, cx);
         if had_dialog {
             self.focus_list_on_next_render = true;
         }
@@ -8149,12 +8462,12 @@ impl Explorer {
 
     /// Overlay listing what can still be undone/redone (read-only).
     fn undo_history_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.undo_history_open {
+        if !self.is_undo_history_open() {
             return None;
         }
         let p = self.palette;
         let close = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.undo_history_open = false;
+            this.close_modal_if(ModalKind::UndoHistory, cx);
             cx.notify();
         });
         let backdrop = div()
@@ -8166,7 +8479,7 @@ impl Explorer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.undo_history_open = false;
+                    this.close_modal_if(ModalKind::UndoHistory, cx);
                     cx.notify();
                 }),
             );
@@ -8263,14 +8576,14 @@ impl Explorer {
         // `on_key_down`) share `undo_last`, so pointer and keyboard users get
         // the same state transition.
         let undo = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.undo_history_open = false;
+            this.close_modal_if(ModalKind::UndoHistory, cx);
             this.undo_last(cx);
         });
         // AX07: the overlay also lists redo entries, so give them the same
         // direct execution path. The button and the configured Redo chord in
         // `on_key_down` both call `redo_last`.
         let redo = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.undo_history_open = false;
+            this.close_modal_if(ModalKind::UndoHistory, cx);
             this.redo_last(cx);
         });
         body = body.child(
@@ -8884,20 +9197,40 @@ impl Explorer {
         self.thumbnail_failed.clear();
         self.thumbnail_failed_order.clear();
         self.thumbnail_cache_order.clear();
+        self.thumbnail_notify_task = None;
         for (_, cached) in self.thumbnail_cache.drain() {
             cached.remove_asset(cx);
         }
     }
 
-    /// Verified thumbnail for `entry` (#45), or `None` while loading/failed
-    /// (the row then renders its generic icon fallback).
+    /// Coalesce thumbnail completion redraws into a single debounced `cx.notify()`
+    /// so rapid scrolling does not trigger a redraw storm on every individual image.
+    fn schedule_thumbnail_notify(&mut self, cx: &mut Context<Self>) {
+        if self.thumbnail_notify_task.is_some() {
+            return;
+        }
+        let timer = cx.background_executor().timer(THUMBNAIL_NOTIFY_DEBOUNCE);
+        let task = cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.thumbnail_notify_task = None;
+                cx.notify();
+            });
+        });
+        self.thumbnail_notify_task = Some(task);
+    }
+
+    /// Verified, downsampled thumbnail for `entry` (#45), or `None` while
+    /// loading/failed/throttled (the row then renders its generic icon fallback).
     ///
-    /// First sight of a file version spawns one background load through
-    /// `preview::read_image_preview` — the path that enforces the byte cap,
-    /// the `O_NOFOLLOW` open, content sniffing and the declared-dimension
-    /// pixel cap (fail-closed for rasters) — and caches the decoded-ready
-    /// image by [`ThumbnailKey`]. Rendering itself performs no file I/O and
-    /// no stat, and never hands the path to an unbounded path loader.
+    /// First sight of a file version acquires one slot (capped at
+    /// [`MAX_CONCURRENT_THUMBNAIL_LOADS`]) and spawns one background load
+    /// through `preview::read_thumbnail_image` — enforcing the byte cap,
+    /// `O_NOFOLLOW`, content sniffing, declared-dimension pixel cap, and
+    /// background downsampling to `<= 128x128` px — then caches the compact
+    /// image by [`ThumbnailKey`]. When all slots are busy during fast scrolling,
+    /// off-screen rows are skipped until a slot frees and the debounced notify
+    /// re-renders only the currently visible rows.
     fn thumbnail_image_for(
         &mut self,
         entry: &Entry,
@@ -8913,19 +9246,34 @@ impl Explorer {
             return None;
         }
         let format = preview::image_format_for_name(&entry.name_text)?;
+        if !try_acquire_thumbnail_slot(&self.thumbnail_inflight, MAX_CONCURRENT_THUMBNAIL_LOADS) {
+            return None;
+        }
+        let slot_guard = ThumbnailSlotGuard(self.thumbnail_inflight.clone());
         let path = entry.path.clone();
         let generation = self.thumbnail_generation;
+        let svg_renderer = cx.svg_renderer();
         self.thumbnail_pending.insert(key.clone());
         let background = cx.background_spawn(async move {
-            preview::read_image_preview(&path, format, preview::MAX_IMAGE_BYTES)
+            let _slot = slot_guard;
+            preview::read_thumbnail_image(&path, format, preview::MAX_IMAGE_BYTES, svg_renderer)
         });
         cx.spawn(async move |this, cx| {
             let result = background.await;
             let _ = this.update(cx, |this, cx| {
-                this.thumbnail_pending.remove(&key);
-                if generation != this.thumbnail_generation {
-                    return;
+                match thumbnail_completion_action(
+                    generation,
+                    this.thumbnail_generation,
+                    this.settings.show_thumbnails,
+                ) {
+                    ThumbnailCompletionAction::DiscardSilent => return,
+                    ThumbnailCompletionAction::DiscardAndNotify => {
+                        this.schedule_thumbnail_notify(cx);
+                        return;
+                    }
+                    ThumbnailCompletionAction::ApplyAndNotify => {}
                 }
+                this.thumbnail_pending.remove(&key);
                 match result {
                     Ok(image) => {
                         let displaced = thumbnail_cache_insert_bounded(
@@ -8948,7 +9296,7 @@ impl Explorer {
                         );
                     }
                 }
-                cx.notify();
+                this.schedule_thumbnail_notify(cx);
             });
         })
         .detach();
@@ -8963,21 +9311,23 @@ impl Explorer {
         let serial = self.preview_serial.wrapping_add(1);
         self.preview_serial = serial;
         let expected_path = path.clone();
-        // The previous preview's decoded image must be evicted before its
-        // PreviewState (and the Arc<Image>) is dropped (BC04).
-        release_preview_image_asset(&mut self.preview, cx);
-        self.preview = Some(PreviewState {
-            path: path.clone(),
-            serial,
-            title,
-            loading: true,
-            text: None,
-            image_asset: None,
-            error: None,
-            truncated: false,
-            size: 0,
-            task: None,
-        });
+        // The previous preview's decoded image (or any other active modal) is
+        // evicted and cleaned up by `set_active_modal` (BC04/#46).
+        self.set_active_modal(
+            Some(ActiveModal::Preview(Box::new(PreviewState {
+                path: path.clone(),
+                serial,
+                title,
+                loading: true,
+                text: None,
+                image_asset: None,
+                error: None,
+                truncated: false,
+                size: 0,
+                task: None,
+            }))),
+            cx,
+        );
         cx.notify();
         let background = cx.background_spawn(async move {
             match image_format {
@@ -8994,7 +9344,8 @@ impl Explorer {
         let task = cx.spawn(async move |this, cx| {
             let result = background.await;
             let _ = this.update(cx, |this, cx| {
-                let Some(preview) = this.preview.as_mut() else {
+                let preview_report = this.debug.preview_report;
+                let Some(preview) = this.preview_mut() else {
                     return;
                 };
                 // Consecutive navigation replaces the overlay quickly. A read
@@ -9004,7 +9355,7 @@ impl Explorer {
                 }
                 preview.loading = false;
                 preview.task = None;
-                if this.debug.preview_report {
+                if preview_report {
                     match &result {
                         Ok((Some(image), _)) => eprintln!(
                             "preview-report: ok kind=image format={:?} bytes={}",
@@ -9052,14 +9403,13 @@ impl Explorer {
                 cx.notify();
             });
         });
-        if let Some(preview) = self.preview.as_mut() {
+        if let Some(preview) = self.preview_mut() {
             preview.task = Some(task);
         }
     }
 
     fn close_preview(&mut self, cx: &mut Context<Self>) {
-        release_preview_image_asset(&mut self.preview, cx);
-        self.preview = None;
+        self.close_modal_if(ModalKind::Preview, cx);
         self.focus_list_on_next_render = true;
         cx.notify();
     }
@@ -9068,7 +9418,7 @@ impl Explorer {
     /// are skipped; the list selection follows so closing the overlay leaves
     /// the cursor on the file that was last shown.
     fn move_preview(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let current = self.preview.as_ref().and_then(|preview| {
+        let current = self.preview().and_then(|preview| {
             self.entries
                 .iter()
                 .position(|entry| entry.path == preview.path)
@@ -9086,7 +9436,7 @@ impl Explorer {
     /// Open the previewed file in a new tab (F6-34): tabs hold directories, so
     /// the file's parent becomes the new tab and the file is selected there.
     fn preview_open_in_new_tab(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.preview.as_ref().map(|preview| preview.path.clone()) else {
+        let Some(path) = self.preview().map(|preview| preview.path.clone()) else {
             return;
         };
         let Some(parent) = preview::preview_parent(&path).map(Path::to_path_buf) else {
@@ -9121,7 +9471,7 @@ impl Explorer {
 
     /// Read-only preview overlay with a scrollable text area.
     fn preview_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let preview = self.preview.as_ref()?;
+        let preview = self.preview()?;
         let p = self.palette;
         let close = cx.listener(|this, _: &ClickEvent, _window, cx| {
             this.close_preview(cx);
@@ -9314,7 +9664,7 @@ impl Explorer {
             cx.notify();
             return;
         }
-        if let Some(location) = &self.location {
+        if let Some(location) = self.location() {
             let focus = location.input.read(cx).focus_handle(cx).clone();
             focus.focus(window, cx);
             return;
@@ -9324,7 +9674,7 @@ impl Explorer {
         let subscription =
             cx.subscribe(&input, |this, _input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
-                    if let Some(location) = this.location.as_mut() {
+                    if let Some(location) = this.location_mut() {
                         if clear_dialog_error(&mut location.error) {
                             cx.notify();
                         }
@@ -9335,22 +9685,25 @@ impl Explorer {
             });
         let focus = input.read(cx).focus_handle(cx).clone();
         focus.focus(window, cx);
-        self.location = Some(LocationState {
-            input,
-            _subscription: subscription,
-            error: None,
-        });
+        self.set_active_modal(
+            Some(ActiveModal::Location(Box::new(LocationState {
+                input,
+                _subscription: subscription,
+                error: None,
+            }))),
+            cx,
+        );
         cx.notify();
     }
 
     fn close_location(&mut self, cx: &mut Context<Self>) {
-        self.location = None;
+        self.close_modal_if(ModalKind::Location, cx);
         self.focus_list_on_next_render = true;
         cx.notify();
     }
 
     fn confirm_location(&mut self, cx: &mut Context<Self>) {
-        let Some(location) = self.location.as_ref() else {
+        let Some(location) = self.location() else {
             return;
         };
         let value = location.input.read(cx).value().to_string();
@@ -9369,13 +9722,13 @@ impl Explorer {
             );
             return;
         }
-        self.location = None;
+        self.close_modal_if(ModalKind::Location, cx);
         self.focus_list_on_next_render = true;
         self.navigate_to(resolved, cx);
     }
 
     fn set_location_error(&mut self, error: String, cx: &mut Context<Self>) {
-        if let Some(location) = self.location.as_mut() {
+        if let Some(location) = self.location_mut() {
             location.error = Some(error);
         }
         cx.notify();
@@ -9383,7 +9736,7 @@ impl Explorer {
 
     /// Path input bar shown while Ctrl+L is open.
     fn location_bar(&self) -> Option<Div> {
-        let location = self.location.as_ref()?;
+        let location = self.location()?;
         let p = self.palette;
         let mut bar = div()
             .flex()
@@ -9418,7 +9771,7 @@ impl Explorer {
             cx.notify();
             return;
         }
-        if self.fuzzy.is_some() {
+        if self.fuzzy().is_some() {
             return;
         }
         let candidates = self.build_fuzzy_candidates();
@@ -9438,13 +9791,16 @@ impl Explorer {
             });
         let focus = input.read(cx).focus_handle(cx).clone();
         focus.focus(window, cx);
-        self.fuzzy = Some(FuzzyState {
-            input,
-            _subscription: subscription,
-            candidates,
-            results,
-            selected: 0,
-        });
+        self.set_active_modal(
+            Some(ActiveModal::Fuzzy(Box::new(FuzzyState {
+                input,
+                _subscription: subscription,
+                candidates,
+                results,
+                selected: 0,
+            }))),
+            cx,
+        );
         cx.notify();
     }
 
@@ -9473,13 +9829,13 @@ impl Explorer {
     }
 
     fn close_fuzzy(&mut self, cx: &mut Context<Self>) {
-        self.fuzzy = None;
+        self.close_modal_if(ModalKind::Fuzzy, cx);
         self.focus_list_on_next_render = true;
         cx.notify();
     }
 
     fn apply_fuzzy_query(&mut self, query: &str, cx: &mut Context<Self>) {
-        if let Some(fuzzy) = self.fuzzy.as_mut() {
+        if let Some(fuzzy) = self.fuzzy_mut() {
             fuzzy.results = rank_fuzzy(&fuzzy.candidates, query, FUZZY_MAX_RESULTS);
             fuzzy.selected = 0;
         }
@@ -9487,7 +9843,7 @@ impl Explorer {
     }
 
     fn move_fuzzy_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if let Some(fuzzy) = self.fuzzy.as_mut() {
+        if let Some(fuzzy) = self.fuzzy_mut() {
             if fuzzy.results.is_empty() {
                 return;
             }
@@ -9501,7 +9857,7 @@ impl Explorer {
     /// the `self.fuzzy` borrow ends before navigation mutates `self`.
     fn confirm_fuzzy(&mut self, cx: &mut Context<Self>) {
         let path = {
-            let Some(fuzzy) = self.fuzzy.as_ref() else {
+            let Some(fuzzy) = self.fuzzy() else {
                 return;
             };
             let Some(index) = fuzzy.results.get(fuzzy.selected) else {
@@ -9519,7 +9875,7 @@ impl Explorer {
     /// the row in their parent directory (the same mechanism as "new folder"),
     /// so no external application is launched from a jump.
     fn confirm_fuzzy_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.fuzzy = None;
+        self.close_modal_if(ModalKind::Fuzzy, cx);
         self.focus_list_on_next_render = true;
         if path.is_dir() {
             self.navigate_to(path.clone(), cx);
@@ -9544,7 +9900,7 @@ impl Explorer {
     /// confirms that exact path (not the current index), so a stale click
     /// cannot select a different result after the query changed.
     fn fuzzy_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let fuzzy = self.fuzzy.as_ref()?;
+        let fuzzy = self.fuzzy()?;
         let p = self.palette;
         let close = cx.listener(|this, _: &ClickEvent, _window, cx| this.close_fuzzy(cx));
         let backdrop = div()
@@ -9682,12 +10038,12 @@ impl Explorer {
 
     /// F1 keyboard-help overlay (read-only).
     fn help_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.help_open {
+        if !self.is_help_open() {
             return None;
         }
         let p = self.palette;
         let close = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.help_open = false;
+            this.close_modal_if(ModalKind::Help, cx);
             cx.notify();
         });
         let backdrop = div()
@@ -9699,7 +10055,7 @@ impl Explorer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.help_open = false;
+                    this.close_modal_if(ModalKind::Help, cx);
                     cx.notify();
                 }),
             );
@@ -9844,29 +10200,25 @@ impl Explorer {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| display_path(&path));
-                // Reopening (possibly for a different path) supersedes any
-                // recursive size scan started by the previously open dialog:
-                // cancel it and drop its task before installing new state.
-                if let Some(old) = this.properties.as_mut() {
-                    if let Some(cancel) = old.size_cancel.take() {
-                        cancel.cancel();
-                    }
-                    old.size_task = None;
-                }
-                this.properties = Some(PropsState {
-                    name,
-                    path,
-                    kind,
-                    is_dir: snapshot.is_dir,
-                    size: snapshot.size,
-                    modified: snapshot.modified,
-                    permissions: snapshot.permissions,
-                    symlink_target: snapshot.symlink_target,
-                    size_loading: false,
-                    dir_size: None,
-                    size_task: None,
-                    size_cancel: None,
-                });
+                // Reopening (possibly for a different path) or replacing any
+                // other modal cancels prior tasks via `set_active_modal`.
+                this.set_active_modal(
+                    Some(ActiveModal::Properties(Box::new(PropsState {
+                        name,
+                        path,
+                        kind,
+                        is_dir: snapshot.is_dir,
+                        size: snapshot.size,
+                        modified: snapshot.modified,
+                        permissions: snapshot.permissions,
+                        symlink_target: snapshot.symlink_target,
+                        size_loading: false,
+                        dir_size: None,
+                        size_task: None,
+                        size_cancel: None,
+                    }))),
+                    cx,
+                );
                 if start_size {
                     this.start_dir_size(cx);
                 }
@@ -9895,21 +10247,14 @@ impl Explorer {
         // must not resurrect the dialog or trigger a status/reload after close.
         self.props_serial = self.props_serial.wrapping_add(1);
         self.props_read_task = None;
-        if let Some(cancel) = self
-            .properties
-            .as_mut()
-            .and_then(|props| props.size_cancel.take())
-        {
-            cancel.cancel();
-        }
-        self.properties = None;
+        self.close_modal_if(ModalKind::Properties, cx);
         cx.notify();
     }
 
     /// Calculate a directory's recursive size on the background executor.
     /// Read-only; symlinks are not followed; closing the dialog cancels it.
     fn start_dir_size(&mut self, cx: &mut Context<Self>) {
-        let Some(props) = self.properties.as_ref() else {
+        let Some(props) = self.properties() else {
             return;
         };
         if !props.is_dir || props.size_loading {
@@ -9919,7 +10264,7 @@ impl Explorer {
         let check_path = path.clone();
         let cancel = Arc::new(CancelFlag::new());
         let scan_cancel = cancel.clone();
-        if let Some(props) = self.properties.as_mut() {
+        if let Some(props) = self.properties_mut() {
             props.size_loading = true;
             props.dir_size = None;
             props.size_cancel = Some(cancel.clone());
@@ -9929,7 +10274,7 @@ impl Explorer {
         let task = cx.spawn(async move |this, cx| {
             let stats = background.await;
             let _ = this.update(cx, |this, cx| {
-                let Some(props) = this.properties.as_mut() else {
+                let Some(props) = this.properties_mut() else {
                     return;
                 };
                 // Only the scan still represented by the current state may
@@ -9951,14 +10296,14 @@ impl Explorer {
                 cx.notify();
             });
         });
-        if let Some(props) = self.properties.as_mut() {
+        if let Some(props) = self.properties_mut() {
             props.size_task = Some(task);
         }
     }
 
     /// Read-only properties dialog.
     fn properties_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let props = self.properties.as_ref()?;
+        let props = self.properties()?;
         let p = self.palette;
         let close = cx.listener(|this, _: &ClickEvent, _window, cx| {
             this.close_properties(cx);
@@ -10091,7 +10436,7 @@ impl Explorer {
 
     /// Open the inline rename dialog for the selected entry (F2 / menu).
     fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.renaming.is_some() {
+        if self.renaming().is_some() {
             return;
         }
         // A manual F2 (or a debug hook) satisfies any queued post-creation
@@ -10106,7 +10451,7 @@ impl Explorer {
         let subscription =
             cx.subscribe(&input, |this, _input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
-                    if let Some(rename) = this.renaming.as_mut() {
+                    if let Some(rename) = this.renaming_mut() {
                         if clear_dialog_error(&mut rename.error) {
                             cx.notify();
                         }
@@ -10117,14 +10462,17 @@ impl Explorer {
             });
         let focus = input.read(cx).focus_handle(cx).clone();
         focus.focus(window, cx);
-        self.renaming = Some(RenameState {
-            target,
-            original,
-            input,
-            _subscription: subscription,
-            error: None,
-            op: None,
-        });
+        self.set_active_modal(
+            Some(ActiveModal::Renaming(Box::new(RenameState {
+                target,
+                original,
+                input,
+                _subscription: subscription,
+                error: None,
+                op: None,
+            }))),
+            cx,
+        );
         cx.notify();
     }
 
@@ -10139,7 +10487,7 @@ impl Explorer {
             cx.notify();
             return;
         }
-        let Some(rename) = self.renaming.as_ref() else {
+        let Some(rename) = self.renaming() else {
             return;
         };
         let value = rename.input.read(cx).value().to_string();
@@ -10171,7 +10519,7 @@ impl Explorer {
         };
         // Record ownership so Esc on this dialog cancels only this op, never
         // an unrelated transfer that happened to be running when F2 was hit.
-        if let Some(rename) = self.renaming.as_mut() {
+        if let Some(rename) = self.renaming_mut() {
             rename.op = Some(token.clone());
         }
         self.status = format!("名前を変更しています…{STATUS_CANCEL_HINT}");
@@ -10239,21 +10587,20 @@ impl Explorer {
         // that never submitted (or whose rename already settled) must not
         // abort an unrelated transfer.
         let owns_op = self
-            .renaming
-            .as_ref()
+            .renaming()
             .and_then(|rename| rename.op.as_ref())
             .is_some_and(|token| self.is_current_op(token));
         if owns_op {
             self.cancel_op(cx);
         }
-        if self.renaming.take().is_some() {
+        if self.close_modal_if(ModalKind::Renaming, cx) {
             self.focus_handle.focus(window, cx);
             cx.notify();
         }
     }
 
     fn close_rename(&mut self, cx: &mut Context<Self>) {
-        if self.renaming.take().is_some() {
+        if self.close_modal_if(ModalKind::Renaming, cx) {
             // The dialog's input is dropped here; schedule focus restoration
             // so the unchanged-name and cancelled paths don't leave focus on
             // a destroyed input (the success path schedules it as well).
@@ -10263,7 +10610,7 @@ impl Explorer {
     }
 
     fn set_rename_error(&mut self, message: &str, cx: &mut Context<Self>) {
-        if let Some(rename) = &mut self.renaming {
+        if let Some(rename) = self.renaming_mut() {
             rename.error = Some(message.to_string());
         }
         // AM01: 同期的な入力検証エラーも設定カードと同じくステータスバーへ
@@ -10284,7 +10631,7 @@ impl Explorer {
 
     /// Modal overlay for the rename dialog (backdrop + centered form).
     fn rename_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let rename = self.renaming.as_ref()?;
+        let rename = self.renaming()?;
         let p = self.palette;
         let backdrop = div()
             .absolute()
@@ -10372,7 +10719,7 @@ impl Explorer {
 
     /// Modal overlay for the bookmark-label editor (F6-49).
     fn label_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let editor = self.label_editor.as_ref()?;
+        let editor = self.label_editor()?;
         let p = self.palette;
         let backdrop = div()
             .absolute()
@@ -10457,11 +10804,24 @@ impl Explorer {
     }
 
     fn reveal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if !path_present(&path) {
-            self.status = format!("{STATUS_PATH_GONE}: {}", display_path(&path));
-            self.reload(cx);
+        if let Err(error) = std::fs::symlink_metadata(&path) {
+            self.status = format_open_path_error(&path, &error);
+            if error.kind() == std::io::ErrorKind::NotFound {
+                self.reload(cx);
+            } else {
+                cx.notify();
+            }
             return;
         }
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Err(error) = std::fs::metadata(parent) {
+                self.status = format_open_path_error(parent, &error);
+                cx.notify();
+                return;
+            }
+        }
+        // Note: GPUI's `App::reveal_path` returns `()` (fire-and-forget);
+        // pre-flight target and parent metadata errors above are caught and surfaced.
         cx.reveal_path(&path);
         self.status = format!("{STATUS_REVEALED_PREFIX}{}", display_path(&path));
         cx.notify();
@@ -10567,13 +10927,7 @@ impl Explorer {
                     // clobbered by directory entries from this completion.
                     let view_unchanged = this.view == view_at_start;
                     if trashed.is_empty() && !cancelled {
-                        let message = format!(
-                            "{STATUS_TRASH_ALL_FAILED}: {}",
-                            failures
-                                .first()
-                                .map(|(_, message)| message.clone())
-                                .unwrap_or_default()
-                        );
+                        let message = format_trash_all_failed_message(&failures);
                         if view_unchanged && this.view != ViewSource::Search {
                             this.set_load_error(message);
                         } else {
@@ -11804,7 +12158,7 @@ impl Explorer {
                         .icon(Icon::new(IconName::Clock))
                         .on_click(move |_, _window, cx| {
                             let _ = history_weak.update(cx, |this, cx| {
-                                this.undo_history_open = true;
+                                this.set_active_modal(Some(ActiveModal::UndoHistory), cx);
                                 cx.notify();
                             });
                         }),
@@ -13174,7 +13528,7 @@ impl Explorer {
             IconName::CircleQuestionMark,
             true,
             cx.listener(|this, _event, _window, cx| {
-                this.help_open = true;
+                this.set_active_modal(Some(ActiveModal::Help), cx);
                 cx.notify();
             }),
         );
@@ -13374,7 +13728,7 @@ impl Explorer {
                             self.undo.redo_len()
                         ))
                         .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                            this.undo_history_open = true;
+                            this.set_active_modal(Some(ActiveModal::UndoHistory), cx);
                             cx.notify();
                         }))
                         .into_any_element()
@@ -13536,7 +13890,7 @@ impl Explorer {
         };
         let index = pending_rename_index(
             self.load.is_loading(),
-            self.renaming.is_some(),
+            self.renaming().is_some(),
             self.view == ViewSource::Directory,
             &self.entries,
             &path,
@@ -13556,7 +13910,7 @@ impl Explorer {
                 // keyboard, keep the request for the next render instead.
                 if !self.load.is_loading()
                     && self.view == ViewSource::Directory
-                    && self.renaming.is_none()
+                    && self.renaming().is_none()
                 {
                     self.pending_rename = None;
                 }
@@ -13606,7 +13960,7 @@ impl Explorer {
             self.debug.select_all_once = false;
             self.select_all(cx);
         }
-        if self.debug.open_rename_once && !self.entries.is_empty() && self.renaming.is_none() {
+        if self.debug.open_rename_once && !self.entries.is_empty() && self.renaming().is_none() {
             self.debug.open_rename_once = false;
             self.start_rename(window, cx);
         }
@@ -13714,23 +14068,10 @@ impl Explorer {
             // don't steal focus from its input in that case.
             let focus = weak
                 .update(cx, |this, _cx| {
-                    let busy = this.renaming.is_some()
-                        || this.location.is_some()
-                        || this.preview.is_some()
-                        || this.undo_history_open
-                        || this.fuzzy.is_some()
-                        || this.terminal_command_editor.is_some()
-                        || this.keymap_editor.is_some()
-                        || this.label_editor.is_some()
-                        || this.properties.is_some()
-                        || this.help_open
-                        // The settings card owns focus (its search box is
-                        // focused on open); a queued restore triggered while
-                        // another dialog closed must not steal it (F03).
-                        || this.settings_ui.is_some()
-                        // A Search view (including one just reopened in the
-                        // same frame) owns focus for its query input; a queued
-                        // restore from `close_search` must not steal it.
+                    // Any active modal (including settings_ui, rename, location,
+                    // preview, fuzzy, etc.) or Search input owns focus; a queued
+                    // restore from an earlier dialog close must not steal it (F03/#46).
+                    let busy = this.has_active_modal()
                         || this.view == ViewSource::Search
                         || this.search.input.is_some();
                     (!busy).then(|| this.focus_handle.clone())
@@ -13752,7 +14093,7 @@ impl Explorer {
         #[cfg(debug_assertions)]
         if self.debug.help_once {
             self.debug.help_once = false;
-            self.help_open = true;
+            self.set_active_modal(Some(ActiveModal::Help), cx);
         }
         if self.debug.location_once && !self.load.is_loading() {
             self.debug.location_once = false;
@@ -13760,7 +14101,7 @@ impl Explorer {
         }
         if self.debug.undo_history_once && !self.load.is_loading() {
             self.debug.undo_history_once = false;
-            self.undo_history_open = true;
+            self.set_active_modal(Some(ActiveModal::UndoHistory), cx);
         }
         if self.debug.undo.is_some() && !self.load.is_loading() && !self.entries.is_empty() {
             let mode = self.debug.undo.take().unwrap_or_default();
@@ -13777,6 +14118,26 @@ impl Explorer {
                 let title = entry.name_text.clone();
                 self.open_preview(path, title, cx);
             }
+        }
+    }
+}
+
+impl Explorer {
+    /// Render the single active modal overlay (#46). `ModalKind::Location`
+    /// renders inline in the top bar slot (`location_bar`), so it yields `None` here.
+    fn active_modal_overlay(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
+        match self.active_modal_kind()? {
+            ModalKind::Renaming => self.rename_dialog(viewport_width, cx),
+            ModalKind::Properties => self.properties_dialog(viewport_width, cx),
+            ModalKind::Help => self.help_dialog(viewport_width, cx),
+            ModalKind::Preview => self.preview_dialog(viewport_width, cx),
+            ModalKind::UndoHistory => self.undo_history_dialog(viewport_width, cx),
+            ModalKind::LabelEditor => self.label_dialog(viewport_width, cx),
+            ModalKind::Fuzzy => self.fuzzy_dialog(viewport_width, cx),
+            ModalKind::TerminalCommandEditor => self.terminal_command_dialog(viewport_width, cx),
+            ModalKind::KeymapEditor => self.keymap_dialog(viewport_width, cx),
+            ModalKind::SettingsUi => self.settings_dialog(viewport_width, cx),
+            ModalKind::Location => None,
         }
     }
 }
@@ -13801,16 +14162,7 @@ impl Render for Explorer {
         let location_bar = self.location_bar();
         self.apply_overlay_hooks(window, cx);
         let viewport_width = window.viewport_size().width.to_f64() as f32;
-        let rename_dialog = self.rename_dialog(viewport_width, cx);
-        let properties_dialog = self.properties_dialog(viewport_width, cx);
-        let help_dialog = self.help_dialog(viewport_width, cx);
-        let preview_dialog = self.preview_dialog(viewport_width, cx);
-        let undo_history_dialog = self.undo_history_dialog(viewport_width, cx);
-        let label_dialog = self.label_dialog(viewport_width, cx);
-        let fuzzy_dialog = self.fuzzy_dialog(viewport_width, cx);
-        let terminal_command_dialog = self.terminal_command_dialog(viewport_width, cx);
-        let keymap_dialog = self.keymap_dialog(viewport_width, cx);
-        let settings_dialog = self.settings_dialog(viewport_width, cx);
+        let active_modal_overlay = self.active_modal_overlay(viewport_width, cx);
 
         let grid_mode = self.settings.view == ViewLayout::Icons;
         // Column headers only make sense in the details list.
@@ -13923,16 +14275,32 @@ impl Render for Explorer {
             .children(location_bar)
             .child(body)
             .child(self.status_bar(cx))
-            .children(rename_dialog)
-            .children(properties_dialog)
-            .children(help_dialog)
-            .children(preview_dialog)
-            .children(undo_history_dialog)
-            .children(label_dialog)
-            .children(fuzzy_dialog)
-            .children(terminal_command_dialog)
-            .children(keymap_dialog)
-            .children(settings_dialog)
+            .children(active_modal_overlay)
+    }
+}
+
+/// Format a pre-flight `open_path` / `reveal` I/O error for the status bar.
+fn format_open_path_error(path: &Path, error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => format!("{STATUS_PATH_GONE}: {}", display_path(path)),
+        std::io::ErrorKind::PermissionDenied => {
+            format!("{STATUS_ACCESS_DENIED}: {}", display_path(path))
+        }
+        _ => format!("{STATUS_ERROR_PREFIX}{}: {error}", display_path(path)),
+    }
+}
+
+/// Format the all-failed trash status message including `failures.len()` (#46).
+fn format_trash_all_failed_message(failures: &[(PathBuf, String)]) -> String {
+    let count = failures.len();
+    let detail = failures
+        .first()
+        .map(|(_, message)| message.as_str())
+        .unwrap_or_default();
+    if detail.is_empty() {
+        format!("{STATUS_TRASH_ALL_FAILED}（{count} 件失敗）")
+    } else {
+        format!("{STATUS_TRASH_ALL_FAILED}（{count} 件失敗）: {detail}")
     }
 }
 
@@ -13950,7 +14318,7 @@ impl Explorer {
     /// click, so `select_tab`, stale-error clearing and `cx.notify()` all stay
     /// in one place and the segmented control follows the rendered page (G08).
     fn cycle_settings_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(tab) = self.settings_ui.as_ref().map(|state| state.tab) else {
+        let Some(tab) = self.settings_ui().map(|state| state.tab) else {
             return;
         };
         self.on_settings_action(SettingsUiAction::Tab(settings_tab_step(tab, delta)), cx);
@@ -13964,7 +14332,7 @@ impl Explorer {
     /// `SettingsUiAction::Cancel` handler.
     fn dismiss_settings_ui(&mut self, cx: &mut Context<Self>) {
         if let Some(status) =
-            settings_discard_status(self.settings_ui.as_ref().is_some_and(|state| state.dirty))
+            settings_discard_status(self.settings_ui().is_some_and(|state| state.dirty))
         {
             self.status = status.to_string();
         }
@@ -13974,7 +14342,7 @@ impl Explorer {
     /// Ctrl+,: build the preferences overlay from the persisted settings and
     /// subscribe to its search box so typing re-renders the filtered rows.
     fn open_settings_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_ui.is_some() {
+        if self.settings_ui().is_some() {
             return;
         }
         // A restore queued by a dialog that just closed must not fire later and
@@ -14025,7 +14393,7 @@ impl Explorer {
             let subscription = cx.subscribe(&input, |this, _input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let mut had_error = false;
-                    if let Some(state) = this.settings_ui.as_mut() {
+                    if let Some(state) = this.settings_ui_mut() {
                         state.dirty = true;
                         had_error = clear_dialog_error(&mut state.error);
                     }
@@ -14044,13 +14412,13 @@ impl Explorer {
         // no default value, making it the safest representative input.
         let focus = state.search_input.read(cx).focus_handle(cx).clone();
         focus.focus(window, cx);
-        self.settings_ui = Some(state);
+        self.set_active_modal(Some(ActiveModal::SettingsUi(Box::new(state))), cx);
         cx.notify();
     }
 
     /// Full-screen dimming layer with the centered preferences card.
     fn settings_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let state = self.settings_ui.as_ref()?;
+        let state = self.settings_ui()?;
         // The effective (resolved) theme decides which palette the card uses.
         let palette = if self.settings.theme.is_dark() {
             SettingsUiPalette::dark()
@@ -14128,9 +14496,13 @@ impl SettingsUiHost for Explorer {
         match action {
             SettingsUiAction::None => {}
             SettingsUiAction::Tab(tab) => {
-                if let Some(state) = self.settings_ui.as_mut() {
+                let had_error = if let Some(state) = self.settings_ui_mut() {
                     state.select_tab(tab);
-                    let had_error = clear_dialog_error(&mut state.error);
+                    Some(clear_dialog_error(&mut state.error))
+                } else {
+                    None
+                };
+                if let Some(had_error) = had_error {
                     if had_error {
                         // An error raised on another tab no longer applies to
                         // the newly selected page (or its status-bar copy).
@@ -14140,42 +14512,42 @@ impl SettingsUiHost for Explorer {
                 }
             }
             SettingsUiAction::SetTheme(value) => {
-                if let Some(state) = self.settings_ui.as_mut() {
+                if let Some(state) = self.settings_ui_mut() {
                     state.set_theme_choice(value);
                     state.dirty = true;
                     cx.notify();
                 }
             }
             SettingsUiAction::SetView(value) => {
-                if let Some(state) = self.settings_ui.as_mut() {
+                if let Some(state) = self.settings_ui_mut() {
                     state.set_view_choice(value);
                     state.dirty = true;
                     cx.notify();
                 }
             }
             SettingsUiAction::SetSort(value) => {
-                if let Some(state) = self.settings_ui.as_mut() {
+                if let Some(state) = self.settings_ui_mut() {
                     state.set_sort_choice(value);
                     state.dirty = true;
                     cx.notify();
                 }
             }
             SettingsUiAction::ToggleHidden(value) => {
-                if let Some(state) = self.settings_ui.as_mut() {
+                if let Some(state) = self.settings_ui_mut() {
                     state.set_show_hidden(value);
                     state.dirty = true;
                     cx.notify();
                 }
             }
             SettingsUiAction::ToggleThumbnails(value) => {
-                if let Some(state) = self.settings_ui.as_mut() {
+                if let Some(state) = self.settings_ui_mut() {
                     state.set_show_thumbnails(value);
                     state.dirty = true;
                     cx.notify();
                 }
             }
             SettingsUiAction::SetColumnVisible { key, visible } => {
-                if let Some(state) = self.settings_ui.as_mut() {
+                if let Some(state) = self.settings_ui_mut() {
                     let next = crate::settings_ui::column_visibility(
                         &state.column_prefs.visible,
                         &key,
@@ -14189,7 +14561,7 @@ impl SettingsUiHost for Explorer {
                 }
             }
             SettingsUiAction::MoveColumn { key, delta } => {
-                if let Some(state) = self.settings_ui.as_mut() {
+                if let Some(state) = self.settings_ui_mut() {
                     let next = crate::settings_ui::column_reordered(
                         &state.column_prefs.visible,
                         &key,
@@ -14204,13 +14576,13 @@ impl SettingsUiHost for Explorer {
             }
             // The GPUI text inputs own their value; only the dirty flag is ours.
             SettingsUiAction::SetTerminal(_) | SettingsUiAction::SetKeymap(_) => {
-                if let Some(state) = self.settings_ui.as_mut() {
+                if let Some(state) = self.settings_ui_mut() {
                     state.dirty = true;
                     cx.notify();
                 }
             }
             SettingsUiAction::Cancel => {
-                self.settings_ui = None;
+                self.close_modal_if(ModalKind::SettingsUi, cx);
                 self.focus_list_on_next_render = true;
                 cx.notify();
             }
@@ -14230,7 +14602,7 @@ impl SettingsUiHost for Explorer {
                     show_hidden,
                     show_thumbnails,
                 ) = {
-                    let Some(state) = self.settings_ui.as_ref() else {
+                    let Some(state) = self.settings_ui() else {
                         return;
                     };
                     (
@@ -14278,7 +14650,7 @@ impl SettingsUiHost for Explorer {
                     }
                 }
                 if let Some(message) = error {
-                    if let Some(state) = self.settings_ui.as_mut() {
+                    if let Some(state) = self.settings_ui_mut() {
                         state.error = Some(message.clone());
                     }
                     // The card now renders `state.error` in a shared footer
@@ -14295,7 +14667,7 @@ impl SettingsUiHost for Explorer {
                 let command = normalize_terminal_command(&terminal_raw).unwrap_or_default();
                 if !self.settings.set_terminal_command(&command) {
                     let message = STATUS_TERMINAL_COMMAND_INVALID.to_string();
-                    if let Some(state) = self.settings_ui.as_mut() {
+                    if let Some(state) = self.settings_ui_mut() {
                         state.error = Some(message.clone());
                     }
                     self.status = settings_validation_status(&message);
@@ -14360,7 +14732,7 @@ impl SettingsUiHost for Explorer {
                         true,
                         STATUS_SETTINGS_SAVED.to_string(),
                     );
-                    if let Some(state) = self.settings_ui.as_mut() {
+                    if let Some(state) = self.settings_ui_mut() {
                         state.error = Some(reason.clone());
                     }
                     self.status = reason;
@@ -14381,7 +14753,7 @@ impl SettingsUiHost for Explorer {
                 } else {
                     self.rebuild_view(keep);
                 }
-                self.settings_ui = None;
+                self.close_modal_if(ModalKind::SettingsUi, cx);
                 self.focus_list_on_next_render = true;
                 let success = if theme_changed {
                     format!("{STATUS_THEME_CHANGED_PREFIX}{}", theme_choice_label(theme))
@@ -14781,12 +15153,14 @@ mod tests {
         clear_op_token, clear_rescan_failure_after_successful_read, clear_rescan_failure_status,
         clipboard_all_sources_missing, context_menu_anchor, core_trash_items,
         dialog_footer_hint_for_session, effective_dialog_width, effective_sidebar_width,
-        focus_search_name_key_reaches_dispatch, format_chord, format_selected_at, fuzzy_candidates,
-        fuzzy_score, grid_columns_for_viewport, grid_columns_for_width, help_overrides_line,
+        focus_search_name_key_reaches_dispatch, format_chord, format_open_path_error,
+        format_selected_at, format_trash_all_failed_message, fuzzy_candidates, fuzzy_score,
+        grid_columns_for_viewport, grid_columns_for_width, help_overrides_line,
         icon_button_text_color, install_op_token, internal_drop_paths, join_status_notices,
         keymap_action_name, keymap_bind_caption, keymap_chord_reserved, keymap_limit_status,
         keymap_unbind_caption, kind_color, labeled_display_name, load_error_display_text,
-        middle_click_tab_dir, normalize_terminal_command, op_is_active, parse_chord,
+        middle_click_tab_dir, modal_transition_close_if, modal_transition_open,
+        modal_transition_toggle, normalize_terminal_command, op_is_active, parse_chord,
         parse_keymap_input, pending_rename_index, rank_fuzzy, read_properties_snapshot,
         reconcile_aware_status, redo_exists_status, redo_missing_status, redo_trash_failed_status,
         redo_trash_should_record_undo, reject_drop_destination, remove_keymap_override,
@@ -14806,28 +15180,30 @@ mod tests {
         transfer_log_level, transfer_progress_status, transfer_skip_notice,
         transferable_drop_paths, trash_batch, trash_delete_status, trash_key_action,
         trash_load_error_status, trash_redo_cancelled_status, trash_undo_outcome_status,
-        trash_undo_status, trashed_ids_from_snapshot, undo_exists_status, undo_history_key_closes,
-        undo_missing_status, upsert_keymap_override, validate_cli_dir, version_label,
-        visible_secondary_slots, walked_root_count, AppPalette, CliAction, DebugSettingsOverrides,
-        Explorer, FuzzyCandidate, FuzzySource, KeyAction, KeyBinding, KeyMap, KeymapInput,
+        trash_undo_status, trashed_ids_from_snapshot, try_acquire_thumbnail_slot,
+        undo_exists_status, undo_history_key_closes, undo_missing_status, upsert_keymap_override,
+        validate_cli_dir, version_label, visible_secondary_slots, walked_root_count,
+        wcag_contrast_ratio, AppPalette, CliAction, DebugSettingsOverrides, Explorer,
+        FuzzyCandidate, FuzzySource, KeyAction, KeyBinding, KeyMap, KeymapInput, ModalKind,
         Modifiers, PropertiesErrorReaction, SearchRunStats, SecondarySlot, SettingsTab, SortKey,
-        SourcePresence, TrashKeyAction, UndoAction, ViewLayout, C_BLUE, C_DIM, C_GREEN, C_MUTED,
-        C_RED, C_TEXT, C_YELLOW, ERR_FOLDER_CREATE, GRID_CELL_WIDTH_PX, GRID_GAP_PX,
-        GRID_ROW_PADDING_PX, KEYMAP_FORMAT_HINT, PROGRESS_THROTTLE, SEARCH_GLOBAL_CAP,
-        SECONDARY_SLOT_PRIORITY, SIDEBAR_WIDTH_PX, STATUS_ACCESS_DENIED,
-        STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL,
-        STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH, STATUS_BOOKMARK_LABEL_REASON_LIMIT,
-        STATUS_BOOKMARK_NOT_PERSISTABLE, STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT,
-        STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED, STATUS_CHAR_BUDGET_PER_TIER, STATUS_DROP_EMPTY,
-        STATUS_DROP_NOT_FOUND, STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY,
-        STATUS_ERROR_MARKERS, STATUS_ERROR_PREFIX, STATUS_FILE_NO_NEW_TAB_PREFIX,
-        STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW, STATUS_FUZZY_JUMP_ONLY_DIRECTORY,
-        STATUS_KEYMAP_INVALID_PREFIX, STATUS_KEYMAP_NO_UNBIND_HINT, STATUS_KEYMAP_NO_UNBIND_PREFIX,
-        STATUS_LAST_TAB, STATUS_LOCATION_ONLY_DIRECTORY, STATUS_MAX_TABS_PREFIX,
-        STATUS_MISSING_COUNT_SUFFIX, STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY,
-        STATUS_NOT_FOUND_SUFFIX, STATUS_NO_SELECTION, STATUS_OP_FAILED_SUFFIX,
-        STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_PATH_GONE, STATUS_PREVIEW_ONLY_DIRECTORY,
-        STATUS_PRIORITY, STATUS_PROPERTIES_ONLY_DIRECTORY, STATUS_REDO_EMPTY, STATUS_REDO_FAILED,
+        SourcePresence, ThumbnailSlotGuard, TrashKeyAction, UndoAction, ViewLayout, C_BLUE, C_DIM,
+        C_GREEN, C_MUTED, C_RED, C_TEXT, C_YELLOW, ERR_FOLDER_CREATE, GRID_CELL_WIDTH_PX,
+        GRID_GAP_PX, GRID_ROW_PADDING_PX, KEYMAP_FORMAT_HINT, MAX_CONCURRENT_THUMBNAIL_LOADS,
+        PROGRESS_THROTTLE, SEARCH_GLOBAL_CAP, SECONDARY_SLOT_PRIORITY, SIDEBAR_WIDTH_PX,
+        STATUS_ACCESS_DENIED, STATUS_BOOKMARKS_ONLY_DIRECTORY,
+        STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL, STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH,
+        STATUS_BOOKMARK_LABEL_REASON_LIMIT, STATUS_BOOKMARK_NOT_PERSISTABLE, STATUS_CANCELLED,
+        STATUS_CANCELLING, STATUS_CANCEL_HINT, STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED,
+        STATUS_CHAR_BUDGET_PER_TIER, STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND,
+        STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY, STATUS_ERROR_MARKERS,
+        STATUS_ERROR_PREFIX, STATUS_FILE_NO_NEW_TAB_PREFIX, STATUS_FOLDER_CREATING,
+        STATUS_FOLDER_NO_PREVIEW, STATUS_FUZZY_JUMP_ONLY_DIRECTORY, STATUS_KEYMAP_INVALID_PREFIX,
+        STATUS_KEYMAP_NO_UNBIND_HINT, STATUS_KEYMAP_NO_UNBIND_PREFIX, STATUS_LAST_TAB,
+        STATUS_LOCATION_ONLY_DIRECTORY, STATUS_MAX_TABS_PREFIX, STATUS_MISSING_COUNT_SUFFIX,
+        STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY, STATUS_NOT_FOUND_SUFFIX,
+        STATUS_NO_SELECTION, STATUS_OP_FAILED_SUFFIX, STATUS_PARTIAL_FAILURE_SUFFIX,
+        STATUS_PATH_GONE, STATUS_PREVIEW_ONLY_DIRECTORY, STATUS_PRIORITY,
+        STATUS_PROPERTIES_ONLY_DIRECTORY, STATUS_REDO_EMPTY, STATUS_REDO_FAILED,
         STATUS_REDO_NO_TARGET, STATUS_RESCAN_FAILED, STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED,
         STATUS_SAME_DIRECTORY_NO_MOVE, STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN,
         STATUS_SEARCH_ONLY_DIRECTORY, STATUS_SEARCH_STALE, STATUS_SETTINGS_DISCARDED,
@@ -14869,7 +15245,8 @@ mod tests {
     use crate::trash_view;
     use gpui_kit::component::ThemeMode;
     use std::ffi::OsString;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
     #[test]
@@ -17151,24 +17528,33 @@ mod tests {
     fn f1_help_toggle_runs_after_modal_guards() {
         let source = include_str!("main.rs");
         let toggle = source
-            .find(concat!("self", ".help_open = !", "self", ".help_open"))
+            .find(concat!(
+                "self",
+                ".set_active_modal(Some(ActiveModal::Help), cx);"
+            ))
             .expect("F1 help toggle missing");
-        let guards = [
-            concat!("if self.fuzzy.is_some() {", "\n            match key {"),
-            concat!("if self.help_open {", "\n            // Keyboard scrolling"),
-            concat!(
-                "if self.location.is_some() {",
-                "\n            if key == \"escape\" {"
-            ),
-            "if self.undo_history_open {",
-            "if self.preview.is_some() {",
-            "if self.properties.is_some() {",
-        ];
-        for guard in guards {
-            let pos = source.find(guard).expect("modal guard missing");
+        let modal_dispatch = source
+            .find(concat!(
+                "if let Some(modal_kind) = ",
+                "self.active_modal_kind() {"
+            ))
+            .expect("unified ActiveModal dispatch missing");
+        assert!(
+            modal_dispatch < toggle,
+            "ActiveModal dispatch must consume F1 before the help toggle opens help"
+        );
+        for arm in [
+            "ModalKind::Fuzzy => {",
+            "ModalKind::Help => {",
+            "ModalKind::Location => {",
+            "ModalKind::UndoHistory => {",
+            "ModalKind::Preview => {",
+            "ModalKind::Properties => {",
+        ] {
+            let pos = source.find(arm).expect("modal match arm missing");
             assert!(
                 pos < toggle,
-                "{guard} must consume F1 before the help toggle opens help"
+                "{arm} must consume F1 before the help toggle opens help"
             );
         }
     }
@@ -19773,12 +20159,12 @@ mod tests {
             "a failed Save must not close"
         );
         assert!(
-            !failed_body.contains("self.settings_ui = None"),
+            !failed_body.contains("self.close_modal_if(ModalKind::SettingsUi, cx)"),
             "a failed Save must leave the form open for a retry"
         );
 
         let success_tail = &save[body_end..];
-        assert!(success_tail.contains("self.settings_ui = None;"));
+        assert!(success_tail.contains("self.close_modal_if(ModalKind::SettingsUi, cx);"));
         assert!(
             success_tail.contains("settings_change_affects_list(&snapshot, &self.settings)"),
             "Search must only re-run when the list can actually change"
@@ -19816,13 +20202,13 @@ mod tests {
                 "    fn confirm_terminal_command(&mut self, cx: &mut Context<Self>) {",
                 "    fn set_terminal_command_error(",
                 "self.set_terminal_command_error(&reason, cx);",
-                "self.terminal_command_editor = None;",
+                "self.close_modal_if(ModalKind::TerminalCommandEditor, cx);",
             ),
             (
                 "    fn confirm_keymap(&mut self, cx: &mut Context<Self>) {",
                 "    fn set_keymap_error(",
                 "self.set_keymap_error(&reason, cx);",
-                "self.keymap_editor = None;",
+                "self.close_modal_if(ModalKind::KeymapEditor, cx);",
             ),
         ] {
             let body = source_region(source, start, end);
@@ -20748,7 +21134,10 @@ mod tests {
             "    fn cancel_op(",
             "    /// Paste the internal clipboard",
         );
-        for close in ["self.keymap_editor = None;", "self.settings_ui = None;"] {
+        for close in [
+            "self.close_modal_if(ModalKind::KeymapEditor, cx)",
+            "self.close_modal_if(ModalKind::SettingsUi, cx)",
+        ] {
             assert!(body.contains(close), "cancel_op must run {close}: {body}");
         }
         assert!(
@@ -21843,8 +22232,8 @@ mod tests {
         );
         let keys = source_region(
             source,
-            "        if self.undo_history_open {",
-            "        if self.preview.is_some() {",
+            "                ModalKind::UndoHistory => {",
+            "                ModalKind::Preview => {",
         );
         assert!(
             keys.contains("KeyAction::Undo") && keys.contains("self.undo_last(cx)"),
@@ -21863,13 +22252,13 @@ mod tests {
         let source = include_str!("main.rs");
         let keys = source_region(
             source,
-            "        if self.undo_history_open {",
-            "        if self.preview.is_some() {",
+            "                ModalKind::UndoHistory => {",
+            "                ModalKind::Preview => {",
         );
         let escape = keys.find("if key == \"escape\"").expect("escape guard");
         let cancel = keys.find("self.cancel_op(cx)").expect("op cancel");
         let close = keys
-            .find("self.undo_history_open = false;")
+            .find("self.close_modal_if(ModalKind::UndoHistory, cx);")
             .expect("overlay dismiss");
         assert!(cancel < close, "cancel must be checked before dismissal");
         assert!(
@@ -21904,8 +22293,8 @@ mod tests {
         let source = include_str!("main.rs");
         let guard = source_region(
             source,
-            "        if self.undo_history_open {",
-            "        if self.preview.is_some() {",
+            "                ModalKind::UndoHistory => {",
+            "                ModalKind::Preview => {",
         );
         assert!(
             guard.contains("undo_history_key_closes(action)"),
@@ -22066,10 +22455,10 @@ mod tests {
             keys.find(marker)
                 .unwrap_or_else(|| panic!("missing layered guard: {marker}"))
         };
-        assert!(position("if self.settings_ui.is_some()") < position("if self.fuzzy.is_some()"));
-        assert!(position("if self.fuzzy.is_some()") < position("if self.undo_history_open"));
-        assert!(position("if self.undo_history_open") < position("if self.preview.is_some()"));
-        assert!(position("if self.preview.is_some()") < position("if key == \"f1\""));
+        assert!(position("ModalKind::SettingsUi => {") < position("ModalKind::Fuzzy => {"));
+        assert!(position("ModalKind::Fuzzy => {") < position("ModalKind::UndoHistory => {"));
+        assert!(position("ModalKind::UndoHistory => {") < position("ModalKind::Preview => {"));
+        assert!(position("ModalKind::Preview => {") < position("if key == \"f1\""));
         assert!(
             position("if key == \"f1\"") < position("if self.dir_name_filter_focused(window, cx)")
         );
@@ -23634,5 +24023,183 @@ mod tests {
             KeyMap::default_keymap().resolve("l", true, true, false),
             KeyAction::FocusSidebar
         );
+    }
+
+    #[test]
+    fn active_modal_transitions_are_mutually_exclusive() {
+        let mut active: Option<ModalKind> = None;
+        assert_eq!(modal_transition_open(&mut active, ModalKind::Help), None);
+        assert_eq!(active, Some(ModalKind::Help));
+
+        // Opening another modal replaces (closes) the previous one exclusively.
+        assert_eq!(
+            modal_transition_open(&mut active, ModalKind::SettingsUi),
+            Some(ModalKind::Help)
+        );
+        assert_eq!(active, Some(ModalKind::SettingsUi));
+
+        // Closing a non-matching modal leaves the current modal intact.
+        assert!(!modal_transition_close_if(&mut active, ModalKind::Help));
+        assert_eq!(active, Some(ModalKind::SettingsUi));
+
+        // Closing the matching modal clears it.
+        assert!(modal_transition_close_if(
+            &mut active,
+            ModalKind::SettingsUi
+        ));
+        assert_eq!(active, None);
+
+        // Toggle opens when absent or different, and closes when matching.
+        assert!(modal_transition_toggle(&mut active, ModalKind::UndoHistory));
+        assert_eq!(active, Some(ModalKind::UndoHistory));
+        assert!(!modal_transition_toggle(
+            &mut active,
+            ModalKind::UndoHistory
+        ));
+        assert_eq!(active, None);
+        assert!(modal_transition_toggle(&mut active, ModalKind::Help));
+        assert!(modal_transition_toggle(&mut active, ModalKind::UndoHistory));
+        assert_eq!(active, Some(ModalKind::UndoHistory));
+    }
+
+    #[test]
+    fn thumbnail_slot_cap_limits_concurrent_loads_and_releases_on_drop() {
+        let inflight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut guards = Vec::new();
+        for _ in 0..MAX_CONCURRENT_THUMBNAIL_LOADS {
+            assert!(try_acquire_thumbnail_slot(
+                &inflight,
+                MAX_CONCURRENT_THUMBNAIL_LOADS
+            ));
+            guards.push(ThumbnailSlotGuard(inflight.clone()));
+        }
+        // Further loads are rejected while all slots are busy.
+        assert!(!try_acquire_thumbnail_slot(
+            &inflight,
+            MAX_CONCURRENT_THUMBNAIL_LOADS
+        ));
+        assert_eq!(
+            inflight.load(std::sync::atomic::Ordering::Acquire),
+            MAX_CONCURRENT_THUMBNAIL_LOADS
+        );
+        // Dropping one guard frees one slot.
+        guards.pop();
+        assert_eq!(
+            inflight.load(std::sync::atomic::Ordering::Acquire),
+            MAX_CONCURRENT_THUMBNAIL_LOADS - 1
+        );
+        assert!(try_acquire_thumbnail_slot(
+            &inflight,
+            MAX_CONCURRENT_THUMBNAIL_LOADS
+        ));
+        guards.push(ThumbnailSlotGuard(inflight.clone()));
+        drop(guards);
+        assert_eq!(inflight.load(std::sync::atomic::Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn app_palettes_meet_wcag_aa_contrast_on_all_surfaces() {
+        const WCAG_AA_NORMAL_TEXT: f64 = 4.5;
+        for (theme_name, palette) in [("dark", AppPalette::dark()), ("light", AppPalette::light())]
+        {
+            let backgrounds = [
+                ("base", palette.base),
+                ("mantle", palette.mantle),
+                ("surface", palette.surface),
+                ("overlay", palette.overlay),
+            ];
+            let foregrounds = [
+                ("text", palette.text),
+                ("subtext", palette.subtext),
+                ("muted", palette.muted),
+                ("dim", palette.dim),
+                ("blue", palette.blue),
+                ("green", palette.green),
+                ("yellow", palette.yellow),
+                ("red", palette.red),
+                ("mauve", palette.mauve),
+                ("teal", palette.teal),
+                ("lavender", palette.lavender),
+            ];
+            for (bg_name, bg) in backgrounds {
+                for (fg_name, fg) in foregrounds {
+                    let ratio = wcag_contrast_ratio(fg, bg);
+                    assert!(
+                        ratio >= WCAG_AA_NORMAL_TEXT,
+                        "{theme_name} palette {fg_name} (#{fg:06x}) on {bg_name} (#{bg:06x}) has contrast {ratio:.2}:1 (< {WCAG_AA_NORMAL_TEXT}:1)"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn trash_all_failed_message_includes_failure_count_and_error_classification() {
+        let failures = vec![
+            (PathBuf::from("/tmp/a.txt"), "permission denied".to_string()),
+            (PathBuf::from("/tmp/b.txt"), "busy".to_string()),
+        ];
+        let message = format_trash_all_failed_message(&failures);
+        assert!(
+            message.contains("2 件失敗"),
+            "missing failure count: {message}"
+        );
+        assert!(
+            message.contains("permission denied"),
+            "missing detail: {message}"
+        );
+        assert_eq!(status_color(&message), C_RED);
+
+        let empty_detail = vec![(PathBuf::from("/tmp/c.txt"), String::new())];
+        let no_detail = format_trash_all_failed_message(&empty_detail);
+        assert!(no_detail.contains("1 件失敗"), "missing count: {no_detail}");
+        assert_eq!(status_color(&no_detail), C_RED);
+    }
+
+    #[test]
+    fn open_path_error_formatting_classifies_not_found_and_permission_denied() {
+        let path = Path::new("/tmp/secret.txt");
+        let not_found = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+        let msg_nf = format_open_path_error(path, &not_found);
+        assert!(msg_nf.contains(STATUS_PATH_GONE));
+        assert_eq!(status_color(&msg_nf), C_RED);
+
+        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        let msg_pd = format_open_path_error(path, &denied);
+        assert!(msg_pd.contains(STATUS_ACCESS_DENIED));
+        assert_eq!(status_color(&msg_pd), C_RED);
+    }
+
+    #[test]
+    fn thumbnail_completion_action_notifies_on_generation_mismatch_when_enabled() {
+        use super::{thumbnail_completion_action, ThumbnailCompletionAction};
+        assert_eq!(
+            thumbnail_completion_action(5, 5, true),
+            ThumbnailCompletionAction::ApplyAndNotify
+        );
+        // After a directory switch (generation bumped) with thumbnails still
+        // enabled, releasing a worker slot must still schedule a redraw so
+        // waiting new-directory rows can acquire the freed slot.
+        assert_eq!(
+            thumbnail_completion_action(5, 6, true),
+            ThumbnailCompletionAction::DiscardAndNotify
+        );
+        // When thumbnails were disabled, stale tasks discard silently.
+        assert_eq!(
+            thumbnail_completion_action(5, 6, false),
+            ThumbnailCompletionAction::DiscardSilent
+        );
+    }
+
+    #[test]
+    fn set_active_modal_invalidates_props_read_unless_installing_properties() {
+        use super::{should_invalidate_props_read, ModalKind};
+        assert!(!should_invalidate_props_read(Some(ModalKind::Properties)));
+        assert!(should_invalidate_props_read(None));
+        assert!(should_invalidate_props_read(Some(ModalKind::Help)));
+        assert!(should_invalidate_props_read(Some(ModalKind::Preview)));
+        assert!(should_invalidate_props_read(Some(ModalKind::Renaming)));
+        assert!(should_invalidate_props_read(Some(ModalKind::Fuzzy)));
+        assert!(should_invalidate_props_read(Some(ModalKind::SettingsUi)));
     }
 }

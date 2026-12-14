@@ -383,18 +383,39 @@ impl SettingsUiState {
         true
     }
 
+    /// Whether any text input in the settings dialog currently has an active
+    /// IME composition (marked text).
+    pub fn is_composing(&self, cx: &App) -> bool {
+        [&self.search_input, &self.keymap_input, &self.terminal_input]
+            .into_iter()
+            .any(|input| input.read(cx).is_composing())
+    }
+
     /// Resolve what `Enter` should trigger in the settings dialog based on
-    /// current focus (`cancel_focus`) and `read_only` mode.
-    pub fn enter_action(&self, window: &Window) -> Option<SettingsUiAction> {
-        settings_enter_action(self.cancel_focus.is_focused(window), self.read_only)
+    /// current focus (`cancel_focus`), `read_only` mode, and IME composition.
+    pub fn enter_action(&self, window: &Window, cx: &App) -> Option<SettingsUiAction> {
+        settings_enter_action(
+            self.cancel_focus.is_focused(window),
+            self.read_only,
+            self.is_composing(cx),
+        )
     }
 }
 
 /// Decide what `Enter` should do in the settings dialog.
 ///
-/// When the Cancel button owns focus, `Enter` cancels rather than saving.
-/// In a read-only session, `Enter` never triggers `Save`.
-pub fn settings_enter_action(cancel_focused: bool, read_only: bool) -> Option<SettingsUiAction> {
+/// While an IME composition is active, `Enter` confirms the composition text
+/// rather than submitting or cancelling the dialog. When the Cancel button owns
+/// focus, `Enter` cancels rather than saving. In a read-only session, `Enter`
+/// never triggers `Save`.
+pub fn settings_enter_action(
+    cancel_focused: bool,
+    read_only: bool,
+    ime_composing: bool,
+) -> Option<SettingsUiAction> {
+    if ime_composing {
+        return None;
+    }
     if cancel_focused {
         Some(SettingsUiAction::Cancel)
     } else if read_only {
@@ -2561,18 +2582,23 @@ mod tests {
     #[test]
     fn settings_enter_action_respects_cancel_focus_and_read_only() {
         assert_eq!(
-            super::settings_enter_action(false, false),
+            super::settings_enter_action(false, false, false),
             Some(SettingsUiAction::Save)
         );
         assert_eq!(
-            super::settings_enter_action(true, false),
+            super::settings_enter_action(true, false, false),
             Some(SettingsUiAction::Cancel)
         );
         assert_eq!(
-            super::settings_enter_action(true, true),
+            super::settings_enter_action(true, true, false),
             Some(SettingsUiAction::Cancel)
         );
-        assert_eq!(super::settings_enter_action(false, true), None);
+        assert_eq!(super::settings_enter_action(false, true, false), None);
+        // While IME composition is active, Enter must never trigger Save or Cancel.
+        assert_eq!(super::settings_enter_action(false, false, true), None);
+        assert_eq!(super::settings_enter_action(true, false, true), None);
+        assert_eq!(super::settings_enter_action(true, true, true), None);
+        assert_eq!(super::settings_enter_action(false, true, true), None);
     }
 
     #[test]
