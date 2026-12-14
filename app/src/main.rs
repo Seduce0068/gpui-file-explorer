@@ -25,6 +25,7 @@ mod preview;
 mod reconcile;
 mod search;
 mod settings;
+mod settings_status;
 mod settings_ui;
 mod strings;
 mod system_icons;
@@ -57,8 +58,22 @@ use crate::icons::{icon_for_entry, kind_for_entry};
 use crate::mounts::MountPoint;
 use crate::places::{build_places, sidebar_destinations, Place};
 use crate::settings::{
-    next_theme_choice, resolve_theme, Settings, SettingsSaveError, TabSession, ThemeChoice,
-    ViewLayout, WindowBoundsState, MAX_KEYMAP_OVERRIDES, MAX_TABS,
+    next_theme_choice, resolve_theme, Settings, TabSession, ThemeChoice, ViewLayout,
+    WindowBoundsState, MAX_TABS,
+};
+use crate::settings_status::{
+    dialog_footer_hint_for_session, keymap_bind_caption, keymap_limit_status,
+    keymap_unbind_caption, saved_search_caption, saved_search_save_status, set_view_status,
+    settings_change_affects_list, settings_discard_status, settings_editor_write_failure_reason,
+    settings_read_only_status, settings_reconciled_after_save, settings_reset_status,
+    settings_restoring_preview_fields, settings_restoring_recent_search,
+    settings_theme_resync_needed, settings_validation_status, settings_write_needs_rollback,
+    settings_write_status, startup_save_failure_status, theme_choice_label,
+};
+#[cfg(test)]
+use crate::settings_status::{
+    settings_changed_on_disk_status, settings_save_error_status, settings_save_status,
+    settings_with_live_save_error,
 };
 use crate::system_icons::SystemIconResolver;
 use crate::tabs::{Tab, Tabs};
@@ -557,321 +572,6 @@ fn walked_search_roots(roots: &[PathBuf], stats: SearchRunStats) -> &[PathBuf] {
     &roots[..walked_root_count(stats, roots.len()).min(roots.len())]
 }
 
-/// Short status label for a theme preference. Both theme entry points (the
-/// Alt+Shift+T toggle and the settings overlay Save) use it so a switch is
-/// reported identically (G07).
-fn theme_choice_label(choice: ThemeChoice) -> &'static str {
-    match choice {
-        ThemeChoice::Light => THEME_LABEL_LIGHT,
-        ThemeChoice::Dark => THEME_LABEL_DARK,
-        ThemeChoice::System => THEME_LABEL_SYSTEM,
-    }
-}
-
-/// Caption of a saved-search chip. The name comes first so the list can be
-/// scanned quickly, with the saved query shown for confirmation (F6-49).
-fn saved_search_caption(name: &str, query: &str) -> String {
-    format!("{name}: {query}")
-}
-
-/// Status shown after a saved-search save click. Rejected saves are reported
-/// explicitly so a click is never silently ignored (F6-49).
-fn saved_search_save_status(name: &str, stored: bool) -> String {
-    if stored {
-        format!("検索を保存しました: {name}")
-    } else {
-        // 空の名前／検索語は呼び出し側で別メッセージとして扱われるため、ここ
-        // は保存件数の上限に達した場合の案内とする（F6-49 / R04）。
-        format!("{STATUS_SAVED_SEARCH_SAVE_FAILED_PREFIX}{name}{STATUS_SAVED_SEARCH_CAP_HINT}")
-    }
-}
-
-/// Status-bar copy of a settings-card validation error. The card footer already
-/// paints the raw message red; the status bar needs the error prefix to get the
-/// same treatment from `status_color`. Keeping this composition in one pure
-/// function lets the regression test exercise the handler's actual message
-/// instead of rebuilding the prefix by hand (G13).
-fn settings_validation_status(message: &str) -> String {
-    format!("{STATUS_ERROR_PREFIX}{message}")
-}
-
-/// Status shown when Esc / backdrop dismissal drops unsaved settings edits.
-/// A clean form needs no notice; only a dirty one loses work (H03).
-fn settings_discard_status(dirty: bool) -> Option<&'static str> {
-    dirty.then_some(STATUS_SETTINGS_DISCARDED)
-}
-
-/// Caption for the keymap dialog's `bind` command. Kept pure so the chord in
-/// the success notice can be regression-tested against the canonical form that
-/// `upsert_keymap_override` persists and F1 help displays (N06).
-fn keymap_bind_caption(action: &str, chord: &str) -> String {
-    format!(
-        "キーマップを設定しました: {action} → {}",
-        canonical_chord(chord)
-    )
-}
-
-/// Caption for the keymap dialog's `unbind` command. Kept pure so the no-op
-/// branch (K02) can be regression-tested without a GPUI `Context`.
-fn keymap_unbind_caption(removed: bool, action: &str) -> String {
-    if removed {
-        format!("キーマップを解除しました: {action}")
-    } else {
-        format!("{STATUS_KEYMAP_NO_UNBIND_PREFIX}{action}{STATUS_KEYMAP_NO_UNBIND_HINT}")
-    }
-}
-
-/// Keymap override limit notice (V04). Both the Alt+K dialog and the settings
-/// card hit this cap, so the dynamic count is composed in one place only.
-fn keymap_limit_status() -> String {
-    format!("{STATUS_KEYMAP_LIMIT_PREFIX}{MAX_KEYMAP_OVERRIDES}{STATUS_KEYMAP_LIMIT_SUFFIX}")
-}
-
-/// Choose the status to show after a settings write (Bug L01). The caller's
-/// success message is used only when the write succeeded; otherwise the
-/// dedicated save-failure status wins, even when the UI action itself worked.
-fn settings_save_status(saved: bool, success: String) -> String {
-    if saved {
-        success
-    } else {
-        STATUS_SETTINGS_SAVE_FAILED.to_string()
-    }
-}
-
-/// Pure mapping from a save error to an accurate user-facing notice (U03).
-fn settings_save_error_status(error: Option<SettingsSaveError>) -> Option<String> {
-    match error {
-        Some(SettingsSaveError::TooLarge) => Some(STATUS_SETTINGS_SAVE_TOO_LARGE.to_string()),
-        Some(SettingsSaveError::Locked) => Some(STATUS_SETTINGS_SAVE_LOCKED.to_string()),
-        Some(SettingsSaveError::Io) | None => None,
-    }
-}
-
-/// BF04: `ChangedOnDisk` is represented as a downcastable `Io` payload so the
-/// exhaustive match above stays intact, but the user must see why the write
-/// was rejected and how to recover.
-fn settings_changed_on_disk_status(settings: &Settings) -> Option<String> {
-    settings
-        .changed_on_disk
-        .get()
-        .then(|| STATUS_SETTINGS_SAVE_CHANGED_ON_DISK.to_string())
-}
-
-/// Start-up writes call `save_settings()` before any status bar is live, so the
-/// failure must be turned into a notice here (V01). Use the concrete reason
-/// recorded in `settings.last_save_error` when there is one; only fall back to
-/// the generic notice for plain I/O failures / unknown causes.
-fn startup_save_failure_status(settings: &Settings) -> String {
-    settings_changed_on_disk_status(settings)
-        .or_else(|| settings_save_error_status(settings.last_save_error.get()))
-        .unwrap_or_else(|| STATUS_SETTINGS_SAVE_FAILED.to_string())
-}
-
-/// Read-only notice shared by startup and every skipped write (W08). When a
-/// corrupt/unsupported settings file was rejected, `load_error` holds the
-/// concrete reason; showing only the generic notice hides why the file is
-/// read-only and what the user can do about it (F6-36: 理由 + 復帰導線).
-fn settings_read_only_status(settings: &Settings) -> String {
-    match settings.load_error.as_deref() {
-        Some(reason) if !reason.is_empty() => {
-            format!("{STATUS_SETTINGS_READ_ONLY}: {reason}{STATUS_SETTINGS_READ_ONLY_HINT}")
-        }
-        _ => STATUS_SETTINGS_READ_ONLY.to_string(),
-    }
-}
-
-/// AT01: Alt+T / Alt+K のダイアログ脚文をセッションに応じて選ぶ。
-/// 読み取り専用では `save_settings()` がディスクへ書き込まないため、
-/// 「Enter で保存」を含まない専用文言を表示する。ダイアログ自体は
-/// 従来どおり開ける（確定操作は入力内容の確認に使える）。
-fn dialog_footer_hint_for_session(read_only: bool) -> &'static str {
-    if read_only {
-        DIALOG_FOOTER_HINT_READ_ONLY
-    } else {
-        DIALOG_FOOTER_HINT
-    }
-}
-
-/// Status shown after a settings write, accounting for skipped writes (F04).
-/// `save()` returns `true` for read-only / ephemeral sessions even though no
-/// file was written, so those sessions must get the dedicated read-only notice
-/// instead of the caller's success message — the same behaviour the settings
-/// overlay already had. Rollback is still decided by the raw `saved` flag: a
-/// skipped write keeps the in-memory preview for the current session.
-///
-/// `attempted` tells whether `save()` was actually called. No-op callers (an
-/// unchanged label, a rejected saved-search add, …) never reach `save()`, so
-/// there is nothing to skip: their own rejection message must survive instead
-/// of being masked by `STATUS_SETTINGS_READ_ONLY` (I02).
-fn settings_write_status(
-    settings: &Settings,
-    saved: bool,
-    attempted: bool,
-    success: String,
-) -> String {
-    if !attempted {
-        return success;
-    }
-    if settings.write_was_skipped() {
-        settings_read_only_status(settings)
-    } else if !saved {
-        // U03: prefer the concrete reason recorded by `save_with_reason`.
-        settings_changed_on_disk_status(settings)
-            .or_else(|| settings_save_error_status(settings.last_save_error.get()))
-            .unwrap_or_else(|| settings_save_status(saved, success))
-    } else {
-        settings_save_status(saved, success)
-    }
-}
-
-/// AW11: the startup notice naming the backup path survives in
-/// `Settings::settings_reset_notice`, but the status bar moves on with the
-/// first user action. Expose the same notice to the settings dialog so the
-/// backup location stays inspectable for the whole session.
-fn settings_reset_status(settings: &Settings) -> Option<String> {
-    settings
-        .settings_reset_notice
-        .clone()
-        .filter(|notice| !notice.is_empty())
-}
-
-/// Status shown after a view switch. Only a real write reports the switch; a
-/// skipped (read-only / ephemeral) write shows the read-only notice and a failed
-/// write shows the save-failure notice, so `set_view` never silently drops the
-/// outcome of `save_settings` (H05/H14/H15).
-fn set_view_status(settings: &Settings, saved: bool, mode: ViewLayout) -> String {
-    let success = match mode {
-        ViewLayout::Details => "詳細リストに切り替えました".to_string(),
-        ViewLayout::Icons => "アイコングリッドに切り替えました".to_string(),
-    };
-    settings_write_status(settings, saved, true, success)
-}
-
-/// Pure rollback decision shared by the seven write paths that preview settings
-/// in memory before persisting them (the settings overlay Save, the terminal
-/// command dialog, the keymap dialog, `toggle_theme`, `set_sort`,
-/// `toggle_hidden` and `set_view`). A failed write leaves disk at the old
-/// values, so the previewed in-memory values must be discarded to keep both in
-/// sync (D13/H01).
-fn settings_write_needs_rollback(saved: bool) -> bool {
-    !saved
-}
-
-/// AZ04: reason shown inside a settings editor dialog (Alt+T / Alt+K) when the
-/// write failed. `rollback_settings` puts the persisted value back in memory,
-/// so closing the dialog would throw away the user's input with no way to
-/// retry: the caller keeps it open and copies this text into its `error` slot.
-/// Pure so the exact reason (concrete `last_save_error` first, generic notice
-/// as fallback) can be pinned without a GPUI `Context`.
-fn settings_editor_write_failure_reason(settings: &Settings, saved: bool) -> String {
-    settings_write_status(
-        settings,
-        saved,
-        true,
-        STATUS_SETTINGS_SAVE_FAILED.to_string(),
-    )
-}
-
-/// AX19: whether a settings Save changed something that affects the visible
-/// list (its entry set, ordering or columns). Pure so it can be tested without
-/// a GPUI `Context`; a theme / keymap / terminal-command-only change must not
-/// re-run the search query (which would also issue a second, unchecked save).
-fn settings_change_affects_list(before: &Settings, after: &Settings) -> bool {
-    before.sort != after.sort
-        || before.column_prefs != after.column_prefs
-        || before.show_hidden != after.show_hidden
-        || before.show_thumbnails != after.show_thumbnails
-        || before.view != after.view
-}
-
-/// Restore settings from `snapshot` while keeping the **live-only** state that
-/// the just-failed `save_with_reason()` recorded (AW02). Live-only means:
-/// `last_save_error` / `changed_on_disk` Cells and `load_fingerprint`. All
-/// three are `#[serde(skip)]` and excluded from `PartialEq`; none describes a
-/// persisted preference, so carrying them across is consistent with the
-/// contract that every persisted/previewed field still comes from `snapshot`.
-///
-/// - The two Cells keep the specific ChangedOnDisk / TooLarge / Locked notice
-///   from degrading to a generic save-failure message (R2/BG01).
-/// - `load_fingerprint` must be the *pre-reload* baseline, not the fresh one a
-///   re-read `Settings::load()` carries. Adopting the fresh fingerprint would
-///   treat another instance's write as our own and let a later save silently
-///   overwrite it — i.e. remove the lost-update guard (R2/BJ06). Recovery from
-///   a refused save is a restart, so the stale baseline is deliberate: every
-///   later save keeps conflicting until the view is recreated.
-fn settings_with_live_save_error(mut snapshot: Settings, live: &Settings) -> Settings {
-    snapshot.last_save_error.set(live.last_save_error.get());
-    snapshot.changed_on_disk.set(live.changed_on_disk.get());
-    snapshot.load_fingerprint = live.load_fingerprint.clone();
-    snapshot
-}
-
-/// R2/BJ07: restore **only** the fields the seven preview-then-write paths
-/// mutate, leaving every disk-synced field (bookmarks, saved searches,
-/// `last_dir` / `recent_dirs`, tabs, window sessions, …) at the value the
-/// refused-save re-read put in `live` (BI02/BH13). Restoring the whole snapshot
-/// here would undo that disk sync with the stale pre-preview values, and — via
-/// [`settings_with_live_save_error`] — would also resurrect the old fingerprint
-/// if it were ever re-captured. Everything else, including the live-only
-/// Cells / fingerprint, is inherited from `live` by the shared helper.
-fn settings_restoring_preview_fields(snapshot: &Settings, live: &Settings) -> Settings {
-    let mut restored = live.clone();
-    restored.theme = snapshot.theme;
-    restored.theme_choice = snapshot.theme_choice;
-    restored.view = snapshot.view;
-    restored.show_hidden = snapshot.show_hidden;
-    restored.show_thumbnails = snapshot.show_thumbnails;
-    restored.sort = snapshot.sort;
-    restored.column_prefs = snapshot.column_prefs.clone();
-    restored.keymap = snapshot.keymap.clone();
-    restored.terminal_command = snapshot.terminal_command.clone();
-    settings_with_live_save_error(restored, live)
-}
-
-/// BK01: restore **only** `recent_searches` — the sole field
-/// [`Settings::record_search`] mutates — after a refused search-history write.
-/// Every other field (bookmarks, saved searches, `last_dir` / `recent_dirs`,
-/// tabs, window sessions, …) stays at the value the refused-save re-read put
-/// in `live` (BI02/BH13/BJ07). Restoring the whole pre-`record_search` snapshot
-/// here would rewind that disk sync with stale preview values. The live-only
-/// Cells / fingerprint are carried across by the shared helper.
-fn settings_restoring_recent_search(snapshot: &Settings, live: &Settings) -> Settings {
-    let mut restored = live.clone();
-    restored.recent_searches = snapshot.recent_searches.clone();
-    settings_with_live_save_error(restored, live)
-}
-
-/// R2/BK06: whether a refused-save re-read changed derived theme state that
-/// [`Explorer::save_settings`] cannot re-apply itself (it has no GPUI
-/// `Context`). A palette mismatch catches a resolved-mode change; the
-/// `follow_system` comparison is also required because `Dark -> System` at the
-/// same resolved mode leaves the palette unchanged while GPUI must switch from
-/// a pinned `Theme::change` to `Theme::sync_system_appearance` (and vice versa).
-fn settings_theme_resync_needed(
-    live_palette: &AppPalette,
-    live_choice: ThemeChoice,
-    disk: &Settings,
-) -> bool {
-    live_palette != &AppPalette::for_mode(disk.theme)
-        || (live_choice == ThemeChoice::System) != (disk.theme_choice == ThemeChoice::System)
-}
-
-/// BH13: restore the in-memory settings from the persisted file after a real
-/// write refusal. `disk` is freshly read from the settings file (see
-/// [`Explorer::save_settings`]); previewed fields such as bookmarks, saved
-/// searches, `last_dir` / `recent_dirs` and tabs must come from it, otherwise
-/// a ChangedOnDisk refusal leaves them in memory and a restart loses them.
-/// Only the live-only state (failure Cells and the **pre-reload** fingerprint)
-/// is carried over: the Cells keep the concrete reason in the status bar
-/// (AW02 / R2-BG01) and the stale fingerprint keeps the lost-update guard
-/// active until the view is restarted (R2/BJ06).
-///
-/// Pure over `Settings` values so a regression test can assert that the
-/// previewed values actually return to the disk values without a GPUI context.
-fn settings_reconciled_after_save(disk: Settings, live: &Settings) -> Settings {
-    settings_with_live_save_error(disk, live)
-}
-
 /// Missing-target refusal for a rename redo, symmetric to
 /// [`undo_missing_status`] but classified as a redo failure. Keeping it pure
 /// lets the pre-flight wording (and its red colour) be regression-tested
@@ -1316,28 +1016,26 @@ fn empty_state_message(
 }
 
 use crate::strings::{
-    DIALOG_FOOTER_DELETE_SUFFIX, DIALOG_FOOTER_HINT, DIALOG_FOOTER_HINT_READ_ONLY,
-    EMPTY_AREA_MENU_NEW_FOLDER, EMPTY_AREA_MENU_RELOAD, EMPTY_DIRECTORY, EMPTY_FILTERED,
-    EMPTY_SEARCH, EMPTY_TRASH, ERR_FOLDER_CREATE, FUZZY_JUMP_LABEL, FUZZY_JUMP_OVERLAY_FOOTER_HINT,
-    HELP_SECTIONS, KEYMAP_DIALOG_FOOTER_GUIDANCE, KEYMAP_FORMAT_HINT, KEYMAP_INPUT_HINT,
-    LABEL_CANCEL, LOADING, LOAD_ERROR_HINT_DIRECTORY, LOAD_ERROR_HINT_SEARCH,
-    LOAD_ERROR_HINT_TRASH, LOAD_ERROR_NOT_FOUND_DISPLAY, LOAD_ERROR_PERMISSION_DISPLAY,
-    OP_DIRS_SUFFIX, OP_DONE_SUFFIX, OP_FILES_SUFFIX, OP_SKIPPED_SUFFIX, PARENT_FOLDER_LABEL,
-    PREVIEW_OVERLAY_FOOTER_HINT, RELOAD_WORD, SEARCH_IN_PROGRESS_LABEL, SEARCH_SOURCE_LABEL_PREFIX,
-    SEARCH_SUMMARY_LIMIT_PREFIX, SEARCH_SUMMARY_LIMIT_SUFFIX, SEARCH_SUMMARY_NON_UTF8_PREFIX,
-    SEARCH_SUMMARY_NON_UTF8_SUFFIX, SEARCH_SUMMARY_SKIPPED_LARGE_PREFIX,
-    SEARCH_SUMMARY_SKIPPED_LARGE_SUFFIX, STATUS_ACCESS_DENIED, STATUS_BOOKMARKS_ONLY_DIRECTORY,
-    STATUS_BOOKMARK_LABEL_NOT_SET_PREFIX, STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL,
-    STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH, STATUS_BOOKMARK_LABEL_REASON_LIMIT,
-    STATUS_BOOKMARK_LABEL_SET_FAILED_PREFIX, STATUS_BOOKMARK_NOT_PERSISTABLE, STATUS_CANCELLED,
-    STATUS_CANCELLING, STATUS_CANCEL_HINT, STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED,
-    STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND, STATUS_DROP_NO_DESTINATION,
-    STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY, STATUS_ERROR_PREFIX,
-    STATUS_FILE_NO_NEW_TAB_PREFIX, STATUS_FOLDER_CREATED, STATUS_FOLDER_CREATED_ELSEWHERE_HINT,
-    STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW, STATUS_FUZZY_JUMP_ONLY_DIRECTORY,
-    STATUS_INVALID_CLI_DIR, STATUS_KEYMAP_FORMAT_INVALID, STATUS_KEYMAP_INVALID_PREFIX,
-    STATUS_KEYMAP_LIMIT_PREFIX, STATUS_KEYMAP_LIMIT_SUFFIX, STATUS_KEYMAP_NO_UNBIND_HINT,
-    STATUS_KEYMAP_NO_UNBIND_PREFIX, STATUS_LAST_TAB, STATUS_LOCATION_ONLY_DIRECTORY,
+    DIALOG_FOOTER_DELETE_SUFFIX, DIALOG_FOOTER_HINT, EMPTY_AREA_MENU_NEW_FOLDER,
+    EMPTY_AREA_MENU_RELOAD, EMPTY_DIRECTORY, EMPTY_FILTERED, EMPTY_SEARCH, EMPTY_TRASH,
+    ERR_FOLDER_CREATE, FUZZY_JUMP_LABEL, FUZZY_JUMP_OVERLAY_FOOTER_HINT, HELP_SECTIONS,
+    KEYMAP_DIALOG_FOOTER_GUIDANCE, KEYMAP_FORMAT_HINT, KEYMAP_INPUT_HINT, LABEL_CANCEL, LOADING,
+    LOAD_ERROR_HINT_DIRECTORY, LOAD_ERROR_HINT_SEARCH, LOAD_ERROR_HINT_TRASH,
+    LOAD_ERROR_NOT_FOUND_DISPLAY, LOAD_ERROR_PERMISSION_DISPLAY, OP_DIRS_SUFFIX, OP_DONE_SUFFIX,
+    OP_FILES_SUFFIX, OP_SKIPPED_SUFFIX, PARENT_FOLDER_LABEL, PREVIEW_OVERLAY_FOOTER_HINT,
+    RELOAD_WORD, SEARCH_IN_PROGRESS_LABEL, SEARCH_SOURCE_LABEL_PREFIX, SEARCH_SUMMARY_LIMIT_PREFIX,
+    SEARCH_SUMMARY_LIMIT_SUFFIX, SEARCH_SUMMARY_NON_UTF8_PREFIX, SEARCH_SUMMARY_NON_UTF8_SUFFIX,
+    SEARCH_SUMMARY_SKIPPED_LARGE_PREFIX, SEARCH_SUMMARY_SKIPPED_LARGE_SUFFIX, STATUS_ACCESS_DENIED,
+    STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_BOOKMARK_LABEL_NOT_SET_PREFIX,
+    STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL, STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH,
+    STATUS_BOOKMARK_LABEL_REASON_LIMIT, STATUS_BOOKMARK_LABEL_SET_FAILED_PREFIX,
+    STATUS_BOOKMARK_NOT_PERSISTABLE, STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT,
+    STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED, STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND,
+    STATUS_DROP_NO_DESTINATION, STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY,
+    STATUS_ERROR_PREFIX, STATUS_FILE_NO_NEW_TAB_PREFIX, STATUS_FOLDER_CREATED,
+    STATUS_FOLDER_CREATED_ELSEWHERE_HINT, STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW,
+    STATUS_FUZZY_JUMP_ONLY_DIRECTORY, STATUS_INVALID_CLI_DIR, STATUS_KEYMAP_FORMAT_INVALID,
+    STATUS_KEYMAP_INVALID_PREFIX, STATUS_LAST_TAB, STATUS_LOCATION_ONLY_DIRECTORY,
     STATUS_MAX_TABS_PREFIX, STATUS_MAX_TABS_SUFFIX, STATUS_MISSING_COUNT_SUFFIX,
     STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY, STATUS_NOT_FOUND_SUFFIX,
     STATUS_NO_CLIPBOARD, STATUS_NO_SELECTION, STATUS_OPENED_DEFAULT_SUFFIX,
@@ -1347,31 +1045,31 @@ use crate::strings::{
     STATUS_REDO_EMPTY, STATUS_REDO_FAILED, STATUS_REDO_NO_TARGET, STATUS_RENAME_EXISTS_PREFIX,
     STATUS_RENAME_FAILED, STATUS_RENAME_NO_PARENT, STATUS_RENAME_SAVED_PREFIX,
     STATUS_RESCAN_FAILED, STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED, STATUS_REVEALED_PREFIX,
-    STATUS_SAME_DIRECTORY_NO_MOVE, STATUS_SAVED_SEARCH_CAP_HINT, STATUS_SAVED_SEARCH_NAME_REQUIRED,
-    STATUS_SAVED_SEARCH_QUERY_REQUIRED, STATUS_SAVED_SEARCH_SAVE_FAILED_PREFIX,
-    STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN, STATUS_SEARCH_ONLY_DIRECTORY,
-    STATUS_SEARCH_PROMPT, STATUS_SEARCH_STALE, STATUS_SETTINGS_DISCARDED,
-    STATUS_SETTINGS_READ_ONLY, STATUS_SETTINGS_READ_ONLY_HINT, STATUS_SETTINGS_SAVED,
-    STATUS_SETTINGS_SAVE_CHANGED_ON_DISK, STATUS_SETTINGS_SAVE_FAILED, STATUS_SETTINGS_SAVE_LOCKED,
-    STATUS_SETTINGS_SAVE_TOO_LARGE, STATUS_SKIPPED_PREFIX, STATUS_SKIPPED_SUFFIX,
-    STATUS_SKIP_REASON_MISSING, STATUS_SKIP_REASON_SAME_DIRECTORY, STATUS_SKIP_REASON_SPECIAL,
-    STATUS_SPECIAL_FILE_NO_COPY, STATUS_SYMLINK_NO_PREVIEW, STATUS_TABS_ONLY_DIRECTORY,
-    STATUS_TAB_MOVED_LEFT, STATUS_TAB_MOVED_RIGHT, STATUS_TAB_RESTORED, STATUS_TAB_RESTORE_EMPTY,
-    STATUS_TARGET_GONE, STATUS_TARGET_MISSING, STATUS_TERMINAL_COMMAND_DISABLED,
-    STATUS_TERMINAL_COMMAND_INVALID, STATUS_THEME_CHANGED_PREFIX, STATUS_TRANSFER_VERIFY_SUFFIX,
-    STATUS_TRASH_ALL_FAILED, STATUS_TRASH_LOADING, STATUS_TRASH_LOAD_FAILED_PREFIX,
-    STATUS_TRASH_NO_AUTO_REFRESH, STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_CUT,
-    STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE, STATUS_TRASH_NO_PURGE, STATUS_TRASH_NO_RENAME,
-    STATUS_TRASH_NO_SORT, STATUS_TRASH_NO_TERMINAL_PREFIX, STATUS_TRASH_PARTIAL_FAILED,
-    STATUS_TRASH_RESTORE_OCCUPIED, STATUS_UNDO_EMPTY, STATUS_UNDO_EXISTS_SUFFIX,
-    STATUS_UNDO_FAILED, STATUS_UNDO_HISTORY_HINT, STATUS_UNDO_MISSING_SUFFIX,
-    STATUS_WATCH_COUNT_SUFFIX, STATUS_WATCH_DISABLED, STATUS_WATCH_INIT_FAILED,
-    STATUS_WATCH_PARTIAL, STATUS_WATCH_PREFIX, TERMINAL_COMMAND_DESCRIPTION, THEME_LABEL_DARK,
-    THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
+    STATUS_SAME_DIRECTORY_NO_MOVE, STATUS_SAVED_SEARCH_NAME_REQUIRED,
+    STATUS_SAVED_SEARCH_QUERY_REQUIRED, STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN,
+    STATUS_SEARCH_ONLY_DIRECTORY, STATUS_SEARCH_PROMPT, STATUS_SEARCH_STALE, STATUS_SETTINGS_SAVED,
+    STATUS_SKIPPED_PREFIX, STATUS_SKIPPED_SUFFIX, STATUS_SKIP_REASON_MISSING,
+    STATUS_SKIP_REASON_SAME_DIRECTORY, STATUS_SKIP_REASON_SPECIAL, STATUS_SPECIAL_FILE_NO_COPY,
+    STATUS_SYMLINK_NO_PREVIEW, STATUS_TABS_ONLY_DIRECTORY, STATUS_TAB_MOVED_LEFT,
+    STATUS_TAB_MOVED_RIGHT, STATUS_TAB_RESTORED, STATUS_TAB_RESTORE_EMPTY, STATUS_TARGET_GONE,
+    STATUS_TARGET_MISSING, STATUS_TERMINAL_COMMAND_DISABLED, STATUS_TERMINAL_COMMAND_INVALID,
+    STATUS_THEME_CHANGED_PREFIX, STATUS_TRANSFER_VERIFY_SUFFIX, STATUS_TRASH_ALL_FAILED,
+    STATUS_TRASH_LOADING, STATUS_TRASH_LOAD_FAILED_PREFIX, STATUS_TRASH_NO_AUTO_REFRESH,
+    STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_CUT, STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE,
+    STATUS_TRASH_NO_PURGE, STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT,
+    STATUS_TRASH_NO_TERMINAL_PREFIX, STATUS_TRASH_PARTIAL_FAILED, STATUS_TRASH_RESTORE_OCCUPIED,
+    STATUS_UNDO_EMPTY, STATUS_UNDO_EXISTS_SUFFIX, STATUS_UNDO_FAILED, STATUS_UNDO_HISTORY_HINT,
+    STATUS_UNDO_MISSING_SUFFIX, STATUS_WATCH_COUNT_SUFFIX, STATUS_WATCH_DISABLED,
+    STATUS_WATCH_INIT_FAILED, STATUS_WATCH_PARTIAL, STATUS_WATCH_PREFIX,
+    TERMINAL_COMMAND_DESCRIPTION, THEME_LABEL_DARK, THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
 };
 #[cfg(test)]
 use crate::strings::{
-    STATUS_TERMINAL_DISABLED_HINT, STATUS_TERMINAL_START_PREFIX, STATUS_TRASH_MISSING_REASON,
+    STATUS_KEYMAP_NO_UNBIND_HINT, STATUS_KEYMAP_NO_UNBIND_PREFIX, STATUS_SETTINGS_DISCARDED,
+    STATUS_SETTINGS_READ_ONLY, STATUS_SETTINGS_READ_ONLY_HINT,
+    STATUS_SETTINGS_SAVE_CHANGED_ON_DISK, STATUS_SETTINGS_SAVE_FAILED, STATUS_SETTINGS_SAVE_LOCKED,
+    STATUS_SETTINGS_SAVE_TOO_LARGE, STATUS_TERMINAL_DISABLED_HINT, STATUS_TERMINAL_START_PREFIX,
+    STATUS_TRASH_MISSING_REASON,
 };
 
 /// Pure: discard a dialog's stale validation error when its input changes.
@@ -18383,11 +18081,15 @@ mod tests {
         // included, so a commented-out carry-over line used to satisfy this
         // oracle. Strip `//` and `/* */` comments before the `contains` check so
         // it only reports real production code.
-        let helper = without_comments(guard_region(
-            source,
-            "fn settings_with_live_save_error(",
-            "/// BH13: restore the in-memory settings",
-        ));
+        let settings_status_source = include_str!("settings_status.rs");
+        let helper_start = settings_status_source
+            .find("fn settings_with_live_save_error(")
+            .expect("missing settings_with_live_save_error in settings_status.rs");
+        let helper_end = settings_status_source[helper_start..]
+            .find("/// BH13: restore the in-memory settings")
+            .expect("missing BH13 marker in settings_status.rs");
+        let helper =
+            without_comments(&settings_status_source[helper_start..helper_start + helper_end]);
         let carry_over = concat!(
             "snapshot.load_fingerprint = ",
             "live.load_fingerprint.clone();"

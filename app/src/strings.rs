@@ -3586,16 +3586,18 @@ mod tests {
         // main.rs の no-op 分岐が正規ヒントを連結し、 inline リテラルを
         // 再導入していないことを固定する。
         let main_source = include_str!("main.rs");
+        let settings_status_source = include_str!("settings_status.rs");
         assert!(
-            main_source
+            settings_status_source
                 .contains("{STATUS_KEYMAP_NO_UNBIND_PREFIX}{action}{STATUS_KEYMAP_NO_UNBIND_HINT}"),
             "no-op unbind caption must append the canonical recovery hint"
         );
-        assert!(
-            !main_source
-                .contains("\"（Ctrl+, で設定を開きショートカットタブで現在の上書きを確認）\""),
-            "recovery hint must go through STATUS_KEYMAP_NO_UNBIND_HINT"
-        );
+        for src in [main_source, settings_status_source] {
+            assert!(
+                !src.contains("\"（Ctrl+, で設定を開きショートカットタブで現在の上書きを確認）\""),
+                "recovery hint must go through STATUS_KEYMAP_NO_UNBIND_HINT"
+            );
+        }
     }
 
     #[test]
@@ -4056,29 +4058,35 @@ mod tests {
             );
         }
         let main_source = include_str!("main.rs");
+        let settings_status_source = include_str!("settings_status.rs");
         for name in [
             "STATUS_KEYMAP_FORMAT_INVALID",
             "STATUS_KEYMAP_LIMIT_PREFIX",
             "STATUS_KEYMAP_LIMIT_SUFFIX",
             "STATUS_KEYMAP_INVALID_PREFIX",
         ] {
-            assert!(main_source.contains(name), "{name} must be used in main.rs");
-        }
-        for literal in [
-            STATUS_KEYMAP_FORMAT_INVALID,
-            STATUS_KEYMAP_LIMIT_PREFIX,
-            STATUS_KEYMAP_INVALID_PREFIX,
-        ] {
             assert!(
-                !main_source.contains(&format!("\"{literal}\"")),
-                "inline keymap literal: {literal}"
+                main_source.contains(name) || settings_status_source.contains(name),
+                "{name} must be used in main.rs or settings_status.rs"
             );
         }
-        // 上限通知は接頭辞 + 動的件数 + 接尾で組み立てる（旧来の書式は禁止）。
-        assert!(
-            !main_source.contains(&format!("\"{}{{", STATUS_KEYMAP_LIMIT_PREFIX)),
-            "the interpolated limit literal must go through the constants"
-        );
+        for src in [main_source, settings_status_source] {
+            for literal in [
+                STATUS_KEYMAP_FORMAT_INVALID,
+                STATUS_KEYMAP_LIMIT_PREFIX,
+                STATUS_KEYMAP_INVALID_PREFIX,
+            ] {
+                assert!(
+                    !src.contains(&format!("\"{literal}\"")),
+                    "inline keymap literal: {literal}"
+                );
+            }
+            // 上限通知は接頭辞 + 動的件数 + 接尾で組み立てる（旧来の書式は禁止）。
+            assert!(
+                !src.contains(&format!("\"{}{{", STATUS_KEYMAP_LIMIT_PREFIX)),
+                "the interpolated limit literal must go through the constants"
+            );
+        }
         let count = 8usize;
         let composed = format!("{STATUS_KEYMAP_LIMIT_PREFIX}{count}{STATUS_KEYMAP_LIMIT_SUFFIX}");
         assert!(composed.starts_with(STATUS_KEYMAP_LIMIT_PREFIX));
