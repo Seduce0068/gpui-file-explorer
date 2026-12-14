@@ -1738,7 +1738,11 @@ mod image_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_preview, MAX_PREVIEW_BYTES};
+    use super::{
+        declared_dimensions, downsample_bgra_to_rgba, encode_rgba_png, read_preview,
+        sniff_image_format, thumbnail_target_dimensions, ImageDimensions, ImageFormat,
+        MAX_PREVIEW_BYTES,
+    };
     use std::fs;
     use std::path::PathBuf;
 

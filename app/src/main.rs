@@ -9289,6 +9289,7 @@ impl Explorer {
         let task = cx.spawn(async move |this, cx| {
             let result = background.await;
             let _ = this.update(cx, |this, cx| {
+                let preview_report = this.debug.preview_report;
                 let Some(preview) = this.preview_mut() else {
                     return;
                 };
@@ -9299,7 +9300,7 @@ impl Explorer {
                 }
                 preview.loading = false;
                 preview.task = None;
-                if this.debug.preview_report {
+                if preview_report {
                     match &result {
                         Ok((Some(image), _)) => eprintln!(
                             "preview-report: ok kind=image format={:?} bytes={}",
@@ -15097,12 +15098,14 @@ mod tests {
         clear_op_token, clear_rescan_failure_after_successful_read, clear_rescan_failure_status,
         clipboard_all_sources_missing, context_menu_anchor, core_trash_items,
         dialog_footer_hint_for_session, effective_dialog_width, effective_sidebar_width,
-        focus_search_name_key_reaches_dispatch, format_chord, format_selected_at, fuzzy_candidates,
-        fuzzy_score, grid_columns_for_viewport, grid_columns_for_width, help_overrides_line,
+        focus_search_name_key_reaches_dispatch, format_chord, format_open_path_error,
+        format_selected_at, format_trash_all_failed_message, fuzzy_candidates, fuzzy_score,
+        grid_columns_for_viewport, grid_columns_for_width, help_overrides_line,
         icon_button_text_color, install_op_token, internal_drop_paths, join_status_notices,
         keymap_action_name, keymap_bind_caption, keymap_chord_reserved, keymap_limit_status,
         keymap_unbind_caption, kind_color, labeled_display_name, load_error_display_text,
-        middle_click_tab_dir, normalize_terminal_command, op_is_active, parse_chord,
+        middle_click_tab_dir, modal_transition_close_if, modal_transition_open,
+        modal_transition_toggle, normalize_terminal_command, op_is_active, parse_chord,
         parse_keymap_input, pending_rename_index, rank_fuzzy, read_properties_snapshot,
         reconcile_aware_status, redo_exists_status, redo_missing_status, redo_trash_failed_status,
         redo_trash_should_record_undo, reject_drop_destination, remove_keymap_override,
@@ -15122,28 +15125,30 @@ mod tests {
         transfer_log_level, transfer_progress_status, transfer_skip_notice,
         transferable_drop_paths, trash_batch, trash_delete_status, trash_key_action,
         trash_load_error_status, trash_redo_cancelled_status, trash_undo_outcome_status,
-        trash_undo_status, trashed_ids_from_snapshot, undo_exists_status, undo_history_key_closes,
-        undo_missing_status, upsert_keymap_override, validate_cli_dir, version_label,
-        visible_secondary_slots, walked_root_count, AppPalette, CliAction, DebugSettingsOverrides,
-        Explorer, FuzzyCandidate, FuzzySource, KeyAction, KeyBinding, KeyMap, KeymapInput,
+        trash_undo_status, trashed_ids_from_snapshot, try_acquire_thumbnail_slot,
+        undo_exists_status, undo_history_key_closes, undo_missing_status, upsert_keymap_override,
+        validate_cli_dir, version_label, visible_secondary_slots, walked_root_count,
+        wcag_contrast_ratio, AppPalette, CliAction, DebugSettingsOverrides, Explorer,
+        FuzzyCandidate, FuzzySource, KeyAction, KeyBinding, KeyMap, KeymapInput, ModalKind,
         Modifiers, PropertiesErrorReaction, SearchRunStats, SecondarySlot, SettingsTab, SortKey,
-        SourcePresence, TrashKeyAction, UndoAction, ViewLayout, C_BLUE, C_DIM, C_GREEN, C_MUTED,
-        C_RED, C_TEXT, C_YELLOW, ERR_FOLDER_CREATE, GRID_CELL_WIDTH_PX, GRID_GAP_PX,
-        GRID_ROW_PADDING_PX, KEYMAP_FORMAT_HINT, PROGRESS_THROTTLE, SEARCH_GLOBAL_CAP,
-        SECONDARY_SLOT_PRIORITY, SIDEBAR_WIDTH_PX, STATUS_ACCESS_DENIED,
-        STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL,
-        STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH, STATUS_BOOKMARK_LABEL_REASON_LIMIT,
-        STATUS_BOOKMARK_NOT_PERSISTABLE, STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT,
-        STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED, STATUS_CHAR_BUDGET_PER_TIER, STATUS_DROP_EMPTY,
-        STATUS_DROP_NOT_FOUND, STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY,
-        STATUS_ERROR_MARKERS, STATUS_ERROR_PREFIX, STATUS_FILE_NO_NEW_TAB_PREFIX,
-        STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW, STATUS_FUZZY_JUMP_ONLY_DIRECTORY,
-        STATUS_KEYMAP_INVALID_PREFIX, STATUS_KEYMAP_NO_UNBIND_HINT, STATUS_KEYMAP_NO_UNBIND_PREFIX,
-        STATUS_LAST_TAB, STATUS_LOCATION_ONLY_DIRECTORY, STATUS_MAX_TABS_PREFIX,
-        STATUS_MISSING_COUNT_SUFFIX, STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY,
-        STATUS_NOT_FOUND_SUFFIX, STATUS_NO_SELECTION, STATUS_OP_FAILED_SUFFIX,
-        STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_PATH_GONE, STATUS_PREVIEW_ONLY_DIRECTORY,
-        STATUS_PRIORITY, STATUS_PROPERTIES_ONLY_DIRECTORY, STATUS_REDO_EMPTY, STATUS_REDO_FAILED,
+        SourcePresence, ThumbnailSlotGuard, TrashKeyAction, UndoAction, ViewLayout, C_BLUE, C_DIM,
+        C_GREEN, C_MUTED, C_RED, C_TEXT, C_YELLOW, ERR_FOLDER_CREATE, GRID_CELL_WIDTH_PX,
+        GRID_GAP_PX, GRID_ROW_PADDING_PX, KEYMAP_FORMAT_HINT, MAX_CONCURRENT_THUMBNAIL_LOADS,
+        PROGRESS_THROTTLE, SEARCH_GLOBAL_CAP, SECONDARY_SLOT_PRIORITY, SIDEBAR_WIDTH_PX,
+        STATUS_ACCESS_DENIED, STATUS_BOOKMARKS_ONLY_DIRECTORY,
+        STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL, STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH,
+        STATUS_BOOKMARK_LABEL_REASON_LIMIT, STATUS_BOOKMARK_NOT_PERSISTABLE, STATUS_CANCELLED,
+        STATUS_CANCELLING, STATUS_CANCEL_HINT, STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED,
+        STATUS_CHAR_BUDGET_PER_TIER, STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND,
+        STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY, STATUS_ERROR_MARKERS,
+        STATUS_ERROR_PREFIX, STATUS_FILE_NO_NEW_TAB_PREFIX, STATUS_FOLDER_CREATING,
+        STATUS_FOLDER_NO_PREVIEW, STATUS_FUZZY_JUMP_ONLY_DIRECTORY, STATUS_KEYMAP_INVALID_PREFIX,
+        STATUS_KEYMAP_NO_UNBIND_HINT, STATUS_KEYMAP_NO_UNBIND_PREFIX, STATUS_LAST_TAB,
+        STATUS_LOCATION_ONLY_DIRECTORY, STATUS_MAX_TABS_PREFIX, STATUS_MISSING_COUNT_SUFFIX,
+        STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY, STATUS_NOT_FOUND_SUFFIX,
+        STATUS_NO_SELECTION, STATUS_OP_FAILED_SUFFIX, STATUS_PARTIAL_FAILURE_SUFFIX,
+        STATUS_PATH_GONE, STATUS_PREVIEW_ONLY_DIRECTORY, STATUS_PRIORITY,
+        STATUS_PROPERTIES_ONLY_DIRECTORY, STATUS_REDO_EMPTY, STATUS_REDO_FAILED,
         STATUS_REDO_NO_TARGET, STATUS_RESCAN_FAILED, STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED,
         STATUS_SAME_DIRECTORY_NO_MOVE, STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN,
         STATUS_SEARCH_ONLY_DIRECTORY, STATUS_SEARCH_STALE, STATUS_SETTINGS_DISCARDED,
@@ -15185,7 +15190,8 @@ mod tests {
     use crate::trash_view;
     use gpui_kit::component::ThemeMode;
     use std::ffi::OsString;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
     #[test]
