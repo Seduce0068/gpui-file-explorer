@@ -4459,8 +4459,42 @@ mod preview_safety_source_guard_tests {
         let main_source = include_str!("main.rs");
         let definition_and_calls = main_source.matches("release_preview_image_asset(").count();
         assert!(
-            definition_and_calls >= 3,
-            "release helper must be defined and used by open_preview and close_preview"
+            definition_and_calls >= 2,
+            "release helper must be defined and called by set_active_modal"
+        );
+        let set_modal = main_source
+            .split("fn set_active_modal(")
+            .nth(1)
+            .expect("main.rs must define set_active_modal")
+            .split("\n    fn ")
+            .next()
+            .expect("set_active_modal must terminate");
+        assert!(
+            set_modal.contains("ActiveModal::Preview")
+                && set_modal.contains("release_preview_image_asset("),
+            "set_active_modal must release preview image assets when replacing or closing a preview"
+        );
+        let open_preview = main_source
+            .split("fn open_preview(")
+            .nth(1)
+            .expect("main.rs must define open_preview")
+            .split("\n    fn ")
+            .next()
+            .expect("open_preview must terminate");
+        assert!(
+            open_preview.contains("self.set_active_modal("),
+            "open_preview must route through set_active_modal to release the previous preview"
+        );
+        let close_preview = main_source
+            .split("fn close_preview(")
+            .nth(1)
+            .expect("main.rs must define close_preview")
+            .split("\n    fn ")
+            .next()
+            .expect("close_preview must terminate");
+        assert!(
+            close_preview.contains("self.close_modal_if(ModalKind::Preview, cx)"),
+            "close_preview must route through close_modal_if/set_active_modal to release assets"
         );
         assert!(
             main_source.contains("preview.image_asset = new_asset;"),
