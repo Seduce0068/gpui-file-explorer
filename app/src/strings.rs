@@ -4458,7 +4458,11 @@ mod preview_safety_source_guard_tests {
     #[test]
     fn preview_image_assets_are_released_on_every_replacement_path() {
         let main_source = include_str!("main.rs");
-        let definition_and_calls = main_source.matches("release_preview_image_asset(").count();
+        let modals_source = include_str!("modals.rs");
+        let definition_and_calls = main_source.matches("release_preview_image_asset(").count()
+            + modals_source
+                .matches("release_preview_image_asset(")
+                .count();
         assert!(
             definition_and_calls >= 2,
             "release helper must be defined and called by set_active_modal"
@@ -4506,7 +4510,7 @@ mod preview_safety_source_guard_tests {
             "GPUI assets must be removed on replacement and on close"
         );
         assert!(
-            main_source.contains("image_asset: Option<Arc<gpui_kit::Image>>"),
+            modals_source.contains("image_asset: Option<Arc<gpui_kit::Image>>"),
             "PreviewState must hold the decoded image asset"
         );
     }
