@@ -227,12 +227,22 @@ fn wcag_contrast_ratio(fg: u32, bg: u32) -> f64 {
 }
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(10);
+/// First backed-off reconcile interval after the window becomes inactive.
+const RECONCILE_INACTIVE_BACKOFF_BASE: Duration = Duration::from_secs(30);
+/// Upper bound on inactive-window reconcile backoff before pausing.
+const RECONCILE_INACTIVE_MAX_INTERVAL: Duration = Duration::from_secs(120);
+/// Number of backed-off inactive ticks before background reconcile pauses
+/// completely until the window regains focus.
+const RECONCILE_INACTIVE_PAUSE_AFTER: u32 = 3;
 const SELF_OP_SUPPRESS: Duration = Duration::from_millis(1500);
 /// Throttle progress-bar updates so a fast copy does not flood the UI.
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(80);
 /// BN18: a column-width drag only updates memory; the settings file is written
 /// once after the pointer has settled for this long (the drag has ended).
 const COLUMN_WIDTH_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
+/// Debounce rapid keystrokes in the directory name filter so large folders do
+/// not re-filter and re-render on every single character.
+const DIR_NAME_FILTER_DEBOUNCE: Duration = Duration::from_millis(120);
 
 /// Layout metrics shared by the list page-step and the icon grid. Keeping
 /// them named avoids drift between the row height and the grid cell height.
@@ -3588,6 +3598,90 @@ fn should_start_reconcile(in_flight: bool, loading: bool, view: ViewSource) -> b
     !in_flight && !loading && view == ViewSource::Directory
 }
 
+/// Decision for handling an edit or Enter key in the directory name filter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirNameFilterAction {
+    /// Text matches the already-applied filter and no debounce timer is pending.
+    Noop,
+    /// Text returned to the already-applied filter; cancel the pending timer.
+    CancelPending,
+    /// Cancel any pending timer and apply the filter immediately (clear or Enter).
+    ApplyNow,
+    /// Restart the debounce timer and apply after `Duration`.
+    Debounce(Duration),
+}
+
+/// Pure debounce policy for the directory name filter.
+///
+/// Rapid typing coalesces behind `DIR_NAME_FILTER_DEBOUNCE`, while clearing
+/// the filter (empty or whitespace-only) or pressing Enter applies immediately.
+fn dir_name_filter_action(
+    applied: &str,
+    next: &str,
+    immediate: bool,
+    has_pending: bool,
+) -> DirNameFilterAction {
+    if applied == next {
+        return if has_pending {
+            DirNameFilterAction::CancelPending
+        } else {
+            DirNameFilterAction::Noop
+        };
+    }
+    if immediate || next.trim().is_empty() {
+        DirNameFilterAction::ApplyNow
+    } else {
+        DirNameFilterAction::Debounce(DIR_NAME_FILTER_DEBOUNCE)
+    }
+}
+
+/// Next step for the background directory reconciliation loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReconcilePollDecision {
+    /// Sleep `delay` and then run a reconcile tick (advancing streak to `next_streak`).
+    PollAfter { delay: Duration, next_streak: u32 },
+    /// Pause background polling until the window becomes active again.
+    Pause,
+}
+
+/// Pure backoff/pause policy for the background reconcile timer.
+///
+/// While the window is active, ticks run at `RECONCILE_INTERVAL` (10s). While
+/// inactive/unfocused, intervals back off exponentially (`30s -> 60s -> 120s`,
+/// capped at `RECONCILE_INACTIVE_MAX_INTERVAL`) and then pause completely once
+/// `inactive_streak >= RECONCILE_INACTIVE_PAUSE_AFTER` so idle CPU/I/O stays
+/// minimal.
+fn reconcile_poll_decision(window_active: bool, inactive_streak: u32) -> ReconcilePollDecision {
+    if window_active {
+        return ReconcilePollDecision::PollAfter {
+            delay: RECONCILE_INTERVAL,
+            next_streak: 0,
+        };
+    }
+    if inactive_streak >= RECONCILE_INACTIVE_PAUSE_AFTER {
+        return ReconcilePollDecision::Pause;
+    }
+    let multiplier = 1u32.checked_shl(inactive_streak).unwrap_or(u32::MAX);
+    let delay = RECONCILE_INACTIVE_BACKOFF_BASE
+        .saturating_mul(multiplier)
+        .min(RECONCILE_INACTIVE_MAX_INTERVAL);
+    ReconcilePollDecision::PollAfter {
+        delay,
+        next_streak: inactive_streak.saturating_add(1),
+    }
+}
+
+/// Whether regaining window focus should trigger an immediate catch-up
+/// reconcile and restart the active 10s loop.
+fn should_resume_reconcile_on_activation(
+    was_active: bool,
+    now_active: bool,
+    was_paused: bool,
+    inactive_streak: u32,
+) -> bool {
+    !was_active && now_active && (was_paused || inactive_streak > 0)
+}
+
 /// Whether a Search-view watch batch invalidates the result snapshot beyond
 /// the paths that can be pruned in place.
 ///
@@ -4084,6 +4178,11 @@ struct Explorer {
     /// Keeps the OS appearance observer alive; it only has an effect while
     /// `settings.theme_choice == ThemeChoice::System`.
     appearance_subscription: Option<Subscription>,
+    /// Keeps the window activation observer alive so background reconciliation
+    /// backs off / pauses while unfocused and resumes on focus.
+    activation_subscription: Option<Subscription>,
+    /// Whether this window is currently active/focused.
+    window_active: bool,
     cwd: PathBuf,
     /// Every entry read from the current directory.
     all_entries: Vec<Entry>,
@@ -4108,6 +4207,9 @@ struct Explorer {
     /// BM10: toolbar input for the directory-view incremental name filter.
     dir_name_filter: Option<Entity<InputState>>,
     dir_name_filter_subscription: Option<Subscription>,
+    /// Pending debounce timer for `dir_name_filter` edits; replacing it cancels
+    /// the previous timer.
+    dir_name_filter_debounce_task: Option<Task<()>>,
     /// Mirror of the input text: `rebuild_view` has no GPUI context, so the
     /// filter is applied from this plain value.
     dir_name_filter_text: String,
@@ -4150,6 +4252,13 @@ struct Explorer {
     /// A token is cleared on completion only when it still matches, so a read
     /// that outlives `reload` / `set_cwd` cannot block later ticks (AU08).
     reconcile_in_flight: Option<(u64, PathBuf)>,
+    /// Consecutive inactive-window reconcile ticks (drives exponential backoff).
+    reconcile_inactive_streak: u32,
+    /// True once background reconcile polling paused while the window was unfocused.
+    reconcile_paused: bool,
+    /// Active background reconcile loop task; dropped/replaced on resume so a
+    /// long inactive backoff timer cancels immediately on focus.
+    reconcile_loop_task: Option<Task<()>>,
     /// Foreground waiter of the latest load. Dropping it cancels the wait.
     load_task: Option<Task<()>>,
     /// A watcher event landed while the load of this generation was in flight.
@@ -4816,6 +4925,8 @@ impl Explorer {
             // The window-level subscription is installed in `open_window`,
             // where a `&mut Window` is available (`Context` alone has none).
             appearance_subscription: None,
+            activation_subscription: None,
+            window_active: true,
             cwd: start_dir,
             all_entries: Vec::new(),
             entries: Vec::new(),
@@ -4828,6 +4939,7 @@ impl Explorer {
             search: SearchState::default(),
             dir_name_filter: None,
             dir_name_filter_subscription: None,
+            dir_name_filter_debounce_task: None,
             dir_name_filter_text: String::new(),
             search_lines: std::collections::HashMap::new(),
             history,
@@ -4845,6 +4957,9 @@ impl Explorer {
             props_serial: 0,
             props_read_task: None,
             reconcile_in_flight: None,
+            reconcile_inactive_streak: 0,
+            reconcile_paused: false,
+            reconcile_loop_task: None,
             load_task: None,
             needs_reload_after_load: None,
             needs_reapply_after_suppressed_watch: false,
@@ -6007,15 +6122,91 @@ impl Explorer {
         .detach();
     }
 
-    fn spawn_reconcile_loop(&self, cx: &mut Context<Self>) {
+    fn spawn_reconcile_loop(&mut self, cx: &mut Context<Self>) {
         let background = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| loop {
-            background.timer(RECONCILE_INTERVAL).await;
+        self.reconcile_paused = false;
+        self.reconcile_loop_task = Some(cx.spawn(async move |this, cx| loop {
+            let decision = match this.update(cx, |this, _cx| {
+                let decision =
+                    reconcile_poll_decision(this.window_active, this.reconcile_inactive_streak);
+                match decision {
+                    ReconcilePollDecision::PollAfter { next_streak, .. } => {
+                        this.reconcile_inactive_streak = next_streak;
+                    }
+                    ReconcilePollDecision::Pause => {
+                        this.reconcile_paused = true;
+                        this.reconcile_loop_task = None;
+                    }
+                }
+                decision
+            }) {
+                Ok(decision) => decision,
+                Err(_) => break,
+            };
+            let ReconcilePollDecision::PollAfter { delay, .. } = decision else {
+                break;
+            };
+            background.timer(delay).await;
             if this.update(cx, |this, cx| this.reconcile(cx)).is_err() {
                 break;
             }
-        })
-        .detach();
+        }));
+    }
+
+    /// Track window focus changes so background reconcile backs off / pauses
+    /// while unfocused and catches up cleanly on activation.
+    fn on_window_activation_changed(&mut self, active: bool, cx: &mut Context<Self>) {
+        let was_active = self.window_active;
+        let was_paused = self.reconcile_paused;
+        let streak = self.reconcile_inactive_streak;
+        self.window_active = active;
+        if active {
+            self.reconcile_inactive_streak = 0;
+            if should_resume_reconcile_on_activation(was_active, active, was_paused, streak) {
+                self.reconcile(cx);
+                self.spawn_reconcile_loop(cx);
+            }
+        }
+    }
+
+    /// Apply or debounce an edit to the toolbar directory name filter.
+    fn handle_dir_name_filter_input(
+        &mut self,
+        next: String,
+        immediate: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match dir_name_filter_action(
+            &self.dir_name_filter_text,
+            &next,
+            immediate,
+            self.dir_name_filter_debounce_task.is_some(),
+        ) {
+            DirNameFilterAction::Noop => {}
+            DirNameFilterAction::CancelPending => {
+                self.dir_name_filter_debounce_task = None;
+            }
+            DirNameFilterAction::ApplyNow => {
+                self.dir_name_filter_debounce_task = None;
+                self.dir_name_filter_text = next;
+                self.rebuild_view(None);
+                cx.notify();
+            }
+            DirNameFilterAction::Debounce(delay) => {
+                let timer = cx.background_executor().timer(delay);
+                self.dir_name_filter_debounce_task = Some(cx.spawn(async move |this, cx| {
+                    timer.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.dir_name_filter_debounce_task = None;
+                        if this.dir_name_filter_text != next {
+                            this.dir_name_filter_text = next;
+                            this.rebuild_view(None);
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+        }
     }
 
     /// Whether events caused by our own trash/mkdir operations should be
@@ -7330,6 +7521,14 @@ impl Explorer {
                     }
                     match key {
                         "escape" => self.dismiss_settings_ui(cx),
+                        "space" if !typing => {
+                            let action = self
+                                .settings_ui()
+                                .and_then(|state| state.focused_column_action(window));
+                            if let Some(action) = action {
+                                self.on_settings_action(action, cx);
+                            }
+                        }
                         "enter" => {
                             let action = self
                                 .settings_ui()
@@ -13337,12 +13536,14 @@ impl Explorer {
         // search bar inputs, so re-renders never replace its entity.
         if self.dir_name_filter.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx));
-            let subscription = cx.subscribe(&input, |this, _input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.dir_name_filter_text = _input.read(cx).value().to_string();
-                    this.rebuild_view(None);
-                    cx.notify();
-                }
+            let subscription = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+                let immediate = match event {
+                    InputEvent::Change => false,
+                    InputEvent::PressEnter { .. } => true,
+                    _ => return,
+                };
+                let next = input.read(cx).value().to_string();
+                this.handle_dir_name_filter_input(next, immediate, cx);
             });
             self.dir_name_filter = Some(input);
             self.dir_name_filter_subscription = Some(subscription);
@@ -15085,8 +15286,13 @@ fn main() {
                     this.on_system_appearance_changed(cx);
                 });
             });
-            view.update(cx, |this, _cx| {
+            view.update(cx, |this, cx| {
                 this.appearance_subscription = Some(subscription);
+                this.window_active = window.is_window_active();
+                this.activation_subscription =
+                    Some(cx.observe_window_activation(window, |this, window, cx| {
+                        this.on_window_activation_changed(window.is_window_active(), cx);
+                    }));
             });
             let focus_handle = view.read(cx).focus_handle.clone();
             let explorer = view.downgrade();
@@ -24201,5 +24407,119 @@ mod tests {
         assert!(should_invalidate_props_read(Some(ModalKind::Renaming)));
         assert!(should_invalidate_props_read(Some(ModalKind::Fuzzy)));
         assert!(should_invalidate_props_read(Some(ModalKind::SettingsUi)));
+    }
+
+    #[test]
+    fn dir_name_filter_action_debounces_typing_and_applies_clear_or_enter_immediately() {
+        use super::{dir_name_filter_action, DirNameFilterAction, DIR_NAME_FILTER_DEBOUNCE};
+
+        // Rapid typing schedules a debounce timer.
+        assert_eq!(
+            dir_name_filter_action("", "r", false, false),
+            DirNameFilterAction::Debounce(DIR_NAME_FILTER_DEBOUNCE)
+        );
+        assert_eq!(
+            dir_name_filter_action("", "rs", false, true),
+            DirNameFilterAction::Debounce(DIR_NAME_FILTER_DEBOUNCE)
+        );
+        // Pressing Enter commits immediately even for non-empty text.
+        assert_eq!(
+            dir_name_filter_action("", "rs", true, true),
+            DirNameFilterAction::ApplyNow
+        );
+        // Clearing (empty or whitespace-only) applies immediately without debounce.
+        assert_eq!(
+            dir_name_filter_action("rs", "", false, false),
+            DirNameFilterAction::ApplyNow
+        );
+        assert_eq!(
+            dir_name_filter_action("rs", "   ", false, true),
+            DirNameFilterAction::ApplyNow
+        );
+        // Returning to the already-applied value cancels a pending debounce timer.
+        assert_eq!(
+            dir_name_filter_action("", "", false, true),
+            DirNameFilterAction::CancelPending
+        );
+        // Identical text with no pending timer is a no-op.
+        assert_eq!(
+            dir_name_filter_action("rs", "rs", false, false),
+            DirNameFilterAction::Noop
+        );
+        assert_eq!(
+            dir_name_filter_action("rs", "rs", true, false),
+            DirNameFilterAction::Noop
+        );
+    }
+
+    #[test]
+    fn reconcile_poll_decision_backs_off_when_inactive_and_pauses_after_limit() {
+        use super::{
+            reconcile_poll_decision, should_resume_reconcile_on_activation, ReconcilePollDecision,
+            RECONCILE_INACTIVE_BACKOFF_BASE, RECONCILE_INACTIVE_MAX_INTERVAL,
+            RECONCILE_INACTIVE_PAUSE_AFTER, RECONCILE_INTERVAL,
+        };
+
+        // Active window polls on the steady 10s interval and resets streak.
+        assert_eq!(
+            reconcile_poll_decision(true, 0),
+            ReconcilePollDecision::PollAfter {
+                delay: RECONCILE_INTERVAL,
+                next_streak: 0,
+            }
+        );
+        assert_eq!(
+            reconcile_poll_decision(true, 5),
+            ReconcilePollDecision::PollAfter {
+                delay: RECONCILE_INTERVAL,
+                next_streak: 0,
+            }
+        );
+
+        // Inactive window backs off exponentially: 30s -> 60s -> 120s (capped), then pauses.
+        assert_eq!(
+            reconcile_poll_decision(false, 0),
+            ReconcilePollDecision::PollAfter {
+                delay: RECONCILE_INACTIVE_BACKOFF_BASE,
+                next_streak: 1,
+            }
+        );
+        assert_eq!(
+            reconcile_poll_decision(false, 1),
+            ReconcilePollDecision::PollAfter {
+                delay: RECONCILE_INACTIVE_BACKOFF_BASE * 2,
+                next_streak: 2,
+            }
+        );
+        assert_eq!(
+            reconcile_poll_decision(false, 2),
+            ReconcilePollDecision::PollAfter {
+                delay: RECONCILE_INACTIVE_MAX_INTERVAL,
+                next_streak: 3,
+            }
+        );
+        assert_eq!(
+            reconcile_poll_decision(false, RECONCILE_INACTIVE_PAUSE_AFTER),
+            ReconcilePollDecision::Pause
+        );
+        assert_eq!(
+            reconcile_poll_decision(false, u32::MAX),
+            ReconcilePollDecision::Pause
+        );
+
+        // Regaining focus resumes with a catch-up reconcile only if we were
+        // previously inactive and either backed off or paused.
+        assert!(should_resume_reconcile_on_activation(false, true, true, 3));
+        assert!(should_resume_reconcile_on_activation(false, true, false, 1));
+        assert!(!should_resume_reconcile_on_activation(
+            false, true, false, 0
+        ));
+        assert!(!should_resume_reconcile_on_activation(true, true, false, 0));
+        assert!(!should_resume_reconcile_on_activation(
+            true, false, false, 0
+        ));
+        assert!(!should_resume_reconcile_on_activation(
+            false, false, true, 3
+        ));
     }
 }

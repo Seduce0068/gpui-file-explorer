@@ -113,35 +113,33 @@ pub struct SettingsUiPalette {
 }
 
 impl SettingsUiPalette {
-    /// Catppuccin Mocha values used by the application's dark theme.
+    /// Catppuccin Mocha tuned so every foreground color meets WCAG 2.1 AA
+    /// (>= 4.5:1 contrast) against both `surface` and `overlay` (#46).
     pub const fn dark() -> Self {
         Self {
             surface: 0x313244,
-            overlay: 0x45475a,
+            overlay: 0x3b3d50,
             text: 0xcdd6f4,
-            subtext: 0xa6adc8,
-            // Mocha subtext0 (#a6adc8): 5.65:1 on surface (#313244).
-            // The old overlay0 (#6c7086) only reached 2.57:1.
-            muted: 0xa6adc8,
-            accent: 0x89b4fa,
+            subtext: 0xbac2de,
+            muted: 0xb0b8d4,
+            accent: 0x94bbfb,
             green: 0xa6e3a1,
-            red: 0xf38ba8,
+            red: 0xf69cb5,
         }
     }
 
-    /// Catppuccin Latte values used by the application's light theme.
+    /// Catppuccin Latte tuned so every foreground color meets WCAG 2.1 AA
+    /// (>= 4.5:1 contrast) against both `surface` and `overlay` (#46).
     pub const fn light() -> Self {
         Self {
-            surface: 0xccd0da,
-            overlay: 0xbcc0cc,
-            text: 0x4c4f69,
-            subtext: 0x5c5f77,
-            // Latte text (#4c4f69): 5.17:1 on surface (#ccd0da).
-            // The old subtext0 (#6c6f85) only reached 3.20:1.
-            muted: 0x4c4f69,
-            accent: 0x1e66f5,
-            green: 0x40a02b,
-            red: 0xd20f39,
+            surface: 0xd8dce6,
+            overlay: 0xc7cbd6,
+            text: 0x2c2f42,
+            subtext: 0x3c3f55,
+            muted: 0x454860,
+            accent: 0x1244ad,
+            green: 0x1b5712,
+            red: 0x9b0b2a,
         }
     }
 }
@@ -214,6 +212,9 @@ pub struct SettingsUiState {
     pub keymap_input: Entity<InputState>,
     /// Settings search box in the card header; filters rows by caption.
     pub search_input: Entity<InputState>,
+    /// Focus handles for each column's `[toggle, move_up, move_down]` controls,
+    /// indexed by `COLUMN_KEYS` position (#46).
+    pub column_focus: Vec<[FocusHandle; 3]>,
     /// Caller-owned focus handle for the footer Cancel button (I05).
     pub cancel_focus: FocusHandle,
     /// Caller-owned focus handle for the footer Save button (I05).
@@ -258,6 +259,10 @@ impl SettingsUiState {
             terminal_input,
             keymap_input,
             search_input,
+            column_focus: COLUMN_KEYS
+                .iter()
+                .map(|_| [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()])
+                .collect(),
             cancel_focus: cx.focus_handle(),
             save_focus: cx.focus_handle(),
             error: None,
@@ -345,17 +350,35 @@ impl SettingsUiState {
     ///
     /// The host calls this from its settings key guard for bare Tab; Ctrl+Tab
     /// keeps its page-switching role (I05).
+    fn column_focus_handle(
+        &self,
+        key_index: usize,
+        control: SettingsColumnControl,
+    ) -> Option<&FocusHandle> {
+        let handles = self.column_focus.get(key_index)?;
+        Some(&handles[control.slot()])
+    }
+
+    /// Move keyboard focus one step through the visible controls. `backwards`
+    /// implements Shift+Tab. Returns `true` when a control was focused.
+    ///
+    /// The host calls this from its settings key guard for bare Tab; Ctrl+Tab
+    /// keeps its page-switching role (I05).
     pub fn cycle_focus(&self, window: &mut Window, cx: &mut App, backwards: bool) -> bool {
         // Copy the filter first: the read guard borrows `cx` immutably while
         // `focus()` below needs it mutably.
         let query = self.search_input.read(cx).value().to_string();
-        let order = settings_focus_order(self.tab, &query, self.read_only);
+        let order =
+            settings_focus_order_with_columns(self.tab, &query, self.read_only, &self.column_prefs);
         let current = order.iter().copied().find(|target| match target {
             SettingsFocusTarget::Search => self
                 .search_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window),
+            SettingsFocusTarget::Column { key_index, control } => self
+                .column_focus_handle(*key_index, *control)
+                .is_some_and(|handle| handle.is_focused(window)),
             SettingsFocusTarget::Keymap => self
                 .keymap_input
                 .read(cx)
@@ -374,6 +397,12 @@ impl SettingsUiState {
         };
         let focus = match target {
             SettingsFocusTarget::Search => self.search_input.read(cx).focus_handle(cx),
+            SettingsFocusTarget::Column { key_index, control } => {
+                let Some(handle) = self.column_focus_handle(key_index, control) else {
+                    return false;
+                };
+                handle.clone()
+            }
             SettingsFocusTarget::Keymap => self.keymap_input.read(cx).focus_handle(cx),
             SettingsFocusTarget::Terminal => self.terminal_input.read(cx).focus_handle(cx),
             SettingsFocusTarget::Cancel => self.cancel_focus.clone(),
@@ -381,6 +410,26 @@ impl SettingsUiState {
         };
         focus.focus(window, cx);
         true
+    }
+
+    /// Resolve the column action if a Files-tab column control currently owns
+    /// keyboard focus (used by both `Enter` and `Space`).
+    pub fn focused_column_action(&self, window: &Window) -> Option<SettingsUiAction> {
+        if self.tab != SettingsTab::Files {
+            return None;
+        }
+        for (key_index, handles) in self.column_focus.iter().enumerate() {
+            for control in [
+                SettingsColumnControl::Toggle,
+                SettingsColumnControl::MoveUp,
+                SettingsColumnControl::MoveDown,
+            ] {
+                if handles[control.slot()].is_focused(window) {
+                    return settings_column_control_action(key_index, control, &self.column_prefs);
+                }
+            }
+        }
+        None
     }
 
     /// Whether any text input in the settings dialog currently has an active
@@ -392,13 +441,16 @@ impl SettingsUiState {
     }
 
     /// Resolve what `Enter` should trigger in the settings dialog based on
-    /// current focus (`cancel_focus`), `read_only` mode, and IME composition.
+    /// current focus (column controls or `cancel_focus`), `read_only` mode,
+    /// and IME composition.
     pub fn enter_action(&self, window: &Window, cx: &App) -> Option<SettingsUiAction> {
-        settings_enter_action(
-            self.cancel_focus.is_focused(window),
-            self.read_only,
-            self.is_composing(cx),
-        )
+        if self.is_composing(cx) {
+            return None;
+        }
+        if let Some(action) = self.focused_column_action(window) {
+            return Some(action);
+        }
+        settings_enter_action(self.cancel_focus.is_focused(window), self.read_only, false)
     }
 }
 
@@ -1454,6 +1506,79 @@ pub fn column_width_label(prefs: &ColumnPrefs, key: &str) -> String {
 // Focus order (I05)
 // ---------------------------------------------------------------------------
 
+/// Individual keyboard-focusable control within a Files-tab column row (#46).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsColumnControl {
+    /// Visibility toggle switch for the column.
+    Toggle,
+    /// Move column earlier (`↑`) button.
+    MoveUp,
+    /// Move column later (`↓`) button.
+    MoveDown,
+}
+
+impl SettingsColumnControl {
+    const fn slot(self) -> usize {
+        match self {
+            Self::Toggle => 0,
+            Self::MoveUp => 1,
+            Self::MoveDown => 2,
+        }
+    }
+}
+
+/// Visual order of column rows in the Files tab: visible columns first in
+/// stored order, followed by hidden columns in canonical [`COLUMN_KEYS`] order.
+fn ordered_column_keys(prefs: &ColumnPrefs) -> Vec<String> {
+    let mut ordered = prefs.visible.clone();
+    for key in COLUMN_KEYS {
+        let key = key.to_string();
+        if !ordered.contains(&key) {
+            ordered.push(key);
+        }
+    }
+    ordered
+}
+
+/// Resolve the [`SettingsUiAction`] triggered when activating a focused column
+/// control via `Enter` or `Space`. Disabled `MoveUp` / `MoveDown` controls
+/// return `None`.
+pub fn settings_column_control_action(
+    key_index: usize,
+    control: SettingsColumnControl,
+    prefs: &ColumnPrefs,
+) -> Option<SettingsUiAction> {
+    let key = *COLUMN_KEYS.get(key_index)?;
+    let position = prefs.visible.iter().position(|k| k == key);
+    let visible_len = prefs.visible.len();
+    match control {
+        SettingsColumnControl::Toggle => Some(SettingsUiAction::SetColumnVisible {
+            key: key.to_string(),
+            visible: position.is_none(),
+        }),
+        SettingsColumnControl::MoveUp => {
+            if position.is_some_and(|index| index > 0) {
+                Some(SettingsUiAction::MoveColumn {
+                    key: key.to_string(),
+                    delta: -1,
+                })
+            } else {
+                None
+            }
+        }
+        SettingsColumnControl::MoveDown => {
+            if position.is_some_and(|index| index + 1 < visible_len) {
+                Some(SettingsUiAction::MoveColumn {
+                    key: key.to_string(),
+                    delta: 1,
+                })
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// Keyboard-focusable controls of the settings card, in visual order.
 ///
 /// gpui-component 0.9.1 has per-widget focus handles (including
@@ -1464,6 +1589,13 @@ pub fn column_width_label(prefs: &ColumnPrefs, key: &str) -> String {
 pub enum SettingsFocusTarget {
     /// Header search box (always rendered).
     Search,
+    /// Files-tab column editor control (`COLUMN_KEYS` index + control kind).
+    Column {
+        /// Index into [`COLUMN_KEYS`].
+        key_index: usize,
+        /// Which control on that column row receives focus.
+        control: SettingsColumnControl,
+    },
     /// Shortcuts-tab keymap editor (visible only when its row matches).
     Keymap,
     /// Terminal-tab command editor (visible only when its row matches).
@@ -1474,22 +1606,63 @@ pub enum SettingsFocusTarget {
     Save,
 }
 
-/// Focusable controls currently rendered, in tab order.
-///
-/// Pure so the cycle can be tested without a GPUI window. The active tab's
-/// text editor is included only when its row survives the header search
-/// filter; an empty query matches every row, mirroring [`matches_query`].
-///
-/// AR02: in a read-only session the Save button is disabled, so it is left out
-/// of the cycle entirely — keyboard users must not Tab onto a dead control.
+/// Focusable controls currently rendered, in tab order, using default column
+/// preferences. See [`settings_focus_order_with_columns`] for custom column
+/// state.
 pub fn settings_focus_order(
     tab: SettingsTab,
     query: &str,
     read_only: bool,
 ) -> Vec<SettingsFocusTarget> {
+    settings_focus_order_with_columns(tab, query, read_only, &ColumnPrefs::default())
+}
+
+/// Focusable controls currently rendered, in tab order.
+///
+/// Pure so the cycle can be tested without a GPUI window. The active tab's
+/// text editor and enabled column controls are included only when their rows
+/// survive the header search filter; an empty query matches every row,
+/// mirroring [`matches_query`]. Disabled column move buttons (`↑` on the first
+/// visible column, `↓` on the last visible column, and both on hidden columns)
+/// are omitted so keyboard users never Tab onto a dead control.
+///
+/// AR02: in a read-only session the Save button is disabled, so it is left out
+/// of the cycle entirely — keyboard users must not Tab onto a dead control.
+pub fn settings_focus_order_with_columns(
+    tab: SettingsTab,
+    query: &str,
+    read_only: bool,
+    column_prefs: &ColumnPrefs,
+) -> Vec<SettingsFocusTarget> {
     let mut order = vec![SettingsFocusTarget::Search];
     let query = query.trim();
     match tab {
+        SettingsTab::Files if matches_query(query, FILES_COLUMN_KEYWORDS) => {
+            let visible_len = column_prefs.visible.len();
+            for key in ordered_column_keys(column_prefs) {
+                let Some(key_index) = COLUMN_KEYS.iter().position(|candidate| *candidate == key)
+                else {
+                    continue;
+                };
+                let position = column_prefs.visible.iter().position(|k| *k == key);
+                order.push(SettingsFocusTarget::Column {
+                    key_index,
+                    control: SettingsColumnControl::Toggle,
+                });
+                if position.is_some_and(|index| index > 0) {
+                    order.push(SettingsFocusTarget::Column {
+                        key_index,
+                        control: SettingsColumnControl::MoveUp,
+                    });
+                }
+                if position.is_some_and(|index| index + 1 < visible_len) {
+                    order.push(SettingsFocusTarget::Column {
+                        key_index,
+                        control: SettingsColumnControl::MoveDown,
+                    });
+                }
+            }
+        }
         SettingsTab::Shortcuts if matches_query(query, SHORTCUTS_KEYMAP_KEYWORDS) => {
             order.push(SettingsFocusTarget::Keymap);
         }
@@ -1850,16 +2023,12 @@ pub fn render_settings_content<V: SettingsUiHost>(
                     );
                 // Visible columns first in the stored order, then hidden ones in
                 // canonical order so every column can be re-enabled.
-                let mut ordered = state.column_prefs.visible.clone();
-                for key in COLUMN_KEYS {
-                    let key = key.to_string();
-                    if !ordered.contains(&key) {
-                        ordered.push(key);
-                    }
-                }
+                let ordered = ordered_column_keys(&state.column_prefs);
                 let visible_len = state.column_prefs.visible.len();
                 for key in ordered {
                     let position = state.column_prefs.visible.iter().position(|k| *k == key);
+                    let key_index = COLUMN_KEYS.iter().position(|candidate| *candidate == key);
+                    let handles = key_index.and_then(|idx| state.column_focus.get(idx));
                     let ids = column_ids(&key);
                     let switch_key = key.clone();
                     let switch =
@@ -1876,8 +2045,19 @@ pub fn render_settings_content<V: SettingsUiHost>(
                                     );
                                 },
                             ));
+                    let accent = palette.accent;
+                    let mut switch_wrap = div()
+                        .rounded_sm()
+                        .p(px(1.0))
+                        .border_1()
+                        .border_color(gpui_kit::rgba(0x0000_0000))
+                        .focus(move |style| style.border_color(rgb(accent)))
+                        .child(switch);
+                    if let Some(handles) = handles {
+                        switch_wrap = switch_wrap.track_focus(&handles[0]);
+                    }
                     let up_key = key.clone();
-                    let up = Button::new(ids.1)
+                    let mut up = Button::new(ids.1)
                         .label("↑")
                         .disabled(position.is_none_or(|index| index == 0))
                         .on_click(
@@ -1891,8 +2071,11 @@ pub fn render_settings_content<V: SettingsUiHost>(
                                 );
                             }),
                         );
+                    if let Some(handles) = handles {
+                        up = up.track_focus(&handles[1]);
+                    }
                     let down_key = key.clone();
-                    let down = Button::new(ids.2)
+                    let mut down = Button::new(ids.2)
                         .label("↓")
                         .disabled(position.is_none_or(|index| index + 1 == visible_len))
                         .on_click(
@@ -1906,6 +2089,9 @@ pub fn render_settings_content<V: SettingsUiHost>(
                                 );
                             }),
                         );
+                    if let Some(handles) = handles {
+                        down = down.track_focus(&handles[2]);
+                    }
                     let label = column_label(&key);
                     let width = column_width_label(&state.column_prefs, &key);
                     column = column.child(
@@ -1915,7 +2101,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
                             .items_center()
                             .gap_2()
                             .py_1()
-                            .child(switch)
+                            .child(switch_wrap)
                             .child(
                                 div()
                                     .w(px(72.0))
@@ -2252,23 +2438,23 @@ mod tests {
     fn palettes_use_the_expected_catppuccin_values() {
         let dark = SettingsUiPalette::dark();
         assert_eq!(dark.surface, 0x313244);
-        assert_eq!(dark.overlay, 0x45475a);
+        assert_eq!(dark.overlay, 0x3b3d50);
         assert_eq!(dark.text, 0xcdd6f4);
-        assert_eq!(dark.subtext, 0xa6adc8);
-        assert_eq!(dark.muted, 0xa6adc8);
-        assert_eq!(dark.accent, 0x89b4fa);
+        assert_eq!(dark.subtext, 0xbac2de);
+        assert_eq!(dark.muted, 0xb0b8d4);
+        assert_eq!(dark.accent, 0x94bbfb);
         assert_eq!(dark.green, 0xa6e3a1);
-        assert_eq!(dark.red, 0xf38ba8);
+        assert_eq!(dark.red, 0xf69cb5);
 
         let light = SettingsUiPalette::light();
-        assert_eq!(light.surface, 0xccd0da);
-        assert_eq!(light.overlay, 0xbcc0cc);
-        assert_eq!(light.text, 0x4c4f69);
-        assert_eq!(light.subtext, 0x5c5f77);
-        assert_eq!(light.muted, 0x4c4f69);
-        assert_eq!(light.accent, 0x1e66f5);
-        assert_eq!(light.green, 0x40a02b);
-        assert_eq!(light.red, 0xd20f39);
+        assert_eq!(light.surface, 0xd8dce6);
+        assert_eq!(light.overlay, 0xc7cbd6);
+        assert_eq!(light.text, 0x2c2f42);
+        assert_eq!(light.subtext, 0x3c3f55);
+        assert_eq!(light.muted, 0x454860);
+        assert_eq!(light.accent, 0x1244ad);
+        assert_eq!(light.green, 0x1b5712);
+        assert_eq!(light.red, 0x9b0b2a);
     }
 
     /// sRGB 相対輝度（WCAG 2.x の定義）。0xRRGGBB を想定する。
@@ -2305,6 +2491,34 @@ mod tests {
                 palette.surface,
                 ratio
             );
+        }
+    }
+
+    #[test]
+    fn settings_palettes_meet_wcag_aa_contrast_on_all_surfaces() {
+        const WCAG_AA_NORMAL_TEXT: f64 = 4.5;
+        for (theme_name, palette) in [
+            ("dark", SettingsUiPalette::dark()),
+            ("light", SettingsUiPalette::light()),
+        ] {
+            let backgrounds = [("surface", palette.surface), ("overlay", palette.overlay)];
+            let foregrounds = [
+                ("text", palette.text),
+                ("subtext", palette.subtext),
+                ("muted", palette.muted),
+                ("accent", palette.accent),
+                ("green", palette.green),
+                ("red", palette.red),
+            ];
+            for (bg_name, bg) in backgrounds {
+                for (fg_name, fg) in foregrounds {
+                    let ratio = contrast_ratio(fg, bg);
+                    assert!(
+                        ratio >= WCAG_AA_NORMAL_TEXT,
+                        "{theme_name} SettingsUiPalette {fg_name} (#{fg:06x}) on {bg_name} (#{bg:06x}) has contrast {ratio:.2}:1 (< {WCAG_AA_NORMAL_TEXT}:1)"
+                    );
+                }
+            }
         }
     }
 
@@ -4632,8 +4846,19 @@ mod tests {
             settings_focus_order(SettingsTab::Appearance, "", false),
             vec![Search, Cancel, Save]
         );
+        // Files tab includes enabled column controls when the column section matches.
+        let files_order = settings_focus_order(SettingsTab::Files, "", false);
+        assert_eq!(files_order.first(), Some(&Search));
+        assert_eq!(files_order[files_order.len() - 2..], [Cancel, Save]);
+        assert!(
+            files_order
+                .iter()
+                .any(|target| matches!(target, SettingsFocusTarget::Column { .. })),
+            "Files tab must include column controls in the Tab focus cycle"
+        );
+        // When the query filters out the column section, only Search/Cancel/Save remain.
         assert_eq!(
-            settings_focus_order(SettingsTab::Files, "", false),
+            settings_focus_order(SettingsTab::Files, "隠しファイル", false),
             vec![Search, Cancel, Save]
         );
         // Personalize has only radio/switch rows, never a text editor.
@@ -4740,6 +4965,110 @@ mod tests {
         );
         assert_eq!(next_settings_focus(&[], Some(Search), false), None);
         assert_eq!(next_settings_focus(&[], Some(Search), true), None);
+    }
+
+    #[test]
+    fn files_tab_focus_order_includes_only_enabled_column_controls() {
+        use super::{
+            settings_column_control_action, settings_focus_order_with_columns,
+            SettingsColumnControl::{MoveDown, MoveUp, Toggle},
+            SettingsFocusTarget::{Cancel, Column, Save, Search},
+        };
+        use crate::settings::{ColumnPrefs, COLUMN_KEYS};
+
+        let idx = |key: &str| COLUMN_KEYS.iter().position(|k| *k == key).unwrap();
+        let name_idx = idx("name");
+        let kind_idx = idx("kind");
+        let size_idx = idx("size");
+        let modified_idx = idx("modified");
+
+        // Visible: ["size", "name"]; hidden in canonical order: ["kind", "modified"].
+        let prefs = ColumnPrefs {
+            visible: vec!["size".to_string(), "name".to_string()],
+            widths: Default::default(),
+        };
+        let order = settings_focus_order_with_columns(SettingsTab::Files, "", false, &prefs);
+        assert_eq!(
+            order,
+            vec![
+                Search,
+                // First visible column ("size"): Toggle + MoveDown (MoveUp disabled)
+                Column {
+                    key_index: size_idx,
+                    control: Toggle,
+                },
+                Column {
+                    key_index: size_idx,
+                    control: MoveDown,
+                },
+                // Last visible column ("name"): Toggle + MoveUp (MoveDown disabled)
+                Column {
+                    key_index: name_idx,
+                    control: Toggle,
+                },
+                Column {
+                    key_index: name_idx,
+                    control: MoveUp,
+                },
+                // Hidden columns in canonical order: Toggle only
+                Column {
+                    key_index: kind_idx,
+                    control: Toggle,
+                },
+                Column {
+                    key_index: modified_idx,
+                    control: Toggle,
+                },
+                Cancel,
+                Save,
+            ]
+        );
+
+        // Keyboard activation actions match visual & disabled state.
+        assert_eq!(
+            settings_column_control_action(size_idx, Toggle, &prefs),
+            Some(SettingsUiAction::SetColumnVisible {
+                key: "size".to_string(),
+                visible: false,
+            })
+        );
+        assert_eq!(
+            settings_column_control_action(size_idx, MoveUp, &prefs),
+            None
+        );
+        assert_eq!(
+            settings_column_control_action(size_idx, MoveDown, &prefs),
+            Some(SettingsUiAction::MoveColumn {
+                key: "size".to_string(),
+                delta: 1,
+            })
+        );
+        assert_eq!(
+            settings_column_control_action(name_idx, MoveUp, &prefs),
+            Some(SettingsUiAction::MoveColumn {
+                key: "name".to_string(),
+                delta: -1,
+            })
+        );
+        assert_eq!(
+            settings_column_control_action(name_idx, MoveDown, &prefs),
+            None
+        );
+        assert_eq!(
+            settings_column_control_action(modified_idx, Toggle, &prefs),
+            Some(SettingsUiAction::SetColumnVisible {
+                key: "modified".to_string(),
+                visible: true,
+            })
+        );
+        assert_eq!(
+            settings_column_control_action(modified_idx, MoveUp, &prefs),
+            None
+        );
+        assert_eq!(
+            settings_column_control_action(modified_idx, MoveDown, &prefs),
+            None
+        );
     }
 }
 
