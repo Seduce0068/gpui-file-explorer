@@ -14,14 +14,17 @@ mod history;
 mod icons;
 mod keymap;
 mod layout;
+mod load_state;
 mod modals;
 mod model;
 mod mounts;
+mod op_token;
 mod ops;
 mod palette;
 mod places;
 mod ports_gpui;
 mod preview;
+mod properties;
 mod reconcile;
 mod search;
 mod settings;
@@ -55,8 +58,18 @@ use gpui_kit::*;
 
 use crate::history::{History, NavMode};
 use crate::icons::{icon_for_entry, kind_for_entry};
+use crate::load_state::{
+    error_state_with_fresh_generation, listing_revision_is_current,
+    reconcile_partial_failure_status, should_apply_loaded_on_reconcile, should_apply_reconcile,
+    should_clear_error_on_reconcile, should_reload_after_load, LoadState,
+};
 use crate::mounts::MountPoint;
+use crate::op_token::{clear_op_token, install_op_token, op_is_active, OpToken};
 use crate::places::{build_places, sidebar_destinations, Place};
+use crate::properties::{
+    read_properties_snapshot, should_apply_properties_read, should_invalidate_props_read,
+    PropertiesErrorReaction,
+};
 use crate::settings::{
     next_theme_choice, resolve_theme, Settings, TabSession, ThemeChoice, ViewLayout,
     WindowBoundsState, MAX_TABS,
@@ -89,8 +102,8 @@ use gfe_core::model::{
     breadcrumb_segments, clamp_index, create_unique_folder, display_path, entry_for_path,
     fingerprint, first_index, grid_row_count, human_age_at, human_datetime, human_size,
     is_hidden_name, last_index, parent_dir, read_entries, read_entries_with_failures,
-    resolve_location_input, sort_entries, step_selection, visible_entries, Entry, FsError,
-    FsErrorKind, ReadEntriesOutcome, Selection, SortKey, SortOrder, SortSpec,
+    resolve_location_input, sort_entries, step_selection, visible_entries, Entry,
+    ReadEntriesOutcome, Selection, SortKey, SortOrder, SortSpec,
 };
 use gfe_core::ops::{CancelFlag, ConflictPolicy, OpError, OpStats};
 use gfe_core::search::{
@@ -1303,208 +1316,7 @@ struct DebugHooks {
     drop_target: Option<String>,
 }
 
-/// Current directory load state; `Loading` and `Error` are mutually exclusive
-/// by construction (DESIGN.md §5.5).
-#[derive(Clone, Debug)]
-enum LoadState {
-    Loading { generation: u64 },
-    Ready,
-    Error { generation: u64, error: String },
-}
-
-impl LoadState {
-    fn error_message(&self) -> Option<&str> {
-        match self {
-            LoadState::Error { error, .. } => Some(error),
-            _ => None,
-        }
-    }
-
-    fn is_loading(&self) -> bool {
-        matches!(self, LoadState::Loading { .. })
-    }
-
-    fn generation(&self) -> Option<u64> {
-        match self {
-            LoadState::Loading { generation } | LoadState::Error { generation, .. } => {
-                Some(*generation)
-            }
-            LoadState::Ready => None,
-        }
-    }
-}
-
-/// Build an error load state on a **fresh** generation.
-///
-/// Errors raised outside a reload callback (bad navigation path, mkdir
-/// failure, trash failure) must advance `generation` before being stored:
-/// the reload callback only applies when its captured generation still equals
-/// `load.generation()`. Reusing the current generation lets a reload that was
-/// already in flight pass that guard and replace the error with `Ready` plus
-/// stale entries (concurrency finding 1). Kept pure so the rule is unit-testable
-/// without a live GPUI `Context`.
-fn error_state_with_fresh_generation(generation: &mut u64, error: String) -> LoadState {
-    *generation = generation.wrapping_add(1);
-    LoadState::Error {
-        generation: *generation,
-        error,
-    }
-}
-
-/// Whether a successful background reconcile may clear a stale error overlay.
-///
-/// Only `Error` qualifies. `Loading` must be left alone: an explicit reload
-/// may have been dispatched after the reconcile read started, and its
-/// in-flight state is newer than the reconcile result.
-fn should_clear_error_on_reconcile(load: &LoadState) -> bool {
-    matches!(load, LoadState::Error { .. })
-}
-
-/// Whether a successful reconcile must (re-)apply the freshly read listing.
-///
-/// A changed fingerprint obviously needs a reload. A stale error overlay needs
-/// one too: the error path clears `entries`, so merely flipping `load` back to
-/// `Ready` would leave an empty list on screen (regression this helper guards).
-/// Kept pure so the recovery decision is unit-testable — the full state machine
-/// needs a live GPUI `Context` and cannot run in a unit test.
-fn should_apply_loaded_on_reconcile(changed: bool, clear_error: bool) -> bool {
-    changed || clear_error
-}
-
-/// Status for a reconcile read that skipped one or more entries.
-///
-/// `read_entries_with_failures` can return a usable listing together with
-/// `failed` paths. Applying that listing is still useful, but reporting it as a
-/// fully successful scan hides the gap; append the shared partial-failure
-/// fragment so the status bar stays honest (AZ06). Kept pure for a focused test.
-fn reconcile_partial_failure_status(failed: &[PathBuf]) -> String {
-    if failed.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "{}{}{} 件）",
-            RELOAD_WORD,
-            STATUS_PARTIAL_FAILURE_SUFFIX,
-            failed.len()
-        )
-    }
-}
-
-/// Whether an in-flight directory reconcile may apply its freshly read listing.
-///
-/// `reconcile` is dispatched only from the directory view, but the user can
-/// open search (Ctrl+F) while its background read is still in flight. Search
-/// completion rewrites `fingerprint`, so the generation/loading guards alone
-/// would let a stale reconcile callback pass and replace the search results
-/// with directory entries while the search bar stays open. The view must still
-/// be `Directory` when the result lands. `Trash` is rejected for the same
-/// reason (its listing is owned by the trash view).
-fn should_apply_reconcile(view: ViewSource, generation_ok: bool, loading: bool) -> bool {
-    view == ViewSource::Directory && generation_ok && !loading
-}
-
-/// Whether a reconcile read is still based on the newest listing.
-///
-/// Watch incrementals mutate `all_entries` directly and deliberately leave
-/// `generation` untouched (advancing it there would discard the deferred
-/// reload flag from finding 2). A read dispatched before such an incremental
-/// therefore passes the generation guard yet re-applies a snapshot missing the
-/// watcher's row. Comparing the revision captured at dispatch with the current
-/// one closes that gap. Kept pure for a focused test.
-fn listing_revision_is_current(current: u64, captured: u64) -> bool {
-    current == captured
-}
-
-/// Whether a watch event deferred during an in-flight load still needs a
-/// follow-up reload for the load now applying.
-///
-/// The flag carries the generation of the load whose snapshot predates the
-/// watch edit. A later load already sees that edit, so a flag from any other
-/// generation must not be consumed (and is dropped when generation advances).
-/// Kept pure so the rule is unit-testable without a live GPUI `Context`.
-fn should_reload_after_load(flag: Option<u64>, generation: u64) -> bool {
-    flag == Some(generation)
-}
-
 use reconcile::*;
-
-/// Whether a finished properties metadata read may still be applied.
-///
-/// `props_serial` is bumped on every open and close, so a callback from a
-/// superseded read must be discarded before it writes status, triggers a reload,
-/// or (re)installs the dialog with stale content. Kept pure for a focused test.
-fn should_apply_properties_read(current_serial: u64, read_serial: u64) -> bool {
-    current_serial == read_serial
-}
-
-/// Pure predicate for [`Explorer::set_active_modal`]: any modal transition that
-/// is not installing a Properties dialog must invalidate in-flight properties
-/// metadata reads so a slow read cannot resurrect Properties and clobber the
-/// newly active modal.
-fn should_invalidate_props_read(next: Option<ModalKind>) -> bool {
-    next != Some(ModalKind::Properties)
-}
-
-/// Identity of one background operation.
-///
-/// Every long-running or destructive action (transfer, trash, undo, redo,
-/// trash-view restore, rename) claims the shared sentinel through
-/// [`Explorer::begin_op`] and keeps a clone of this token. Completion handlers
-/// call [`Explorer::finish_op`], which clears the sentinel only while `id`
-/// still matches, so a late callback can never cancel a newer operation.
-#[derive(Clone, Debug)]
-pub(crate) struct OpToken {
-    id: u64,
-    cancel: Arc<CancelFlag>,
-}
-
-#[cfg(test)]
-impl OpToken {
-    fn is_cancelled(&self) -> bool {
-        self.cancel.is_cancelled()
-    }
-
-    fn cancel(&self) {
-        self.cancel.cancel();
-    }
-}
-
-/// Install a fresh cancellation flag and bump the *monotonic* operation id.
-/// Kept as a free function so the stale-completion rule is unit-testable
-/// without a GPUI context.
-fn install_op_token(id: &mut u64, cancel: &mut Option<Arc<CancelFlag>>) -> OpToken {
-    *id = id.wrapping_add(1);
-    let flag = Arc::new(CancelFlag::new());
-    *cancel = Some(flag.clone());
-    OpToken {
-        id: *id,
-        cancel: flag,
-    }
-}
-
-/// Clear the sentinel only when `token` still identifies the current op.
-///
-/// The id is deliberately **not** reset to zero: a stale completion carrying
-/// the old id must stay distinguishable from a freshly started operation.
-fn clear_op_token(current: u64, cancel: &mut Option<Arc<CancelFlag>>, token: &OpToken) -> bool {
-    if current != token.id {
-        return false;
-    }
-    *cancel = None;
-    true
-}
-
-/// Whether `token` still identifies an *active* sentinel owner.
-///
-/// `clear_op_token` deliberately keeps the monotonic id, so the id alone also
-/// matches an operation that has already settled. Requiring the live cancel
-/// flag stops a queued progress event from repainting "…中…" (and restoring
-/// `op_progress`) after the final status was applied. A newly started op
-/// installs a fresh id *and* flag, so a legitimate current transfer still
-/// passes while an old token never does.
-fn op_is_active(current_id: u64, cancel: &Option<Arc<CancelFlag>>, token: &OpToken) -> bool {
-    cancel.is_some() && current_id == token.id
-}
 
 /// Move `paths` to the system trash one by one, honouring Esc between items.
 ///
@@ -1526,103 +1338,6 @@ fn trash_batch(
         }
     }
     (trashed, failures, cancel.is_cancelled())
-}
-
-/// Metadata collected for the read-only properties dialog.
-///
-/// All fields are plain data so the blocking reads can happen on the background
-/// executor and only the finished snapshot is applied on the UI thread.
-#[derive(Debug)]
-struct PropertiesSnapshot {
-    is_symlink: bool,
-    is_dir: bool,
-    size: Option<u64>,
-    modified: Option<SystemTime>,
-    permissions: Option<String>,
-    symlink_target: Option<PathBuf>,
-}
-
-/// Read a file's metadata for the properties dialog.
-///
-/// Blocking: call from the background executor only, never from render. The
-/// order and fallbacks mirror the previous inline implementation exactly.
-fn read_properties_snapshot(path: &Path) -> Result<PropertiesSnapshot, FsError> {
-    // `symlink_metadata` sees broken links too and never follows them. Keep the
-    // io error so the caller can distinguish "gone" from "denied" and other
-    // failures instead of always blaming a vanished path.
-    let link_metadata = std::fs::symlink_metadata(path)
-        .map_err(|err| FsError::from_io(path.to_path_buf(), &err))?;
-    let is_symlink = link_metadata.file_type().is_symlink();
-    let metadata = std::fs::metadata(path).ok().or(Some(link_metadata.clone()));
-    let size = if link_metadata.is_dir() {
-        None
-    } else {
-        metadata.as_ref().map(|metadata| metadata.len())
-    };
-    let modified = metadata
-        .as_ref()
-        .and_then(|metadata| metadata.modified().ok());
-    #[cfg(unix)]
-    let permissions = {
-        use std::os::unix::fs::PermissionsExt;
-        metadata
-            .as_ref()
-            .map(|metadata| model::permissions_string(metadata.permissions().mode() & 0o777))
-    };
-    #[cfg(not(unix))]
-    let permissions: Option<String> = None;
-    let symlink_target = if is_symlink {
-        std::fs::read_link(path).ok()
-    } else {
-        None
-    };
-    Ok(PropertiesSnapshot {
-        is_symlink,
-        is_dir: link_metadata.is_dir(),
-        size,
-        modified,
-        permissions,
-        symlink_target,
-    })
-}
-
-/// Pure mapping from a failed properties metadata read to the UI reaction.
-/// Only `NotFound` reloads the listing; a permission error and every other
-/// failure keep the current view and show a distinct status.
-#[derive(Debug, PartialEq, Eq)]
-enum PropertiesErrorReaction {
-    PathGone,
-    AccessDenied,
-    Other,
-}
-
-impl PropertiesErrorReaction {
-    fn for_error(error: &FsError) -> Self {
-        match error {
-            FsError::Fs { kind, .. } | FsError::FsCause { kind, .. } => match kind {
-                FsErrorKind::NotFound => Self::PathGone,
-                FsErrorKind::PermissionDenied => Self::AccessDenied,
-                _ => Self::Other,
-            },
-            _ => Self::Other,
-        }
-    }
-
-    /// `(status text, whether to reload)` — pure so it can be tested directly.
-    fn apply(self, path: &Path, error: &FsError) -> (String, bool) {
-        match self {
-            Self::PathGone => (format!("{STATUS_PATH_GONE}: {}", display_path(path)), true),
-            // R02: 共有の STATUS_ACCESS_DENIED（strings.rs）を色分類表と同じく参照する。
-            Self::AccessDenied => (
-                format!("{STATUS_ACCESS_DENIED}: {}", display_path(path)),
-                false,
-            ),
-            Self::Other => (
-                format!("{STATUS_ERROR_PREFIX}{}", error.message_ja()),
-                false,
-            ),
-        }
-    }
 }
 
 /// Pure snapshot-mapping half of [`record_trashed_paths`].
