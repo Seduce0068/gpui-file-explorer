@@ -35,12 +35,12 @@ mod system_icons;
 mod tabs;
 mod terminal;
 mod thumbnails;
+mod trash_ops;
 mod trash_undo;
 mod trash_view;
 mod undo;
 mod watcher;
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -90,6 +90,9 @@ use crate::settings_status::{
 };
 use crate::system_icons::SystemIconResolver;
 use crate::tabs::{Tab, Tabs};
+use crate::trash_ops::{core_trash_items, record_trashed_paths, restore_trash_ids, trash_batch};
+#[cfg(test)]
+use crate::trash_ops::{restore_outcome_with_occupied_paths, trashed_ids_from_snapshot};
 #[cfg(test)]
 use crate::trash_undo::trash_undo_status;
 use crate::trash_undo::{
@@ -111,10 +114,7 @@ use gfe_core::search::{
     search_contents, search_roots, ContentSearchOptions, CountedPaths, SearchKind, SearchMode,
     SearchOptions, SearchResult, SearchScope,
 };
-use gfe_core::trash_view::{
-    missing_restore_ids, partition_restore_ids, partition_restore_outcome, redo_trash_targets,
-    RestoreByIdOutcome,
-};
+use gfe_core::trash_view::redo_trash_targets;
 
 // Catppuccin Mocha values: kept as the dark defaults because pure unit tests
 // (and a few self-free helpers) still reference these constants. Rendered views
@@ -137,7 +137,7 @@ const COLUMN_WIDTH_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
 /// `Path::exists` follows the link target, so a broken symlink looks absent
 /// even though the directory entry is still there. Undo and reveal must treat
 /// such a link as present; the check mirrors `copy_entry` / `move_entry`.
-fn path_present(path: &Path) -> bool {
+pub(crate) fn path_present(path: &Path) -> bool {
     path.exists() || path.is_symlink()
 }
 
@@ -1028,6 +1028,8 @@ fn empty_state_message(
     None
 }
 
+#[cfg(test)]
+use crate::strings::STATUS_TRASH_RESTORE_OCCUPIED;
 use crate::strings::{
     DIALOG_FOOTER_DELETE_SUFFIX, DIALOG_FOOTER_HINT, EMPTY_AREA_MENU_NEW_FOLDER,
     EMPTY_AREA_MENU_RELOAD, EMPTY_DIRECTORY, EMPTY_FILTERED, EMPTY_SEARCH, EMPTY_TRASH,
@@ -1070,8 +1072,8 @@ use crate::strings::{
     STATUS_TRASH_LOADING, STATUS_TRASH_LOAD_FAILED_PREFIX, STATUS_TRASH_NO_AUTO_REFRESH,
     STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_CUT, STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE,
     STATUS_TRASH_NO_PURGE, STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT,
-    STATUS_TRASH_NO_TERMINAL_PREFIX, STATUS_TRASH_PARTIAL_FAILED, STATUS_TRASH_RESTORE_OCCUPIED,
-    STATUS_UNDO_EMPTY, STATUS_UNDO_EXISTS_SUFFIX, STATUS_UNDO_FAILED, STATUS_UNDO_HISTORY_HINT,
+    STATUS_TRASH_NO_TERMINAL_PREFIX, STATUS_TRASH_PARTIAL_FAILED, STATUS_UNDO_EMPTY,
+    STATUS_UNDO_EXISTS_SUFFIX, STATUS_UNDO_FAILED, STATUS_UNDO_HISTORY_HINT,
     STATUS_UNDO_MISSING_SUFFIX, STATUS_WATCH_COUNT_SUFFIX, STATUS_WATCH_DISABLED,
     STATUS_WATCH_INIT_FAILED, STATUS_WATCH_PARTIAL, STATUS_WATCH_PREFIX,
     TERMINAL_COMMAND_DESCRIPTION, THEME_LABEL_DARK, THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
@@ -1317,203 +1319,6 @@ struct DebugHooks {
 }
 
 use reconcile::*;
-
-/// Move `paths` to the system trash one by one, honouring Esc between items.
-///
-/// Blocking: call from the background executor only. Returns the successfully
-/// trashed paths, the failures and whether cancellation was observed.
-fn trash_batch(
-    paths: Vec<PathBuf>,
-    cancel: &CancelFlag,
-) -> (Vec<PathBuf>, Vec<(PathBuf, String)>, bool) {
-    let mut trashed = Vec::new();
-    let mut failures = Vec::new();
-    for path in paths {
-        if cancel.is_cancelled() {
-            return (trashed, failures, true);
-        }
-        match trash_view::delete(&path) {
-            Ok(()) => trashed.push(path),
-            Err(error) => failures.push((path, error.to_string())),
-        }
-    }
-    (trashed, failures, cancel.is_cancelled())
-}
-
-/// Pure snapshot-mapping half of [`record_trashed_paths`].
-///
-/// Kept separate from the blocking trash listing so the byte-exact id mapping
-/// used by undo bookkeeping can be tested with synthetic non-UTF-8 paths: the
-/// real trash directory cannot be seeded deterministically in a unit test.
-fn trashed_ids_from_snapshot(
-    items: &[trash_view::TrashItem],
-    trashed: &[PathBuf],
-) -> Vec<(PathBuf, OsString)> {
-    trash_view::record_ids(items, trashed)
-}
-
-/// Resolve the trash ids of freshly trashed paths from a previously read
-/// listing. Blocking: call from the background executor only. An empty result
-/// (including a failed listing) leaves the undo entry empty, as before (F6-15).
-fn record_trashed_paths(trashed: &[PathBuf]) -> Vec<(PathBuf, OsString)> {
-    trash_view::list()
-        .map(|items| trashed_ids_from_snapshot(&items, trashed))
-        .unwrap_or_default()
-}
-
-/// Convert the platform trash listing into the GPUI-free core contract.
-/// Field-for-field and byte-exact: trash ids stay `OsString`, never lossy
-/// `String`, so undo bookkeeping and the pure core helpers agree on identity.
-fn core_trash_items(items: &[trash_view::TrashItem]) -> Vec<gfe_core::trash_view::TrashItem> {
-    items
-        .iter()
-        .map(|item| gfe_core::trash_view::TrashItem {
-            id: item.id.clone(),
-            name: item.name.clone(),
-            original_parent: item.original_parent.clone(),
-            time_deleted: item.time_deleted,
-        })
-        .collect()
-}
-
-/// AZ07: fold per-id destination-occupancy facts into an AY02 restore outcome.
-///
-/// An id still present in the trash whose original path is already occupied
-/// must stay in the trash and be reported as a *failed* restore (kept in undo
-/// for a retry after the user clears the collision) — never as `missing`,
-/// which would claim the item left the trash, and never as restored, which
-/// would let a later redo trash the foreign file at that path. Ids already
-/// confirmed restored are left untouched. Pure: both inputs are supplied by
-/// the caller, so the id-level split is testable without a trash directory.
-fn restore_outcome_with_occupied_paths(
-    mut outcome: RestoreByIdOutcome,
-    occupied: &[(OsString, String)],
-) -> RestoreByIdOutcome {
-    for (id, reason) in occupied {
-        outcome.missing_ids.retain(|missing| missing != id);
-        if !outcome.restored_ids.iter().any(|restored| restored == id)
-            && !outcome.failed.iter().any(|(failed, _)| failed == id)
-        {
-            outcome.failed.push((id.clone(), reason.clone()));
-        }
-    }
-    outcome
-}
-
-/// Blocking (call from the background executor): restore each recorded id on
-/// its own and return a per-item outcome.
-///
-/// For more than one id, `trash_view::restore_by_id` would hand the whole
-/// resolved set to one `restore_all`; a `RestoreCollision` after a few successes
-/// then becomes a single `Err`, so the UI treats every id as missing and
-/// re-queues ids that were already restored. Restoring one item per call keeps
-/// each result separate, and the pure core fold classifies restored / missing /
-/// failed ids (AY02) without any filesystem access in the test path. A single
-/// id uses the id-addressed wrapper (no partial success is possible) but still
-/// passes through the same destination-occupancy guard and pure fold (AZ07).
-fn restore_trash_ids(entries: &[(PathBuf, OsString)]) -> RestoreByIdOutcome {
-    // AZ07: resolve the trash listing once so both the single-id and multi-id
-    // branches share the same id-level occupancy facts and pure outcome fold.
-    let items = match trash_view::list() {
-        Ok(items) => items,
-        Err(_) => {
-            // Without a listing no id can be confirmed. Keep the whole entry
-            // in undo for a later retry instead of claiming a partial success.
-            return RestoreByIdOutcome {
-                restored_ids: Vec::new(),
-                missing_ids: entries.iter().map(|(_, id)| id.clone()).collect(),
-                failed: Vec::new(),
-            };
-        }
-    };
-    let core_items = core_trash_items(&items);
-    let ids: Vec<OsString> = entries.iter().map(|(_, id)| id.clone()).collect();
-    let (to_restore, _) = partition_restore_ids(&core_items, &ids);
-    let missing = missing_restore_ids(&core_items, &ids);
-    // AZ07: one id is already an id-level operation — `restore_by_id` resolves
-    // exactly that id, so there is no partial success to swallow. Keep the
-    // adapter's id-addressed path exercised for this case, but apply the same
-    // occupancy guard and pure fold as the multi-id branch below.
-    if let [entry] = entries {
-        let id = entry.1.clone();
-        let mut single_occupied = Vec::new();
-        if let Some(item) = items
-            .iter()
-            .find(|item| item.id.as_os_str() == id.as_os_str())
-        {
-            let original = item.original_path();
-            if path_present(&original) {
-                single_occupied.push((
-                    id.clone(),
-                    format!(
-                        "{STATUS_TRASH_RESTORE_OCCUPIED}: {}",
-                        display_path(&original)
-                    ),
-                ));
-            }
-        }
-        if !single_occupied.is_empty() {
-            return restore_outcome_with_occupied_paths(
-                partition_restore_outcome(&missing, &[]),
-                &single_occupied,
-            );
-        }
-        return match trash_view::restore_by_id(std::slice::from_ref(entry)) {
-            Ok((restored, missing_in_trash)) => restore_outcome_with_occupied_paths(
-                RestoreByIdOutcome {
-                    restored_ids: if restored > 0 {
-                        vec![id.clone()]
-                    } else {
-                        vec![]
-                    },
-                    missing_ids: if missing_in_trash > 0 {
-                        vec![id]
-                    } else {
-                        vec![]
-                    },
-                    failed: Vec::new(),
-                },
-                &[],
-            ),
-            Err(reason) => RestoreByIdOutcome {
-                failed: vec![(id, reason)],
-                ..RestoreByIdOutcome::default()
-            },
-        };
-    }
-    let mut occupied: Vec<(OsString, String)> = Vec::new();
-    let mut attempts: Vec<(OsString, Result<(), String>)> = Vec::new();
-    for item in &to_restore {
-        let id = item.id.clone();
-        let original = item.original_path();
-        // AZ07: never restore over a file that now sits at the original path.
-        // It may be a foreign file; skipping this id keeps it in the trash and
-        // the pure fold below records a collision failure instead of a bogus
-        // "missing" or a successful restore of somebody else's data.
-        if path_present(&original) {
-            occupied.push((
-                id,
-                format!(
-                    "{STATUS_TRASH_RESTORE_OCCUPIED}: {}",
-                    display_path(&original)
-                ),
-            ));
-            continue;
-        }
-        let result = match items
-            .iter()
-            .find(|candidate| candidate.id.as_os_str() == id.as_os_str())
-        {
-            Some(platform_item) => trash_view::restore(vec![platform_item.clone()]),
-            None => Err(format!(
-                "ゴミ箱一覧から id を再解決できませんでした: {}",
-                id.to_string_lossy()
-            )),
-        };
-        attempts.push((id, result));
-    }
-    restore_outcome_with_occupied_paths(partition_restore_outcome(&missing, &attempts), &occupied)
-}
 
 /// Common path filter for internal row drags **and** OS drops.
 ///
@@ -14466,12 +14271,14 @@ mod tests {
         assert!(trashed_ids_from_snapshot(&items, &[PathBuf::from("/tmp/missing")]).is_empty());
 
         // The blocking wrapper must use the exact mapper exercised above.
-        let source = include_str!("main.rs");
-        let wrapper = source_region(
-            source,
-            "fn record_trashed_paths(trashed: &[PathBuf])",
-            "fn internal_drop_paths(",
-        );
+        let source = include_str!("trash_ops.rs");
+        let start = source
+            .find("fn record_trashed_paths(trashed: &[PathBuf])")
+            .expect("missing record_trashed_paths in trash_ops.rs");
+        let end = source[start..]
+            .find("pub(crate) fn core_trash_items(")
+            .expect("missing core_trash_items in trash_ops.rs");
+        let wrapper = &source[start..start + end];
         assert!(
             wrapper.contains(concat!("trashed_ids_from_", "snapshot")),
             "record_trashed_paths must route through the tested mapper: {wrapper}"
@@ -18463,26 +18270,27 @@ mod tests {
     // all-or-nothing restore that swallowed per-id results.
     #[test]
     fn trash_restore_uses_per_id_occupancy_fold() {
-        let source = include_str!("main.rs");
-        let region = source_region(
-            source,
-            "fn restore_trash_ids(",
-            "/// Paths carried by an internal row drag",
-        );
+        let source = include_str!("trash_ops.rs");
+        let r_start = source
+            .find("fn restore_trash_ids(")
+            .expect("missing restore_trash_ids in trash_ops.rs");
+        let region = &source[r_start..];
         assert!(
             region.contains("STATUS_TRASH_RESTORE_OCCUPIED"),
             "the occupancy reason must be shared with strings.rs"
         );
-        let single = source_region(source, "if let [entry] = entries {", "let mut occupied:");
+        let s_start = region
+            .find("if let [entry] = entries {")
+            .expect("missing single-id branch");
+        let s_end = region[s_start..]
+            .find("let mut occupied:")
+            .expect("missing multi-id occupied vec");
+        let single = &region[s_start..s_start + s_end];
         assert!(
             single.contains("trash_view::restore_by_id("),
             "the single-id branch keeps the id-addressed adapter exercised"
         );
-        let multi = source_region(
-            source,
-            "let mut occupied: Vec<(OsString, String)>",
-            "/// Paths carried by an internal row drag",
-        );
+        let multi = &region[s_start + s_end..];
         assert!(
             !multi.contains("trash_view::restore_by_id("),
             "a batch must not fold a partial restore into one Err"
