@@ -3682,6 +3682,101 @@ fn should_resume_reconcile_on_activation(
     !was_active && now_active && (was_paused || inactive_streak > 0)
 }
 
+/// Action emitted by [`ReconcileLoopState::on_tick`] for a background loop task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReconcileTickAction {
+    /// Sleep `delay` and run a reconcile tick (reporting the updated `inactive_streak`).
+    SleepAndReconcile {
+        delay: Duration,
+        inactive_streak: u32,
+    },
+    /// Pause background polling and clear the owned loop task.
+    Pause,
+    /// The calling task has been superseded by a newer generation; exit without mutating state.
+    ExitStale,
+}
+
+/// Action emitted by [`ReconcileLoopState::on_activation_changed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReconcileActivationAction {
+    /// No loop restart needed.
+    Noop,
+    /// Run an immediate catch-up reconcile and spawn a replacement loop task.
+    ResumeAndReplaceTask,
+}
+
+/// Structured state machine for the background reconcile timer loop.
+///
+/// Tracks inactive backoff, pause/resume, and monotonically increasing task
+/// generations so a replaced sleeping task can never clear or mutate the
+/// active loop's state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ReconcileLoopState {
+    inactive_streak: u32,
+    paused: bool,
+    task_generation: Option<u64>,
+    next_task_generation: u64,
+}
+
+impl ReconcileLoopState {
+    /// Register a newly spawned loop task, unpausing and superseding any prior generation.
+    fn begin_task(&mut self) -> u64 {
+        self.paused = false;
+        self.next_task_generation = self.next_task_generation.wrapping_add(1);
+        let generation = self.next_task_generation;
+        self.task_generation = Some(generation);
+        generation
+    }
+
+    /// Whether `generation` still owns the active reconcile loop task.
+    fn is_current_task(&self, generation: u64) -> bool {
+        self.task_generation == Some(generation)
+    }
+
+    /// Advance the loop state on a timer tick for `generation`.
+    fn on_tick(&mut self, generation: u64, window_active: bool) -> ReconcileTickAction {
+        if !self.is_current_task(generation) {
+            return ReconcileTickAction::ExitStale;
+        }
+        match reconcile_poll_decision(window_active, self.inactive_streak) {
+            ReconcilePollDecision::PollAfter { delay, next_streak } => {
+                self.inactive_streak = next_streak;
+                ReconcileTickAction::SleepAndReconcile {
+                    delay,
+                    inactive_streak: next_streak,
+                }
+            }
+            ReconcilePollDecision::Pause => {
+                self.paused = true;
+                self.task_generation = None;
+                ReconcileTickAction::Pause
+            }
+        }
+    }
+
+    /// Update state on a window activation edge and decide whether to catch up
+    /// and replace the background loop task.
+    fn on_activation_changed(
+        &mut self,
+        was_active: bool,
+        now_active: bool,
+    ) -> ReconcileActivationAction {
+        if !now_active {
+            return ReconcileActivationAction::Noop;
+        }
+        let was_paused = self.paused;
+        let streak = self.inactive_streak;
+        self.inactive_streak = 0;
+        if should_resume_reconcile_on_activation(was_active, now_active, was_paused, streak)
+            || self.task_generation.is_none()
+        {
+            ReconcileActivationAction::ResumeAndReplaceTask
+        } else {
+            ReconcileActivationAction::Noop
+        }
+    }
+}
+
 /// Whether a Search-view watch batch invalidates the result snapshot beyond
 /// the paths that can be pruned in place.
 ///
@@ -3719,6 +3814,68 @@ fn removed_hits_watched(events: &[FsEvent], watched: &[PathBuf]) -> bool {
             _ => false,
         })
     })
+}
+
+/// Coalesced O(N + M) directory watch diff for a batch of incremental events.
+struct WatchBatchDiff {
+    removed: std::collections::HashSet<PathBuf>,
+    upserts: std::collections::HashMap<PathBuf, Entry>,
+}
+
+/// Coalesce a burst of incremental `Removed` / `Created` / `Modified` events
+/// into a single deduplicated set of removals and upserts in O(M) time.
+///
+/// Later events for the same path override earlier ones, paths outside `cwd`
+/// are ignored for `Created`/`Modified`, and a `Created`/`Modified` path that
+/// vanished before `load_entry` could stat it is folded into `removed`.
+fn coalesce_watch_batch(
+    cwd: &Path,
+    batch: Vec<FsEvent>,
+    mut load_entry: impl FnMut(&Path) -> Option<Entry>,
+) -> WatchBatchDiff {
+    #[derive(Clone, Copy)]
+    enum PathOp {
+        Remove,
+        Refresh,
+    }
+
+    let mut ops: std::collections::HashMap<PathBuf, PathOp> = std::collections::HashMap::new();
+    for event in batch {
+        match event {
+            FsEvent::Removed(paths) => {
+                for path in paths {
+                    ops.insert(path, PathOp::Remove);
+                }
+            }
+            FsEvent::Created(paths) | FsEvent::Modified(paths) => {
+                for path in paths {
+                    // Parent watches also report changes above cwd.
+                    if path.parent() == Some(cwd) {
+                        ops.insert(path, PathOp::Refresh);
+                    }
+                }
+            }
+            FsEvent::Rescan | FsEvent::Renamed { .. } => {}
+        }
+    }
+
+    let mut removed = std::collections::HashSet::new();
+    let mut upserts = std::collections::HashMap::new();
+    for (path, op) in ops {
+        match op {
+            PathOp::Remove => {
+                removed.insert(path);
+            }
+            PathOp::Refresh => {
+                if let Some(entry) = load_entry(&path) {
+                    upserts.insert(path, entry);
+                } else {
+                    removed.insert(path);
+                }
+            }
+        }
+    }
+    WatchBatchDiff { removed, upserts }
 }
 
 /// Whether the stored reconcile guard still describes the read that finished.
@@ -4252,10 +4409,9 @@ struct Explorer {
     /// A token is cleared on completion only when it still matches, so a read
     /// that outlives `reload` / `set_cwd` cannot block later ticks (AU08).
     reconcile_in_flight: Option<(u64, PathBuf)>,
-    /// Consecutive inactive-window reconcile ticks (drives exponential backoff).
-    reconcile_inactive_streak: u32,
-    /// True once background reconcile polling paused while the window was unfocused.
-    reconcile_paused: bool,
+    /// State machine for background reconcile backoff, pause/resume, and
+    /// task-generation ownership.
+    reconcile_loop_state: ReconcileLoopState,
     /// Active background reconcile loop task; dropped/replaced on resume so a
     /// long inactive backoff timer cancels immediately on focus.
     reconcile_loop_task: Option<Task<()>>,
@@ -4957,8 +5113,7 @@ impl Explorer {
             props_serial: 0,
             props_read_task: None,
             reconcile_in_flight: None,
-            reconcile_inactive_streak: 0,
-            reconcile_paused: false,
+            reconcile_loop_state: ReconcileLoopState::default(),
             reconcile_loop_task: None,
             load_task: None,
             needs_reload_after_load: None,
@@ -5995,7 +6150,7 @@ impl Explorer {
                         // AZ01: a removed directory also invalidates every
                         // cached result beneath it. Exact-match pruning would
                         // leave `sub/a.txt` behind with no stale notice.
-                        let covered: Vec<PathBuf> = this
+                        let covered: std::collections::HashSet<PathBuf> = this
                             .all_entries
                             .iter()
                             .filter(|entry| {
@@ -6064,44 +6219,25 @@ impl Explorer {
                         return;
                     }
                     let keep = this.selected_entry().map(|entry| entry.path.clone());
+                    let mut diff =
+                        coalesce_watch_batch(&this.cwd, batch, crate::model::entry_for_path);
                     let mut changed = false;
-                    for event in batch {
-                        match event {
-                            FsEvent::Removed(paths) => {
-                                for path in paths {
-                                    let before = this.all_entries.len();
-                                    this.all_entries.retain(|entry| entry.path != path);
-                                    changed |= this.all_entries.len() != before;
-                                }
+                    if !diff.removed.is_empty() {
+                        let before = this.all_entries.len();
+                        this.all_entries
+                            .retain(|entry| !diff.removed.contains(&entry.path));
+                        changed |= this.all_entries.len() != before;
+                    }
+                    if !diff.upserts.is_empty() {
+                        for slot in &mut this.all_entries {
+                            if let Some(entry) = diff.upserts.remove(&slot.path) {
+                                *slot = entry;
+                                changed = true;
                             }
-                            FsEvent::Created(paths) | FsEvent::Modified(paths) => {
-                                for path in paths {
-                                    // Parent watches also report changes above cwd.
-                                    if path.parent() != Some(this.cwd.as_path()) {
-                                        continue;
-                                    }
-                                    if let Some(entry) = crate::model::entry_for_path(&path) {
-                                        if let Some(slot) = this
-                                            .all_entries
-                                            .iter_mut()
-                                            .find(|entry| entry.path == path)
-                                        {
-                                            *slot = entry;
-                                        } else {
-                                            this.all_entries.push(entry);
-                                        }
-                                    } else {
-                                        this.all_entries.retain(|entry| entry.path != path);
-                                    }
-                                    changed = true;
-                                }
-                            }
-                            FsEvent::Rescan | FsEvent::Renamed { .. } => {
-                                // Z02: keep the F5 rescan-failure hint until a read succeeds.
-                                this.status = reconcile_aware_status(&this.status, STATUS_CHANGED);
-                                this.reload(cx);
-                                return;
-                            }
+                        }
+                        for entry in diff.upserts.into_values() {
+                            this.all_entries.push(entry);
+                            changed = true;
                         }
                     }
                     if changed {
@@ -6124,30 +6260,54 @@ impl Explorer {
 
     fn spawn_reconcile_loop(&mut self, cx: &mut Context<Self>) {
         let background = cx.background_executor().clone();
-        self.reconcile_paused = false;
+        let task_gen = self.reconcile_loop_state.begin_task();
+        tracing::debug!(task_gen, "reconcile loop started");
         self.reconcile_loop_task = Some(cx.spawn(async move |this, cx| loop {
-            let decision = match this.update(cx, |this, _cx| {
-                let decision =
-                    reconcile_poll_decision(this.window_active, this.reconcile_inactive_streak);
-                match decision {
-                    ReconcilePollDecision::PollAfter { next_streak, .. } => {
-                        this.reconcile_inactive_streak = next_streak;
-                    }
-                    ReconcilePollDecision::Pause => {
-                        this.reconcile_paused = true;
-                        this.reconcile_loop_task = None;
-                    }
+            let action = match this.update(cx, |this, _cx| {
+                let action = this
+                    .reconcile_loop_state
+                    .on_tick(task_gen, this.window_active);
+                if matches!(action, ReconcileTickAction::Pause) {
+                    this.reconcile_loop_task = None;
                 }
-                decision
+                action
             }) {
-                Ok(decision) => decision,
+                Ok(action) => action,
                 Err(_) => break,
             };
-            let ReconcilePollDecision::PollAfter { delay, .. } = decision else {
-                break;
+            let delay = match action {
+                ReconcileTickAction::SleepAndReconcile {
+                    delay,
+                    inactive_streak,
+                } => {
+                    if inactive_streak > 0 {
+                        tracing::debug!(
+                            task_gen,
+                            inactive_streak,
+                            delay_secs = delay.as_secs(),
+                            "reconcile loop backing off while window inactive"
+                        );
+                    }
+                    delay
+                }
+                ReconcileTickAction::Pause => {
+                    tracing::debug!(task_gen, "reconcile loop paused while window inactive");
+                    break;
+                }
+                ReconcileTickAction::ExitStale => {
+                    tracing::debug!(task_gen, "reconcile loop exiting after task replacement");
+                    break;
+                }
             };
             background.timer(delay).await;
-            if this.update(cx, |this, cx| this.reconcile(cx)).is_err() {
+            let keep_running = this.update(cx, |this, cx| {
+                if !this.reconcile_loop_state.is_current_task(task_gen) {
+                    return false;
+                }
+                this.reconcile(cx);
+                true
+            });
+            if !matches!(keep_running, Ok(true)) {
                 break;
             }
         }));
@@ -6157,15 +6317,21 @@ impl Explorer {
     /// while unfocused and catches up cleanly on activation.
     fn on_window_activation_changed(&mut self, active: bool, cx: &mut Context<Self>) {
         let was_active = self.window_active;
-        let was_paused = self.reconcile_paused;
-        let streak = self.reconcile_inactive_streak;
+        let was_paused = self.reconcile_loop_state.paused;
+        let streak = self.reconcile_loop_state.inactive_streak;
         self.window_active = active;
-        if active {
-            self.reconcile_inactive_streak = 0;
-            if should_resume_reconcile_on_activation(was_active, active, was_paused, streak) {
-                self.reconcile(cx);
-                self.spawn_reconcile_loop(cx);
-            }
+        if self
+            .reconcile_loop_state
+            .on_activation_changed(was_active, active)
+            == ReconcileActivationAction::ResumeAndReplaceTask
+        {
+            tracing::debug!(
+                was_paused,
+                streak,
+                "window reactivated; resuming reconcile loop with catch-up"
+            );
+            self.reconcile(cx);
+            self.spawn_reconcile_loop(cx);
         }
     }
 
@@ -7527,6 +7693,9 @@ impl Explorer {
                                 .and_then(|state| state.focused_column_action(window));
                             if let Some(action) = action {
                                 self.on_settings_action(action, cx);
+                                if let Some(state) = self.settings_ui() {
+                                    state.relocate_disabled_column_focus(window, cx);
+                                }
                             }
                         }
                         "enter" => {
@@ -7536,7 +7705,12 @@ impl Explorer {
                             if let Some(action) = action {
                                 match action {
                                     SettingsUiAction::Cancel => self.dismiss_settings_ui(cx),
-                                    other => self.on_settings_action(other, cx),
+                                    other => {
+                                        self.on_settings_action(other, cx);
+                                        if let Some(state) = self.settings_ui() {
+                                            state.relocate_disabled_column_focus(window, cx);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -19065,7 +19239,7 @@ mod tests {
                 "    fn spawn_reconcile_loop(",
                 &[
                     ".retain(|entry| !covered.contains(&entry.path));",
-                    "this.all_entries.retain(|entry| entry.path != path);",
+                    ".retain(|entry| !diff.removed.contains(&entry.path));",
                     "this.all_entries.push(entry);",
                 ],
             ),
@@ -24521,5 +24695,156 @@ mod tests {
         assert!(!should_resume_reconcile_on_activation(
             false, false, true, 3
         ));
+    }
+
+    #[test]
+    fn reconcile_loop_state_machine_enforces_backoff_pause_resume_and_task_replacement() {
+        use super::{
+            ReconcileActivationAction, ReconcileLoopState, ReconcileTickAction,
+            RECONCILE_INACTIVE_BACKOFF_BASE, RECONCILE_INACTIVE_MAX_INTERVAL, RECONCILE_INTERVAL,
+        };
+
+        let mut state = ReconcileLoopState::default();
+        let gen1 = state.begin_task();
+        assert!(state.is_current_task(gen1));
+        assert!(!state.paused);
+
+        // Steady active polling keeps streak at 0.
+        assert_eq!(
+            state.on_tick(gen1, true),
+            ReconcileTickAction::SleepAndReconcile {
+                delay: RECONCILE_INTERVAL,
+                inactive_streak: 0,
+            }
+        );
+
+        // Inactive ticks back off 30s -> 60s -> 120s, then pause and clear ownership.
+        assert_eq!(
+            state.on_tick(gen1, false),
+            ReconcileTickAction::SleepAndReconcile {
+                delay: RECONCILE_INACTIVE_BACKOFF_BASE,
+                inactive_streak: 1,
+            }
+        );
+        assert_eq!(
+            state.on_tick(gen1, false),
+            ReconcileTickAction::SleepAndReconcile {
+                delay: RECONCILE_INACTIVE_BACKOFF_BASE * 2,
+                inactive_streak: 2,
+            }
+        );
+        assert_eq!(
+            state.on_tick(gen1, false),
+            ReconcileTickAction::SleepAndReconcile {
+                delay: RECONCILE_INACTIVE_MAX_INTERVAL,
+                inactive_streak: 3,
+            }
+        );
+        assert_eq!(state.on_tick(gen1, false), ReconcileTickAction::Pause);
+        assert!(state.paused);
+        assert!(!state.is_current_task(gen1));
+
+        // Reactivating from paused triggers catch-up + replacement task.
+        assert_eq!(
+            state.on_activation_changed(false, true),
+            ReconcileActivationAction::ResumeAndReplaceTask
+        );
+        assert_eq!(state.inactive_streak, 0);
+        let gen2 = state.begin_task();
+        assert_ne!(gen1, gen2);
+        assert!(!state.paused);
+        assert!(state.is_current_task(gen2));
+
+        // Back off once, then reactivate mid-sleep: gen2 is replaced by gen3.
+        assert_eq!(
+            state.on_tick(gen2, false),
+            ReconcileTickAction::SleepAndReconcile {
+                delay: RECONCILE_INACTIVE_BACKOFF_BASE,
+                inactive_streak: 1,
+            }
+        );
+        assert_eq!(
+            state.on_activation_changed(false, true),
+            ReconcileActivationAction::ResumeAndReplaceTask
+        );
+        let gen3 = state.begin_task();
+        assert!(state.is_current_task(gen3));
+
+        // Stale gen2 ticking late must exit cleanly without pausing or mutating gen3.
+        assert_eq!(state.on_tick(gen2, false), ReconcileTickAction::ExitStale);
+        assert!(state.is_current_task(gen3));
+        assert!(!state.paused);
+        assert_eq!(state.inactive_streak, 0);
+
+        // Quick focus flicker before any inactive tick does not churn the task.
+        assert_eq!(
+            state.on_activation_changed(true, false),
+            ReconcileActivationAction::Noop
+        );
+        assert_eq!(
+            state.on_activation_changed(false, true),
+            ReconcileActivationAction::Noop
+        );
+        assert!(state.is_current_task(gen3));
+    }
+
+    #[test]
+    fn coalesce_watch_batch_deduplicates_events_and_respects_order_and_cwd() {
+        use super::coalesce_watch_batch;
+        use crate::model::Entry;
+        use crate::watcher::FsEvent;
+        use std::path::Path;
+
+        let cwd = Path::new("/tmp/watch-dir");
+        let a = cwd.join("a.txt");
+        let b = cwd.join("b.txt");
+        let c = cwd.join("c.txt");
+        let d = cwd.join("d.txt");
+        let outside = PathBuf::from("/tmp/other/z.txt");
+
+        let batch = vec![
+            // Repeated Created + Modified for `a` should only load `a` once.
+            FsEvent::Created(vec![a.clone(), outside.clone()]),
+            FsEvent::Modified(vec![a.clone()]),
+            // Created then Removed for `b` -> net removal.
+            FsEvent::Created(vec![b.clone()]),
+            FsEvent::Removed(vec![b.clone()]),
+            // Removed then Created for `c` -> net upsert.
+            FsEvent::Removed(vec![c.clone()]),
+            FsEvent::Created(vec![c.clone()]),
+            // Modified for `d` that vanished on disk -> folded into removal.
+            FsEvent::Modified(vec![d.clone()]),
+        ];
+
+        let mut loads = 0usize;
+        let diff = coalesce_watch_batch(cwd, batch, |path| {
+            loads += 1;
+            if path == d.as_path() {
+                return None;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            Some(Entry {
+                name: name.clone().into(),
+                name_text: name.clone(),
+                sort_key: name.to_lowercase(),
+                path: path.to_path_buf(),
+                is_dir: false,
+                is_file: true,
+                is_symlink: false,
+                size: 42,
+                modified: None,
+            })
+        });
+
+        // Only `a`, `c`, and `d` should be probed (not `b` or `outside`, and `a` only once).
+        assert_eq!(loads, 3);
+        assert!(diff.upserts.contains_key(&a));
+        assert!(diff.upserts.contains_key(&c));
+        assert!(!diff.upserts.contains_key(&b));
+        assert!(!diff.upserts.contains_key(&outside));
+        assert!(diff.removed.contains(&b));
+        assert!(diff.removed.contains(&d));
+        assert!(!diff.removed.contains(&a));
+        assert!(!diff.removed.contains(&c));
     }
 }

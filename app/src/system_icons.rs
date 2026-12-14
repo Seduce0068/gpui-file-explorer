@@ -26,9 +26,18 @@
 // scoped to this file under `-D warnings`.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::path::PathBuf;
+
+/// Maximum number of `(icon name, target size)` entries retained in
+/// [`SystemIconResolver`]'s lookup cache to prevent unbounded growth in
+/// long-running sessions.
+const ICON_CACHE_MAX_ENTRIES: usize = 1024;
+
+/// Maximum number of directory existence checks retained in
+/// [`SystemIconResolver`]'s directory cache.
+const DIR_EXISTS_CACHE_MAX_ENTRIES: usize = 2048;
 
 use crate::icons::{kind_for_entry, FileKind};
 use crate::model::Entry;
@@ -136,6 +145,13 @@ static EXTENSION_ICONS: &[(&str, &[&str])] = &[
 pub struct SystemIconResolver {
     /// `(icon name, target size) -> resolved path (or a cached miss)`.
     cache: HashMap<(String, u32), Option<PathBuf>>,
+    /// Insertion order for bounded FIFO eviction of [`Self::cache`].
+    cache_order: VecDeque<(String, u32)>,
+    /// Maximum number of entries allowed in [`Self::cache`].
+    cache_capacity: usize,
+    /// Cached `Path::is_dir()` results for theme/context/size directories so
+    /// repeated lookups avoid re-`stat`ing non-existent theme trees.
+    dir_exists_cache: HashMap<PathBuf, bool>,
     /// Search roots in priority order: user overrides first, then system.
     roots: Vec<PathBuf>,
     /// Theme directory names in priority order (Breeze first on KDE, or
@@ -203,6 +219,9 @@ impl SystemIconResolver {
 
         Self {
             cache: HashMap::new(),
+            cache_order: VecDeque::new(),
+            cache_capacity: ICON_CACHE_MAX_ENTRIES,
+            dir_exists_cache: HashMap::new(),
             roots,
             themes,
             prefer_dark: false,
@@ -224,6 +243,7 @@ impl SystemIconResolver {
         self.prefer_dark = prefer_dark;
         reorder_breeze_themes(&mut self.themes, prefer_dark);
         self.cache.clear();
+        self.cache_order.clear();
     }
 
     /// Resolve the system icon for a directory entry.
@@ -259,18 +279,18 @@ impl SystemIconResolver {
         'search: for root in &self.roots {
             for theme in &self.themes {
                 let theme_dir = root.join(theme);
-                if !theme_dir.is_dir() {
+                if !cached_is_dir(&mut self.dir_exists_cache, theme_dir.clone()) {
                     continue;
                 }
                 for context in CONTEXTS {
                     let context_dir = theme_dir.join(context);
-                    if !context_dir.is_dir() {
+                    if !cached_is_dir(&mut self.dir_exists_cache, context_dir.clone()) {
                         continue;
                     }
                     for variant in &variants {
                         for size_dir in &size_dirs {
                             let dir = context_dir.join(size_dir);
-                            if !dir.is_dir() {
+                            if !cached_is_dir(&mut self.dir_exists_cache, dir.clone()) {
                                 continue;
                             }
                             for extension in EXTENSIONS {
@@ -286,8 +306,30 @@ impl SystemIconResolver {
             }
         }
 
-        self.cache.insert(key, found.clone());
+        self.insert_cache_entry(key, found.clone());
         found
+    }
+
+    /// Insert an entry into the bounded icon lookup cache, evicting the oldest
+    /// entry when the cache is at capacity.
+    fn insert_cache_entry(&mut self, key: (String, u32), value: Option<PathBuf>) {
+        if self.cache_capacity == 0 {
+            return;
+        }
+        if let Some(slot) = self.cache.get_mut(&key) {
+            *slot = value;
+            return;
+        }
+        while self.cache.len() >= self.cache_capacity {
+            if let Some(oldest) = self.cache_order.pop_front() {
+                self.cache.remove(&oldest);
+            } else {
+                self.cache.clear();
+                break;
+            }
+        }
+        self.cache_order.push_back(key.clone());
+        self.cache.insert(key, value);
     }
 
     /// Configured theme search roots in priority order (user overrides first,
@@ -295,6 +337,19 @@ impl SystemIconResolver {
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
     }
+}
+
+/// Cached `Path::is_dir()` probe for icon theme, context, and size directories.
+fn cached_is_dir(cache: &mut HashMap<PathBuf, bool>, dir: PathBuf) -> bool {
+    if let Some(&exists) = cache.get(&dir) {
+        return exists;
+    }
+    let exists = dir.is_dir();
+    if cache.len() >= DIR_EXISTS_CACHE_MAX_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(dir, exists);
+    exists
 }
 
 // ----------------------------------------------------------- OS icon providers
@@ -628,6 +683,9 @@ mod tests {
     fn fixture_resolver(tree: &TempIconTree, themes: &[&str]) -> SystemIconResolver {
         SystemIconResolver {
             cache: std::collections::HashMap::new(),
+            cache_order: std::collections::VecDeque::new(),
+            cache_capacity: super::ICON_CACHE_MAX_ENTRIES,
+            dir_exists_cache: std::collections::HashMap::new(),
             roots: vec![tree.root().to_path_buf()],
             themes: themes.iter().map(|theme| theme.to_string()).collect(),
             prefer_dark: false,
@@ -1049,6 +1107,9 @@ mod tests {
 
         let mut resolver = SystemIconResolver {
             cache: std::collections::HashMap::new(),
+            cache_order: std::collections::VecDeque::new(),
+            cache_capacity: super::ICON_CACHE_MAX_ENTRIES,
+            dir_exists_cache: std::collections::HashMap::new(),
             roots: vec![first.root().to_path_buf(), second.root().to_path_buf()],
             themes: vec!["hicolor".to_string()],
             prefer_dark: false,
@@ -1375,5 +1436,96 @@ mod tests {
             "file-code"
         );
         assert!(!bundled.supports_folder_icons());
+    }
+
+    #[test]
+    fn icon_cache_enforces_bounded_capacity_with_fifo_eviction() {
+        let tree = TempIconTree::new("bounded-cache");
+        let icon_a = tree.put("hicolor", "mimetypes", "16", "icon-a", "svg");
+        let icon_b = tree.put("hicolor", "mimetypes", "16", "icon-b", "svg");
+        let icon_c = tree.put("hicolor", "mimetypes", "16", "icon-c", "svg");
+
+        let mut resolver = fixture_resolver(&tree, &["hicolor"]);
+        resolver.cache_capacity = 2;
+
+        assert_eq!(
+            resolver.icon_path_for_name("icon-a", 16),
+            Some(icon_a.clone())
+        );
+        assert_eq!(
+            resolver.icon_path_for_name("icon-b", 16),
+            Some(icon_b.clone())
+        );
+        assert_eq!(resolver.cache.len(), 2);
+        assert_eq!(resolver.cache_order.len(), 2);
+
+        // Inserting a third distinct entry evicts the oldest ("icon-a").
+        assert_eq!(
+            resolver.icon_path_for_name("icon-c", 16),
+            Some(icon_c.clone())
+        );
+        assert_eq!(resolver.cache.len(), 2);
+        assert_eq!(resolver.cache_order.len(), 2);
+        assert!(!resolver.cache.contains_key(&("icon-a".to_string(), 16)));
+        assert!(resolver.cache.contains_key(&("icon-b".to_string(), 16)));
+        assert!(resolver.cache.contains_key(&("icon-c".to_string(), 16)));
+
+        // Removing icon-a on disk proves it was truly evicted and re-probed.
+        std::fs::remove_file(&icon_a).expect("remove evicted icon");
+        assert_eq!(resolver.icon_path_for_name("icon-a", 16), None);
+        assert_eq!(resolver.cache.len(), 2);
+        // Removing icon-c on disk while it is still cached still returns the cached hit.
+        std::fs::remove_file(&icon_c).expect("remove cached icon");
+        assert_eq!(resolver.icon_path_for_name("icon-c", 16), Some(icon_c));
+    }
+
+    #[test]
+    fn theme_directory_existence_is_cached_across_lookups() {
+        let tree = TempIconTree::new("dir-exists-cache");
+        let mut resolver = fixture_resolver(&tree, &["missing-theme", "hicolor"]);
+        let fallback_icon = tree.put("hicolor", "mimetypes", "16", "text-plain", "svg");
+
+        // First lookup probes `missing-theme` (absent) and caches `false`.
+        assert_eq!(
+            resolver.icon_path_for_name("text-plain", 16),
+            Some(fallback_icon)
+        );
+        let missing_theme_dir = tree.root().join("missing-theme");
+        assert_eq!(
+            resolver.dir_exists_cache.get(&missing_theme_dir),
+            Some(&false)
+        );
+        assert_eq!(
+            resolver.dir_exists_cache.get(&tree.root().join("hicolor")),
+            Some(&true)
+        );
+
+        // Even if `missing-theme` appears later on disk, a lookup for a new icon
+        // reuses the cached directory-existence miss instead of re-statting it.
+        tree.put("missing-theme", "mimetypes", "16", "text-rust", "svg");
+        let hicolor_rust = tree.put("hicolor", "mimetypes", "16", "text-rust", "svg");
+        assert_eq!(
+            resolver.icon_path_for_name("text-rust", 16),
+            Some(hicolor_rust)
+        );
+    }
+
+    #[test]
+    fn set_prefer_dark_clears_lookup_cache_and_eviction_queue() {
+        let tree = TempIconTree::new("dark-clears-queue");
+        let light = tree.put("breeze", "mimetypes", "16", "text-rust", "svg");
+        let dark = tree.put("breeze-dark", "mimetypes", "16", "text-rust", "svg");
+
+        let mut resolver = fixture_resolver(&tree, &["breeze", "breeze-dark"]);
+        resolver.cache_capacity = 4;
+        assert_eq!(resolver.icon_path_for_name("text-rust", 16), Some(light));
+        assert_eq!(resolver.cache.len(), 1);
+        assert_eq!(resolver.cache_order.len(), 1);
+
+        resolver.set_prefer_dark(true);
+        assert!(resolver.cache.is_empty());
+        assert!(resolver.cache_order.is_empty());
+        assert_eq!(resolver.cache_capacity, 4);
+        assert_eq!(resolver.icon_path_for_name("text-rust", 16), Some(dark));
     }
 }
