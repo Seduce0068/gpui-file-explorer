@@ -2015,7 +2015,7 @@ mod workflow_tests {
 
     #[test]
     fn encode_rgba_png_produces_valid_sniffable_png_with_declared_dimensions() {
-        let rgba = vec![255u8, 128, 64, 255].repeat(32 * 24);
+        let rgba = [255u8, 128, 64, 255].repeat(32 * 24);
         let png = encode_rgba_png(&rgba, 32, 24).expect("encode 32x24 png");
         assert_eq!(sniff_image_format(&png), Some(ImageFormat::Png));
         assert_eq!(
@@ -2026,7 +2026,7 @@ mod workflow_tests {
             })
         );
         // Verify multi-block (>65535 raw bytes) 128x128 RGBA PNG succeeds too.
-        let large_rgba = vec![10u8, 20, 30, 255].repeat(128 * 128);
+        let large_rgba = [10u8, 20, 30, 255].repeat(128 * 128);
         let large_png = encode_rgba_png(&large_rgba, 128, 128).expect("encode 128x128 png");
         assert_eq!(sniff_image_format(&large_png), Some(ImageFormat::Png));
         assert_eq!(
