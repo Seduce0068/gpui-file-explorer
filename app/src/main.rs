@@ -15,8 +15,10 @@ mod modals;
 mod model;
 mod mounts;
 mod ops;
+mod palette;
 mod ports_gpui;
 mod preview;
+mod reconcile;
 mod search;
 mod settings;
 mod settings_ui;
@@ -46,7 +48,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::history::{History, NavMode};
-use crate::icons::{icon_for_entry, kind_for_entry, FileKind};
+#[cfg(test)]
+use crate::icons::FileKind;
+use crate::icons::{icon_for_entry, kind_for_entry};
 use crate::mounts::MountPoint;
 use crate::settings::{
     next_theme_choice, resolve_theme, ColumnPrefs, Settings, SettingsSaveError, TabSession,
@@ -79,173 +83,15 @@ use gfe_core::trash_view::{
 // (and a few self-free helpers) still reference these constants. Rendered views
 // use `Explorer::palette`, which selects the Mocha or Latte set from the
 // effective theme.
-const C_BASE: u32 = 0x1e1e2e;
-const C_MANTLE: u32 = 0x181825;
-const C_SURFACE: u32 = 0x313244;
-const C_OVERLAY: u32 = 0x3b3d50;
-const C_TEXT: u32 = 0xcdd6f4;
-const C_SUBTEXT: u32 = 0xbac2de;
-const C_MUTED: u32 = 0xb0b8d4;
-const C_DIM: u32 = 0xa6aecb;
-const C_BLUE: u32 = 0x94bbfb;
-const C_GREEN: u32 = 0xa6e3a1;
-const C_YELLOW: u32 = 0xf9e2af;
-const C_RED: u32 = 0xf69cb5;
-const C_MAUVE: u32 = 0xcba6f7;
-const C_TEAL: u32 = 0x94e2d5;
-const C_LAVENDER: u32 = 0xb4befe;
 
-/// Every hand-drawn color in the explorer, for the active light/dark theme.
-///
-/// GPUI Component themes its own widgets, but the file explorer paints its
-/// list, sidebar, toolbar and dialogs directly. Keeping both Catppuccin
-/// flavors in one `Copy` value lets a theme change refresh every surface with
-/// a single field assignment (see [`Explorer::apply_theme_mode`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct AppPalette {
-    base: u32,
-    mantle: u32,
-    surface: u32,
-    overlay: u32,
-    text: u32,
-    subtext: u32,
-    muted: u32,
-    dim: u32,
-    blue: u32,
-    green: u32,
-    yellow: u32,
-    red: u32,
-    mauve: u32,
-    teal: u32,
-    lavender: u32,
-    /// Keyboard-focus row tint (a darker/lighter step off `base`).
-    focus: u32,
-}
+use palette::*;
 
-impl AppPalette {
-    /// Catppuccin Mocha (the historical application palette).
-    const fn dark() -> Self {
-        Self {
-            base: C_BASE,
-            mantle: C_MANTLE,
-            surface: C_SURFACE,
-            overlay: C_OVERLAY,
-            text: C_TEXT,
-            subtext: C_SUBTEXT,
-            muted: C_MUTED,
-            dim: C_DIM,
-            blue: C_BLUE,
-            green: C_GREEN,
-            yellow: C_YELLOW,
-            red: C_RED,
-            mauve: C_MAUVE,
-            teal: C_TEAL,
-            lavender: C_LAVENDER,
-            focus: 0x252537,
-        }
-    }
-
-    /// Catppuccin Latte tuned so every text and status color meets WCAG 2.1 AA
-    /// (>= 4.5:1 contrast) against `base`, `mantle`, `surface`, and `overlay` (#46).
-    const fn light() -> Self {
-        Self {
-            base: 0xeff1f5,
-            mantle: 0xe6e9ef,
-            surface: 0xd8dce6,
-            overlay: 0xc7cbd6,
-            text: 0x2c2f42,
-            subtext: 0x3c3f55,
-            muted: 0x454860,
-            dim: 0x4c4f69,
-            blue: 0x1244ad,
-            green: 0x1b5712,
-            yellow: 0x704304,
-            red: 0x9b0b2a,
-            mauve: 0x6221b5,
-            teal: 0x0a565b,
-            lavender: 0x3444b8,
-            focus: 0xdad9e9,
-        }
-    }
-
-    fn for_mode(mode: ThemeMode) -> Self {
-        if mode.is_dark() {
-            Self::dark()
-        } else {
-            Self::light()
-        }
-    }
-
-    /// Re-map the pure `status_color` classifier's Mocha constants onto the
-    /// active palette so warnings/errors stay legible on the light background.
-    fn status_color(&self, status: &str) -> u32 {
-        match status_color(status) {
-            C_YELLOW => self.yellow,
-            C_RED => self.red,
-            _ => self.green,
-        }
-    }
-
-    /// Icon tint for a file kind, from the active palette. The standalone
-    /// `kind_color` stays Mocha-based for its pure unit tests; this method is
-    /// what the rendered rows and cells use.
-    fn kind_color(&self, kind: FileKind) -> u32 {
-        match kind {
-            FileKind::Folder => self.blue,
-            FileKind::Symlink => self.muted,
-            FileKind::Image => self.green,
-            FileKind::Code => self.lavender,
-            FileKind::Archive => self.yellow,
-            FileKind::Pdf => self.red,
-            FileKind::Text => self.subtext,
-            FileKind::Audio => self.mauve,
-            FileKind::Video => self.teal,
-            FileKind::Unknown => self.muted,
-        }
-    }
-}
-
-/// WCAG 2.1 relative luminance for a `0xRRGGBB` sRGB color.
-#[cfg(test)]
-fn wcag_relative_luminance(rgb: u32) -> f64 {
-    fn channel(byte: u32) -> f64 {
-        let v = f64::from(byte & 0xff) / 255.0;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    0.2126 * channel(rgb >> 16) + 0.7152 * channel(rgb >> 8) + 0.0722 * channel(rgb)
-}
-
-/// WCAG 2.1 contrast ratio between two `0xRRGGBB` sRGB colors.
-#[cfg(test)]
-fn wcag_contrast_ratio(fg: u32, bg: u32) -> f64 {
-    let l1 = wcag_relative_luminance(fg);
-    let l2 = wcag_relative_luminance(bg);
-    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
-    (hi + 0.05) / (lo + 0.05)
-}
-
-const RECONCILE_INTERVAL: Duration = Duration::from_secs(10);
-/// First backed-off reconcile interval after the window becomes inactive.
-const RECONCILE_INACTIVE_BACKOFF_BASE: Duration = Duration::from_secs(30);
-/// Upper bound on inactive-window reconcile backoff before pausing.
-const RECONCILE_INACTIVE_MAX_INTERVAL: Duration = Duration::from_secs(120);
-/// Number of backed-off inactive ticks before background reconcile pauses
-/// completely until the window regains focus.
-const RECONCILE_INACTIVE_PAUSE_AFTER: u32 = 3;
 const SELF_OP_SUPPRESS: Duration = Duration::from_millis(1500);
 /// Throttle progress-bar updates so a fast copy does not flood the UI.
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(80);
 /// BN18: a column-width drag only updates memory; the settings file is written
 /// once after the pointer has settled for this long (the drag has ended).
 const COLUMN_WIDTH_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
-/// Debounce rapid keystrokes in the directory name filter so large folders do
-/// not re-filter and re-render on every single character.
-const DIR_NAME_FILTER_DEBOUNCE: Duration = Duration::from_millis(120);
-
 /// Layout metrics shared by the list page-step and the icon grid. Keeping
 /// them named avoids drift between the row height and the grid cell height.
 const ROW_HEIGHT_PX: f64 = 28.0;
@@ -822,7 +668,7 @@ const STATUS_ERROR_MARKERS: &[&str] = &[
 /// エラーを先に判定しつつ、そのエラー断片がより具体的な警告通知に包含される
 /// 場合だけ警告を優先する。具体的なエラーは警告より先に赤へ解決され、
 /// 具体的な拒否通知は warning(amber) のまま維持される。
-fn status_color(status: &str) -> u32 {
+pub(crate) fn status_color(status: &str) -> u32 {
     // 「開けません」(N02) は warning マーカーだが、起動エラー
     // "エラー: 起動ディレクトリを開けませんでした" にも現れるため、明示的な
     // 接頭辞は常に最優先で赤にする。X09 / Y01: STATUS_INVALID_CLI_DIR 自体も
@@ -1789,7 +1635,7 @@ use fuzzy::*;
 
 /// Which listing the window currently shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ViewSource {
+pub(crate) enum ViewSource {
     Directory,
     Trash,
     Search,
@@ -2589,323 +2435,7 @@ fn should_reload_after_load(flag: Option<u64>, generation: u64) -> bool {
     flag == Some(generation)
 }
 
-/// Whether the 10s timer may dispatch a new directory reconcile.
-///
-/// A slow `read_entries` can outlive the timer interval. Starting another read
-/// would accumulate an extra `Vec<Entry>` snapshot and background task; the
-/// generation guard only prevents a stale result from being *applied*, not the
-/// wasted concurrent read. `in_flight` is set when a read is dispatched and
-/// cleared on every completion path (success or error). Kept pure so the decision
-/// is unit-testable without a live GPUI `Context`.
-fn should_start_reconcile(in_flight: bool, loading: bool, view: ViewSource) -> bool {
-    !in_flight && !loading && view == ViewSource::Directory
-}
-
-/// Decision for handling an edit or Enter key in the directory name filter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DirNameFilterAction {
-    /// Text matches the already-applied filter and no debounce timer is pending.
-    Noop,
-    /// Text returned to the already-applied filter; cancel the pending timer.
-    CancelPending,
-    /// Cancel any pending timer and apply the filter immediately (clear or Enter).
-    ApplyNow,
-    /// Restart the debounce timer and apply after `Duration`.
-    Debounce(Duration),
-}
-
-/// Pure debounce policy for the directory name filter.
-///
-/// Rapid typing coalesces behind `DIR_NAME_FILTER_DEBOUNCE`, while clearing
-/// the filter (empty or whitespace-only) or pressing Enter applies immediately.
-fn dir_name_filter_action(
-    applied: &str,
-    next: &str,
-    immediate: bool,
-    has_pending: bool,
-) -> DirNameFilterAction {
-    if applied == next {
-        return if has_pending {
-            DirNameFilterAction::CancelPending
-        } else {
-            DirNameFilterAction::Noop
-        };
-    }
-    if immediate || next.trim().is_empty() {
-        DirNameFilterAction::ApplyNow
-    } else {
-        DirNameFilterAction::Debounce(DIR_NAME_FILTER_DEBOUNCE)
-    }
-}
-
-/// Next step for the background directory reconciliation loop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReconcilePollDecision {
-    /// Sleep `delay` and then run a reconcile tick (advancing streak to `next_streak`).
-    PollAfter { delay: Duration, next_streak: u32 },
-    /// Pause background polling until the window becomes active again.
-    Pause,
-}
-
-/// Pure backoff/pause policy for the background reconcile timer.
-///
-/// While the window is active, ticks run at `RECONCILE_INTERVAL` (10s). While
-/// inactive/unfocused, intervals back off exponentially (`30s -> 60s -> 120s`,
-/// capped at `RECONCILE_INACTIVE_MAX_INTERVAL`) and then pause completely once
-/// `inactive_streak >= RECONCILE_INACTIVE_PAUSE_AFTER` so idle CPU/I/O stays
-/// minimal.
-fn reconcile_poll_decision(window_active: bool, inactive_streak: u32) -> ReconcilePollDecision {
-    if window_active {
-        return ReconcilePollDecision::PollAfter {
-            delay: RECONCILE_INTERVAL,
-            next_streak: 0,
-        };
-    }
-    if inactive_streak >= RECONCILE_INACTIVE_PAUSE_AFTER {
-        return ReconcilePollDecision::Pause;
-    }
-    let multiplier = 1u32.checked_shl(inactive_streak).unwrap_or(u32::MAX);
-    let delay = RECONCILE_INACTIVE_BACKOFF_BASE
-        .saturating_mul(multiplier)
-        .min(RECONCILE_INACTIVE_MAX_INTERVAL);
-    ReconcilePollDecision::PollAfter {
-        delay,
-        next_streak: inactive_streak.saturating_add(1),
-    }
-}
-
-/// Whether regaining window focus should trigger an immediate catch-up
-/// reconcile and restart the active 10s loop.
-fn should_resume_reconcile_on_activation(
-    was_active: bool,
-    now_active: bool,
-    was_paused: bool,
-    inactive_streak: u32,
-) -> bool {
-    !was_active && now_active && (was_paused || inactive_streak > 0)
-}
-
-/// Action emitted by [`ReconcileLoopState::on_tick`] for a background loop task.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReconcileTickAction {
-    /// Sleep `delay` and run a reconcile tick (reporting the updated `inactive_streak`).
-    SleepAndReconcile {
-        delay: Duration,
-        inactive_streak: u32,
-    },
-    /// Pause background polling and clear the owned loop task.
-    Pause,
-    /// The calling task has been superseded by a newer generation; exit without mutating state.
-    ExitStale,
-}
-
-/// Action emitted by [`ReconcileLoopState::on_activation_changed`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReconcileActivationAction {
-    /// No loop restart needed.
-    Noop,
-    /// Run an immediate catch-up reconcile and spawn a replacement loop task.
-    ResumeAndReplaceTask,
-}
-
-/// Structured state machine for the background reconcile timer loop.
-///
-/// Tracks inactive backoff, pause/resume, and monotonically increasing task
-/// generations so a replaced sleeping task can never clear or mutate the
-/// active loop's state.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct ReconcileLoopState {
-    inactive_streak: u32,
-    paused: bool,
-    task_generation: Option<u64>,
-    next_task_generation: u64,
-}
-
-impl ReconcileLoopState {
-    /// Register a newly spawned loop task, unpausing and superseding any prior generation.
-    fn begin_task(&mut self) -> u64 {
-        self.paused = false;
-        self.next_task_generation = self.next_task_generation.wrapping_add(1);
-        let generation = self.next_task_generation;
-        self.task_generation = Some(generation);
-        generation
-    }
-
-    /// Whether `generation` still owns the active reconcile loop task.
-    fn is_current_task(&self, generation: u64) -> bool {
-        self.task_generation == Some(generation)
-    }
-
-    /// Advance the loop state on a timer tick for `generation`.
-    fn on_tick(&mut self, generation: u64, window_active: bool) -> ReconcileTickAction {
-        if !self.is_current_task(generation) {
-            return ReconcileTickAction::ExitStale;
-        }
-        match reconcile_poll_decision(window_active, self.inactive_streak) {
-            ReconcilePollDecision::PollAfter { delay, next_streak } => {
-                self.inactive_streak = next_streak;
-                ReconcileTickAction::SleepAndReconcile {
-                    delay,
-                    inactive_streak: next_streak,
-                }
-            }
-            ReconcilePollDecision::Pause => {
-                self.paused = true;
-                self.task_generation = None;
-                ReconcileTickAction::Pause
-            }
-        }
-    }
-
-    /// Update state on a window activation edge and decide whether to catch up
-    /// and replace the background loop task.
-    fn on_activation_changed(
-        &mut self,
-        was_active: bool,
-        now_active: bool,
-    ) -> ReconcileActivationAction {
-        if !now_active {
-            return ReconcileActivationAction::Noop;
-        }
-        let was_paused = self.paused;
-        let streak = self.inactive_streak;
-        self.inactive_streak = 0;
-        if should_resume_reconcile_on_activation(was_active, now_active, was_paused, streak)
-            || self.task_generation.is_none()
-        {
-            ReconcileActivationAction::ResumeAndReplaceTask
-        } else {
-            ReconcileActivationAction::Noop
-        }
-    }
-}
-
-/// Whether a Search-view watch batch invalidates the result snapshot beyond
-/// the paths that can be pruned in place.
-///
-/// `Removed` entries can be dropped from the cached listing by path. Every
-/// other event (Created / Modified / Rescan / Renamed) may add or move results
-/// that the snapshot cannot represent. Neither reconcile nor reload is allowed
-/// while Search is active, so marking the view stale is the only recovery.
-/// Kept pure so the decision is unit-testable without a live GPUI `Context`.
-fn search_view_watch_needs_stale(events: &[FsEvent]) -> bool {
-    events
-        .iter()
-        .any(|event| !matches!(event, FsEvent::Removed(_)))
-}
-
-/// Whether a removed path covers a cached Search result.
-///
-/// Pruning results by exact path leaves the descendants of a deleted
-/// directory behind (`sub/a.txt` after `sub/` vanished) while the batch holds
-/// only `Removed`, so `search_view_watch_needs_stale` would report no staleness.
-/// `Path::starts_with` compares whole components, so `/a/b` does not cover
-/// `/a/bc`. Kept pure for a focused test (AZ01).
-fn removed_path_covers_result(removed: &Path, result: &Path) -> bool {
-    result == removed || result.starts_with(removed)
-}
-
-/// Whether a `Removed` event names one of the roots the OS watcher tracks.
-///
-/// The kernel can drop a watch (deleted / unmounted directory) while
-/// `DirWatcher` still records it, so the manager must invalidate its set and
-/// re-register before any later event can arrive (AZ02). Kept pure for a test.
-fn removed_hits_watched(events: &[FsEvent], watched: &[PathBuf]) -> bool {
-    watched.iter().any(|path| {
-        events.iter().any(|event| match event {
-            FsEvent::Removed(paths) => paths.contains(path),
-            _ => false,
-        })
-    })
-}
-
-/// Coalesced O(N + M) directory watch diff for a batch of incremental events.
-struct WatchBatchDiff {
-    removed: std::collections::HashSet<PathBuf>,
-    upserts: std::collections::HashMap<PathBuf, Entry>,
-}
-
-/// Coalesce a burst of incremental `Removed` / `Created` / `Modified` events
-/// into a single deduplicated set of removals and upserts in O(M) time.
-///
-/// Later events for the same path override earlier ones, paths outside `cwd`
-/// are ignored for `Created`/`Modified`, and a `Created`/`Modified` path that
-/// vanished before `load_entry` could stat it is folded into `removed`.
-fn coalesce_watch_batch(
-    cwd: &Path,
-    batch: Vec<FsEvent>,
-    mut load_entry: impl FnMut(&Path) -> Option<Entry>,
-) -> WatchBatchDiff {
-    #[derive(Clone, Copy)]
-    enum PathOp {
-        Remove,
-        Refresh,
-    }
-
-    let mut ops: std::collections::HashMap<PathBuf, PathOp> = std::collections::HashMap::new();
-    for event in batch {
-        match event {
-            FsEvent::Removed(paths) => {
-                for path in paths {
-                    ops.insert(path, PathOp::Remove);
-                }
-            }
-            FsEvent::Created(paths) | FsEvent::Modified(paths) => {
-                for path in paths {
-                    // Parent watches also report changes above cwd.
-                    if path.parent() == Some(cwd) {
-                        ops.insert(path, PathOp::Refresh);
-                    }
-                }
-            }
-            FsEvent::Rescan | FsEvent::Renamed { .. } => {}
-        }
-    }
-
-    let mut removed = std::collections::HashSet::new();
-    let mut upserts = std::collections::HashMap::new();
-    for (path, op) in ops {
-        match op {
-            PathOp::Remove => {
-                removed.insert(path);
-            }
-            PathOp::Refresh => {
-                if let Some(entry) = load_entry(&path) {
-                    upserts.insert(path, entry);
-                } else {
-                    removed.insert(path);
-                }
-            }
-        }
-    }
-    WatchBatchDiff { removed, upserts }
-}
-
-/// Whether the stored reconcile guard still describes the read that finished.
-///
-/// The guard is a `(generation, cwd)` token rather than a bool: a read that
-/// outlives `reload` / `set_cwd` must neither clear the newer read's guard nor
-/// keep blocking later ticks. Kept pure for a focused test.
-fn reconcile_token_matches(token: &Option<(u64, PathBuf)>, generation: u64, cwd: &Path) -> bool {
-    token.as_ref().is_some_and(|(token_generation, token_cwd)| {
-        *token_generation == generation && token_cwd == cwd
-    })
-}
-
-/// Whether a reconcile must re-apply its listing after a watch batch was
-/// dropped during a self-initiated operation.
-///
-/// Suppressed batches can hide a rename cycle whose fingerprint ends up
-/// unchanged; without a forced apply the dropped event would never be
-/// reflected. The caller consumes the flag on this read, so it forces at most
-/// one re-apply. Kept pure for a focused test.
-fn should_force_reapply_after_suppressed_watch(
-    flag: bool,
-    changed: bool,
-    clear_error: bool,
-) -> bool {
-    flag && !changed && !clear_error
-}
+use reconcile::*;
 
 /// Whether a finished properties metadata read may still be applied.
 ///
