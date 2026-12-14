@@ -9,9 +9,11 @@
 
 mod cli;
 mod column_prefs;
+mod empty_state;
 mod fuzzy;
 mod history;
 mod icons;
+mod interaction;
 mod keymap;
 mod layout;
 mod load_state;
@@ -28,6 +30,7 @@ mod properties;
 mod reconcile;
 mod search;
 mod settings;
+mod settings_nav;
 mod settings_status;
 mod settings_ui;
 mod strings;
@@ -57,8 +60,14 @@ use gpui_kit::component::{Icon, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::empty_state::empty_state_message;
 use crate::history::{History, NavMode};
 use crate::icons::{icon_for_entry, kind_for_entry};
+use crate::interaction::{
+    drag_out_enabled, internal_drop_paths, is_activation_click, pending_rename_index,
+    selection_modifiers_for_click, transferable_drop_paths, trash_delete_status, trash_key_action,
+    TrashKeyAction,
+};
 use crate::load_state::{
     error_state_with_fresh_generation, listing_revision_is_current,
     reconcile_partial_failure_status, should_apply_loaded_on_reconcile, should_apply_reconcile,
@@ -74,6 +83,10 @@ use crate::properties::{
 use crate::settings::{
     next_theme_choice, resolve_theme, Settings, TabSession, ThemeChoice, ViewLayout,
     WindowBoundsState, MAX_TABS,
+};
+use crate::settings_nav::{
+    clear_dialog_error, settings_row_key_is_bare, settings_sort_next, settings_tab_from_digit_key,
+    settings_tab_step,
 };
 use crate::settings_status::{
     dialog_footer_hint_for_session, keymap_bind_caption, keymap_limit_status,
@@ -471,7 +484,7 @@ fn load_error_display_text(error: &str) -> String {
 /// 「アクセスが拒否されました」を維持し、ここでは「削除されました」/
 /// 「アクセスできません」へ置き換える。曖昧な文言や未知のエラーはそのまま
 /// 表示し、接頭辞が二重にならないよう `load_error_display_text` を通す。
-fn load_error_overlay_text(error: &str) -> String {
+pub(crate) fn load_error_overlay_text(error: &str) -> String {
     let text = load_error_display_text(error);
     if text.contains("アクセスが拒否されました") {
         text.replace("アクセスが拒否されました", LOAD_ERROR_PERMISSION_DISPLAY)
@@ -679,132 +692,16 @@ impl RowDragPaths {
     }
 }
 
-/// Only the *second* click activates a row. GPUI reports `click_count()` as
-/// `usize`; a third click must not re-open the same entry, and keyboard clicks
-/// (always 1) keep their existing dispatch. Shared by the list and grid
-/// renderers so the two cannot drift.
-fn is_activation_click(click_count: usize) -> bool {
-    click_count == 2
-}
-
-/// Selection modifiers to apply for a click. The activation click returns
-/// `None`: its modifiers must not rewrite the selection that the first click
-/// already established (Ctrl+double-click used to toggle the row off).
-fn selection_modifiers_for_click(
-    click_count: usize,
-    control: bool,
-    shift: bool,
-) -> Option<(bool, bool)> {
-    if is_activation_click(click_count) {
-        None
-    } else {
-        Some((control, shift))
-    }
-}
-
-/// Whether rows may be dragged out to the OS as real file paths. Directory and
-/// Search entries carry filesystem paths; Trash ids are not real paths, so
-/// dragging them out is refused. Shared by the list and grid renderers.
-fn drag_out_enabled(view: ViewSource) -> bool {
-    matches!(view, ViewSource::Directory | ViewSource::Search)
-}
-
-/// Keyboard intent while the trash view owns the key events. Permanent
-/// deletion is deliberately never returned: Delete only explains the limit
-/// and points at the restore shortcut.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TrashKeyAction {
-    Restore,
-    NoPurge,
-    Ignore,
-}
-
-/// Map a keystroke to a trash-view action. `Enter` (and `Ctrl+Enter`) restore;
-/// `R` is an explicit restore alias; `Delete` reports that permanent deletion
-/// is unsupported. Pure so the keyboard wiring can be regression-tested.
-fn trash_key_action(key: &str, control: bool) -> TrashKeyAction {
-    if control {
-        return if key == "enter" {
-            TrashKeyAction::Restore
-        } else {
-            TrashKeyAction::Ignore
-        };
-    }
-    match key {
-        "enter" | "r" => TrashKeyAction::Restore,
-        "delete" => TrashKeyAction::NoPurge,
-        _ => TrashKeyAction::Ignore,
-    }
-}
-
-/// Status shown for Delete in the trash view: the unsupported action plus the
-/// keyboard path that actually works (F6-33).
-fn trash_delete_status() -> String {
-    format!("{STATUS_TRASH_NO_PURGE}（Enter / R で元の場所へ復元）")
-}
-
-/// Message + optional hint shown in the middle of the list area when there is
-/// nothing to render (or an error/loading state is active).
-fn empty_state_message(
-    view: ViewSource,
-    loading: bool,
-    error: Option<&str>,
-    all_entries: usize,
-    entries: usize,
-) -> Option<(String, Option<String>)> {
-    if let Some(error) = error {
-        // U-20: an error overlay with no next action leaves the user stuck.
-        // AC07: the recovery chord depends on the view — Ctrl+L is only useful
-        // in the Directory view, while Trash/Search offer Esc instead.
-        let hint = match view {
-            ViewSource::Directory => LOAD_ERROR_HINT_DIRECTORY,
-            ViewSource::Trash => LOAD_ERROR_HINT_TRASH,
-            ViewSource::Search => LOAD_ERROR_HINT_SEARCH,
-        };
-        // U06: some load errors (notably the trash path) already carry
-        // STATUS_ERROR_PREFIX at their source. Route through the shared
-        // helper so the overlay never prints "エラー: エラー: …".
-        return Some((load_error_overlay_text(error), Some(hint.to_string())));
-    }
-    if loading {
-        return Some((LOADING.to_string(), None));
-    }
-    if all_entries == 0 {
-        return Some(match view {
-            ViewSource::Trash => (EMPTY_TRASH.0.to_string(), Some(EMPTY_TRASH.1.to_string())),
-            ViewSource::Search => (EMPTY_SEARCH.0.to_string(), Some(EMPTY_SEARCH.1.to_string())),
-            ViewSource::Directory => (
-                EMPTY_DIRECTORY.0.to_string(),
-                Some(EMPTY_DIRECTORY.1.to_string()),
-            ),
-        });
-    }
-    if entries == 0 {
-        return Some(match view {
-            ViewSource::Search => (
-                EMPTY_FILTERED.0.to_string(),
-                Some(EMPTY_FILTERED.1.to_string()),
-            ),
-            // V13: `toggle_hidden` rejects Ctrl+H in Trash, so the generic
-            // hint would suggest a chord that cannot work here.
-            ViewSource::Trash => (crate::strings::empty_hidden_only_trash(all_entries), None),
-            ViewSource::Directory => (crate::strings::empty_hidden_only(all_entries), None),
-        });
-    }
-    None
-}
-
 #[cfg(test)]
 use crate::strings::STATUS_TRASH_RESTORE_OCCUPIED;
 use crate::strings::{
     DIALOG_FOOTER_DELETE_SUFFIX, DIALOG_FOOTER_HINT, EMPTY_AREA_MENU_NEW_FOLDER,
-    EMPTY_AREA_MENU_RELOAD, EMPTY_DIRECTORY, EMPTY_FILTERED, EMPTY_SEARCH, EMPTY_TRASH,
-    ERR_FOLDER_CREATE, FUZZY_JUMP_LABEL, FUZZY_JUMP_OVERLAY_FOOTER_HINT, HELP_SECTIONS,
-    KEYMAP_DIALOG_FOOTER_GUIDANCE, KEYMAP_FORMAT_HINT, KEYMAP_INPUT_HINT, LABEL_CANCEL, LOADING,
-    LOAD_ERROR_HINT_DIRECTORY, LOAD_ERROR_HINT_SEARCH, LOAD_ERROR_HINT_TRASH,
-    LOAD_ERROR_NOT_FOUND_DISPLAY, LOAD_ERROR_PERMISSION_DISPLAY, OP_DIRS_SUFFIX, OP_DONE_SUFFIX,
-    OP_FILES_SUFFIX, OP_SKIPPED_SUFFIX, PARENT_FOLDER_LABEL, PREVIEW_OVERLAY_FOOTER_HINT,
-    RELOAD_WORD, SEARCH_IN_PROGRESS_LABEL, SEARCH_SOURCE_LABEL_PREFIX, SEARCH_SUMMARY_LIMIT_PREFIX,
+    EMPTY_AREA_MENU_RELOAD, EMPTY_SEARCH, ERR_FOLDER_CREATE, FUZZY_JUMP_LABEL,
+    FUZZY_JUMP_OVERLAY_FOOTER_HINT, HELP_SECTIONS, KEYMAP_DIALOG_FOOTER_GUIDANCE,
+    KEYMAP_FORMAT_HINT, KEYMAP_INPUT_HINT, LABEL_CANCEL, LOADING, LOAD_ERROR_NOT_FOUND_DISPLAY,
+    LOAD_ERROR_PERMISSION_DISPLAY, OP_DIRS_SUFFIX, OP_DONE_SUFFIX, OP_FILES_SUFFIX,
+    OP_SKIPPED_SUFFIX, PARENT_FOLDER_LABEL, PREVIEW_OVERLAY_FOOTER_HINT, RELOAD_WORD,
+    SEARCH_IN_PROGRESS_LABEL, SEARCH_SOURCE_LABEL_PREFIX, SEARCH_SUMMARY_LIMIT_PREFIX,
     SEARCH_SUMMARY_LIMIT_SUFFIX, SEARCH_SUMMARY_NON_UTF8_PREFIX, SEARCH_SUMMARY_NON_UTF8_SUFFIX,
     SEARCH_SUMMARY_SKIPPED_LARGE_PREFIX, SEARCH_SUMMARY_SKIPPED_LARGE_SUFFIX, STATUS_ACCESS_DENIED,
     STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_BOOKMARK_LABEL_NOT_SET_PREFIX,
@@ -837,11 +734,10 @@ use crate::strings::{
     STATUS_THEME_CHANGED_PREFIX, STATUS_TRANSFER_VERIFY_SUFFIX, STATUS_TRASH_ALL_FAILED,
     STATUS_TRASH_LOADING, STATUS_TRASH_LOAD_FAILED_PREFIX, STATUS_TRASH_NO_AUTO_REFRESH,
     STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_CUT, STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE,
-    STATUS_TRASH_NO_PURGE, STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT,
-    STATUS_TRASH_NO_TERMINAL_PREFIX, STATUS_TRASH_PARTIAL_FAILED, STATUS_UNDO_EMPTY,
-    STATUS_UNDO_EXISTS_SUFFIX, STATUS_UNDO_FAILED, STATUS_UNDO_HISTORY_HINT,
-    STATUS_UNDO_MISSING_SUFFIX, STATUS_WATCH_COUNT_SUFFIX, STATUS_WATCH_DISABLED,
-    STATUS_WATCH_INIT_FAILED, STATUS_WATCH_PARTIAL, STATUS_WATCH_PREFIX,
+    STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT, STATUS_TRASH_NO_TERMINAL_PREFIX,
+    STATUS_TRASH_PARTIAL_FAILED, STATUS_UNDO_EMPTY, STATUS_UNDO_EXISTS_SUFFIX, STATUS_UNDO_FAILED,
+    STATUS_UNDO_HISTORY_HINT, STATUS_UNDO_MISSING_SUFFIX, STATUS_WATCH_COUNT_SUFFIX,
+    STATUS_WATCH_DISABLED, STATUS_WATCH_INIT_FAILED, STATUS_WATCH_PARTIAL, STATUS_WATCH_PREFIX,
     TERMINAL_COMMAND_DESCRIPTION, THEME_LABEL_DARK, THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
 };
 #[cfg(test)]
@@ -852,60 +748,6 @@ use crate::strings::{
     STATUS_SETTINGS_SAVE_TOO_LARGE, STATUS_TERMINAL_DISABLED_HINT, STATUS_TERMINAL_START_PREFIX,
     STATUS_TRASH_MISSING_REASON,
 };
-
-/// Pure: discard a dialog's stale validation error when its input changes.
-/// Returns `true` only when an error was present, so callers notify once.
-fn clear_dialog_error(error: &mut Option<String>) -> bool {
-    error.take().is_some()
-}
-
-/// Step one settings page by `delta`, wrapping at both ends (G08). Kept pure
-/// so the Ctrl+Tab / Ctrl+Shift+Tab cycle is regression-testable headlessly.
-fn settings_tab_step(tab: SettingsTab, delta: isize) -> SettingsTab {
-    let count = SettingsTab::ALL.len() as isize;
-    let next = (tab.index() as isize + delta).rem_euclid(count) as usize;
-    SettingsTab::from_index(next)
-}
-
-/// Pure: map an Alt+digit pressed inside the settings overlay straight to its
-/// page (K07). `1`..`5` follow [`SettingsTab::ALL`]; every other key returns
-/// `None`, so callers can try it unconditionally without swallowing typing.
-fn settings_tab_from_digit_key(key: &str) -> Option<SettingsTab> {
-    if key.len() != 1 {
-        return None;
-    }
-    let digit = key.as_bytes()[0];
-    if !(b'1'..=b'5').contains(&digit) {
-        return None;
-    }
-    SettingsTab::ALL.get((digit - b'1') as usize).copied()
-}
-
-/// Pure: next value of the Files-tab sort radio set (K08). The order matches
-/// the `sort_options` passed to `render_settings_content`; an unknown value
-/// starts at the first entry so Alt+S always makes visible progress.
-fn settings_sort_next(choice: &str) -> &'static str {
-    const ORDER: [&str; 4] = ["name", "kind", "size", "modified"];
-    match ORDER.iter().position(|value| *value == choice) {
-        Some(index) => ORDER[(index + 1) % ORDER.len()],
-        None => ORDER[0],
-    }
-}
-
-/// Whether a keystroke is bare, so a settings row shortcut may claim it (N01).
-/// `settings_row_shortcut` only sees the trimmed `key` string and documents
-/// that modified chords are intentionally not recognised; the host must add
-/// this guard or Ctrl+T / Alt+T / Shift+T / Fn+T would also change the theme and
-/// clobber global shortcuts. All five `Modifiers` fields are checked, including
-/// `function`. Kept pure so every modifier combination is regression-testable
-/// without a GPUI window (the raw host event is not).
-fn settings_row_key_is_bare(modifiers: &Modifiers) -> bool {
-    !modifiers.control
-        && !modifiers.alt
-        && !modifiers.shift
-        && !modifiers.platform
-        && !modifiers.function
-}
 
 use modals::*;
 
@@ -1085,51 +927,6 @@ struct DebugHooks {
 }
 
 use reconcile::*;
-
-/// Common path filter for internal row drags **and** OS drops.
-///
-/// Order-stable. Drops the destination itself, duplicate paths, and a path
-/// already covered by an ancestor (copying the ancestor covers its children).
-/// A later ancestor also evicts an earlier descendant, so input order cannot
-/// change the result. Pure so the multi-drop rule is regression-testable
-/// without a running GPUI window.
-fn transferable_drop_paths(paths: &[PathBuf], destination: &Path) -> Vec<PathBuf> {
-    let mut kept: Vec<PathBuf> = Vec::with_capacity(paths.len());
-    for path in paths {
-        if path == destination || kept.contains(path) {
-            continue;
-        }
-        if kept.iter().any(|earlier| path.starts_with(earlier)) {
-            continue;
-        }
-        kept.retain(|earlier| !earlier.starts_with(path));
-        kept.push(path.clone());
-    }
-    kept
-}
-
-/// Internal row drags go through the same filter as OS drops.
-fn internal_drop_paths(paths: &[PathBuf], destination: &Path) -> Vec<PathBuf> {
-    transferable_drop_paths(paths, destination)
-}
-
-/// Decide where a pending post-creation rename may start (F6-34).
-///
-/// Pure so the guard can be regression-tested: the listing must be loaded and
-/// idle, we must be in the directory view with no dialog already owning the
-/// keyboard, and the freshly created folder must actually be visible.
-fn pending_rename_index(
-    loading: bool,
-    renaming: bool,
-    directory_view: bool,
-    entries: &[Entry],
-    path: &Path,
-) -> Option<usize> {
-    if loading || renaming || !directory_view {
-        return None;
-    }
-    entries.iter().position(|entry| entry.path == path)
-}
 
 struct Explorer {
     settings: Settings,
