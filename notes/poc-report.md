@@ -185,13 +185,13 @@ Wayland ネイティブ窓は `xwininfo -root -tree` には出ないため、KRu
 ```bash
 $ qdbus6 --literal org.kde.KWin /WindowsRunner org.kde.krunner1.Match "GPUI"
 [Argument: a(sssida{sv}) {[Argument: (sssida{sv})
-  "0_{f58fa8bd-f4ab-4a1d-acf4-3ba747f688c7}",
+  "0_{00000000-0000-0000-0000-000000000000}",
   "GPUI File Explorer PoC", "wayland", 100, 0.8, ...]}]
 ```
 → タイトル `GPUI File Explorer PoC`、**"wayland"**（ネイティブ Wayland）で検出。
 
 ```bash
-$ qdbus6 --literal org.kde.KWin /KWin getWindowInfo "{f58fa8bd-f4ab-4a1d-acf4-3ba747f688c7}"
+$ qdbus6 --literal org.kde.KWin /KWin getWindowInfo "{00000000-0000-0000-0000-000000000000}"
 [Argument: a{sv} {
   "caption" = "GPUI File Explorer PoC",
   "desktopFile" = "gpui-file-explorer-poc",
@@ -199,7 +199,7 @@ $ qdbus6 --literal org.kde.KWin /KWin getWindowInfo "{f58fa8bd-f4ab-4a1d-acf4-3b
   "resourceName" = "gpui-file-explorer-poc",
   "width" = 760.0, "height" = 548.0, "x" = 900.0, "y" = 419.0,
   "minimized" = false, "fullscreen" = false, "layer" = 2, "type" = 0,
-  "skipTaskbar" = false, "uuid" = "{f58fa8bd-f4ab-4a1d-acf4-3ba747f688c7}" }]
+  "skipTaskbar" = false, "uuid" = "{00000000-0000-0000-0000-000000000000}" }]
 ```
 - ウィンドウサイズ 760x548（コンテンツ 760x520 + タイトルバー）、**フルスクリーンでない**、
   通常ウィンドウ（type=0, layer=2）。
@@ -360,7 +360,7 @@ release バイナリも Wayland で起動確認:
 $ ./target/release/gpui-file-explorer-poc "$HOME" > /tmp/poc-run-release.log 2>&1 &
 stderr lines: 0
 $ qdbus6 .../WindowsRunner Match "GPUI File Explorer"
-"0_{175502b1-4073-461d-adcb-6a201141ad72}", "GPUI File Explorer PoC", "wayland", ...
+"0_{00000000-0000-0000-0000-000000000000}", "GPUI File Explorer PoC", "wayland", ...
 $ qdbus6 .../KWin getWindowInfo "{175502b1-...}"
 caption="GPUI File Explorer PoC", resourceClass="gpui-file-explorer-poc",
 width=760, height=548, x=900, y=419, minimized=false, fullscreen=false

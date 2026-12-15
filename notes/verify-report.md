@@ -174,7 +174,7 @@ GUI の独立再実行は Lead 管轄。以下は実装者が残した成果物�
 
 1. **ウィンドウ/ネイティブ Wayland**
    - 実装者記録（README §実行検証記録）: `getWindowInfo` で caption=`GPUI File Explorer`, resourceClass/Name=`gpui-file-explorer`, width=1100 height=728, minimized=false, fullscreen=false, type=0。KRunner Match で `"wayland"`。
-   - 参考（私の観測）: 15:42 に `qdbus6 --literal org.kde.KWin /WindowsRunner org.kde.krunner1.Match "GPUI File Explorer"` が `"0_{bf5311b8-ddc4-49d9-b0ae-b9fbadc138be}", "GPUI File Explorer", "wayland", …` を返すことを確認（その実行は実装者/Lead 側。私の起動ではない）。
+   - 参考（私の観測）: 15:42 に `qdbus6 --literal org.kde.KWin /WindowsRunner org.kde.krunner1.Match "GPUI File Explorer"` が `"0_{00000000-0000-0000-0000-000000000000}", "GPUI File Explorer", "wayland", …` を返すことを確認（その実行は実装者/Lead 側。私の起動ではない）。
 2. **スクリーンショット（read_image で目視）**
    - `app/screenshot/window-crop.png`（1140x790）: タイトルバー `GPUI File Explorer`、ツールバー（←→↑⟳・パンくず `/ › tmp › gpui-fe-demo`・新規フォルダ・目アイコン）、サイドバー 8 項目（ホーム/デスクトップ/ドキュメント/ダウンロード/ピクチャ/ミュージック/ビデオ/ルート）、列ヘッダ（名前/サイズ/更新日時）、一覧（dirs first、`file2.txt` < `file10.txt` の自然順、日本語フォルダ名・日本語ファイル名も表示）、ステータスバー（パス・12 件・選択・隠し 1 件・監視 2 ディレクトリ）を確認。**5 領域すべて実在＝AC-5 の主張は本物**。
    - `app/screenshot/watcher-refresh-crop.png`: 起動中に作成した `from-bash-while-running.txt` が行として追加され、件数が **12→13** に増えている。監視更新の証拠として妥当（AC-7）。ただし AC 用の `watcher-before.png`/`watcher-after.png` は本画像とバイト同一のコピー（§1-4）。
