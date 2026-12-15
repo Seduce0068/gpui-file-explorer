@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bars;
 mod bookmark_ops;
 mod cli;
 mod column_prefs;
@@ -115,18 +116,17 @@ use crate::settings_nav::{
 use crate::settings_status::settings_with_live_save_error;
 use crate::settings_status::{
     dialog_footer_hint_for_session, keymap_bind_caption, keymap_limit_status,
-    keymap_unbind_caption, saved_search_caption, saved_search_save_status, set_view_status,
-    settings_change_affects_list, settings_discard_status, settings_editor_write_failure_reason,
-    settings_read_only_status, settings_reconciled_after_save, settings_reset_status,
-    settings_restoring_preview_fields, settings_restoring_recent_search,
-    settings_theme_resync_needed, settings_validation_status, settings_write_needs_rollback,
-    settings_write_status, startup_save_failure_status, theme_choice_label,
+    keymap_unbind_caption, saved_search_save_status, set_view_status, settings_change_affects_list,
+    settings_discard_status, settings_editor_write_failure_reason, settings_read_only_status,
+    settings_reconciled_after_save, settings_restoring_preview_fields,
+    settings_restoring_recent_search, settings_theme_resync_needed, settings_validation_status,
+    settings_write_needs_rollback, settings_write_status, startup_save_failure_status,
+    theme_choice_label,
 };
 use crate::status_format::{
-    display_name_for, format_open_path_error, format_selected, format_trash_all_failed_message,
-    join_status_notices, load_error_display_text, redo_exists_status, redo_missing_status,
-    selection_status_text, source_label_for, trash_load_error_status, undo_exists_status,
-    undo_missing_status, version_label, visible_secondary_slots, SecondarySlot,
+    display_name_for, format_open_path_error, format_trash_all_failed_message, join_status_notices,
+    redo_exists_status, redo_missing_status, source_label_for, trash_load_error_status,
+    undo_exists_status, undo_missing_status,
 };
 pub(crate) use crate::status_format::{load_error_overlay_text, tab_label};
 use crate::system_icons::SystemIconResolver;
@@ -158,9 +158,9 @@ use crate::view_routing::{search_view_action_allowed, search_view_key_allowed};
 use crate::watcher::{removed_paths, DirWatcher, FsEvent};
 use gfe_core::model::{
     breadcrumb_segments, clamp_index, create_unique_folder, display_path, entry_for_path,
-    fingerprint, first_index, grid_row_count, human_datetime, human_size, is_hidden_name,
-    last_index, parent_dir, read_entries, read_entries_with_failures, resolve_location_input,
-    sort_entries, step_selection, Entry, ReadEntriesOutcome, Selection, SortKey, SortSpec,
+    fingerprint, first_index, grid_row_count, human_size, is_hidden_name, last_index, parent_dir,
+    read_entries, read_entries_with_failures, resolve_location_input, sort_entries, step_selection,
+    Entry, ReadEntriesOutcome, Selection, SortKey, SortSpec,
 };
 use gfe_core::ops::{CancelFlag, ConflictPolicy, OpError, OpStats};
 use gfe_core::search::{
@@ -262,12 +262,10 @@ use crate::strings::{
     STATUS_TAB_MOVED_LEFT, STATUS_TAB_MOVED_RIGHT, STATUS_TAB_RESTORED, STATUS_TAB_RESTORE_EMPTY,
     STATUS_TARGET_GONE, STATUS_TARGET_MISSING, STATUS_TERMINAL_COMMAND_DISABLED,
     STATUS_TERMINAL_COMMAND_INVALID, STATUS_THEME_CHANGED_PREFIX, STATUS_TRASH_LOADING,
-    STATUS_TRASH_NO_AUTO_REFRESH, STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_CUT,
-    STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE, STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT,
-    STATUS_TRASH_NO_TERMINAL_PREFIX, STATUS_TRASH_PARTIAL_FAILED, STATUS_UNDO_EMPTY,
-    STATUS_UNDO_FAILED, STATUS_UNDO_HISTORY_HINT, STATUS_WATCH_COUNT_SUFFIX, STATUS_WATCH_DISABLED,
-    STATUS_WATCH_INIT_FAILED, STATUS_WATCH_PARTIAL, STATUS_WATCH_PREFIX,
-    TERMINAL_COMMAND_DESCRIPTION, THEME_LABEL_DARK, THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
+    STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_CUT, STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE,
+    STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT, STATUS_TRASH_NO_TERMINAL_PREFIX,
+    STATUS_TRASH_PARTIAL_FAILED, STATUS_UNDO_EMPTY, STATUS_UNDO_FAILED, STATUS_UNDO_HISTORY_HINT,
+    TERMINAL_COMMAND_DESCRIPTION,
 };
 
 use modals::*;
@@ -5611,33 +5609,6 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Path input bar shown while Ctrl+L is open.
-    fn location_bar(&self) -> Option<Div> {
-        let location = self.location()?;
-        let p = self.palette;
-        let mut bar = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .bg(rgb(p.mantle))
-            .border_b_1()
-            .border_color(rgb(p.surface))
-            .child(div().text_sm().text_color(rgb(p.subtext)).child("パス:"))
-            .child(div().flex_1().child(Input::new(&location.input)))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child(crate::strings::LOCATION_BAR_HINT),
-            );
-        if let Some(error) = &location.error {
-            bar = bar.child(div().text_xs().text_color(rgb(p.red)).child(error.clone()));
-        }
-        Some(bar)
-    }
-
     // -------------------------------------------------------------- fuzzy jump
 
     /// Ctrl+P: build the candidate list from cached state and open the overlay.
@@ -7049,186 +7020,6 @@ impl Explorer {
         self.reload(cx);
     }
 
-    fn search_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let input = self.search.input.as_ref()?;
-        let p = self.palette;
-        // BB17: search progress uses its own flag. `load.is_loading()` is the
-        // directory load state; using it here made the hint depend on an
-        // unrelated directory reload and invited reusing `LoadState` for search.
-        let hint = if self.search.running {
-            crate::strings::SEARCH_IN_PROGRESS_LABEL
-        } else {
-            crate::strings::SEARCH_BAR_HINT
-        };
-        let mut modes = div().flex().items_center().gap_1();
-        for (mode, label) in [(SearchMode::Name, "名前"), (SearchMode::Content, "内容")] {
-            let active = self.search.mode == mode;
-            modes = modes.child(
-                div()
-                    .id(("search-mode", mode as u64))
-                    .px_2()
-                    .py_0p5()
-                    .rounded_md()
-                    .text_xs()
-                    .cursor_pointer()
-                    .when(active, |button| button.bg(rgb(p.surface)))
-                    .text_color(if active { rgb(p.text) } else { rgb(p.subtext) })
-                    .hover(|style| style.bg(rgb(p.surface)))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        if this.search.mode == mode {
-                            return;
-                        }
-                        this.search.mode = mode;
-                        if mode == SearchMode::Content {
-                            this.search.kind = SearchKind::All;
-                        }
-                        this.run_search(cx);
-                    })),
-            );
-        }
-        let mut scopes = div().flex().items_center().gap_1();
-        for scope in [
-            SearchScope::Current,
-            SearchScope::OpenTabs,
-            SearchScope::Bookmarks,
-        ] {
-            let active = self.search.scope == scope;
-            scopes = scopes.child(
-                div()
-                    .id(("search-scope", scope as u64))
-                    .px_2()
-                    .py_0p5()
-                    .rounded_md()
-                    .text_xs()
-                    .cursor_pointer()
-                    .when(active, |button| button.bg(rgb(p.surface)))
-                    .text_color(if active { rgb(p.text) } else { rgb(p.subtext) })
-                    .hover(|style| style.bg(rgb(p.surface)))
-                    .child(scope.label())
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        if this.search.scope == scope {
-                            return;
-                        }
-                        this.search.scope = scope;
-                        this.run_search(cx);
-                    })),
-            );
-        }
-        let mut kinds = div().flex().items_center().gap_1();
-        for (kind, label) in [
-            (SearchKind::All, "すべて"),
-            (SearchKind::Files, "ファイル"),
-            (SearchKind::Dirs, "フォルダ"),
-        ] {
-            let active = self.search.kind == kind;
-            kinds = kinds.child(
-                div()
-                    .id(("search-kind", kind as u64))
-                    .px_2()
-                    .py_0p5()
-                    .rounded_md()
-                    .text_xs()
-                    .cursor_pointer()
-                    .when(active, |button| button.bg(rgb(p.surface)))
-                    .text_color(if active { rgb(p.text) } else { rgb(p.subtext) })
-                    .hover(|style| style.bg(rgb(p.surface)))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.search.kind = kind;
-                        this.apply_search_filter(cx);
-                    })),
-            );
-        }
-        let extension_input = self.search.ext.as_ref().map(|ext| {
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(div().text_xs().text_color(rgb(p.muted)).child("拡張子:"))
-                .child(div().w(px(110.0)).child(Input::new(ext)))
-        });
-        let name_input = self.search.name_filter.as_ref().map(|input| {
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(div().text_xs().text_color(rgb(p.muted)).child("名前:"))
-                .child(div().w(px(110.0)).child(Input::new(input)))
-        });
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .bg(rgb(p.mantle))
-                .border_b_1()
-                .border_color(rgb(p.surface))
-                .child(div().text_sm().text_color(rgb(p.subtext)).child("検索:"))
-                .child(div().flex_1().child(Input::new(input)))
-                .child(modes)
-                .child(scopes)
-                .children((self.search.mode == SearchMode::Name).then_some(kinds))
-                .children(extension_input)
-                .children(name_input)
-                .child(div().text_xs().text_color(rgb(p.muted)).child(hint)),
-        )
-    }
-
-    /// Chips with recent search queries, shown while the query field is empty.
-    fn search_history_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let input = self.search.input.as_ref()?;
-        if !input.read(cx).value().is_empty() || self.settings.recent_searches.is_empty() {
-            return None;
-        }
-        let p = self.palette;
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .bg(rgb(p.mantle))
-            .border_b_1()
-            .border_color(rgb(p.surface))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child("最近の検索:"),
-            );
-        for query in self.settings.recent_searches.iter().take(8) {
-            let value = query.clone();
-            row = row.child(
-                div()
-                    .id(format!("search-history-{value}"))
-                    .px_2()
-                    .py_0p5()
-                    .rounded_md()
-                    .bg(rgb(p.base))
-                    .text_xs()
-                    .text_color(rgb(p.subtext))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(p.surface)).text_color(rgb(p.text)))
-                    .child(value.clone())
-                    .on_click(cx.listener(move |this, _event, window, cx| {
-                        if let Some(input) = this.search.input.clone() {
-                            input.update(cx, |state, cx| {
-                                state.set_value(value.clone(), window, cx);
-                            });
-                        }
-                        this.run_search(cx);
-                        // BF09: the click leaves focus on the chip; return it
-                        // to the result list so keyboard navigation resumes.
-                        this.restore_focus_next_frame();
-                    })),
-            );
-        }
-        Some(row)
-    }
-
     /// Save the current query under the typed name (F6-49).
     fn save_current_search(&mut self, cx: &mut Context<Self>) {
         let (Some(name_input), Some(query_input)) =
@@ -7297,73 +7088,6 @@ impl Explorer {
             format!("保存検索{STATUS_NOT_FOUND_SUFFIX}: {name}")
         };
         cx.notify();
-    }
-
-    /// Bar for saving, recalling and deleting named searches. Shown together
-    /// with the search bar; chips mirror `settings.saved_searches` (F6-49).
-    fn saved_search_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        // Both fields live only while the search bar is open.
-        self.search.input.as_ref()?;
-        let name_input = self.search.save_name.as_ref()?;
-        let p = self.palette;
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .bg(rgb(p.mantle))
-            .border_b_1()
-            .border_color(rgb(p.surface))
-            .child(div().text_xs().text_color(rgb(p.muted)).child("保存検索:"))
-            .child(div().w(px(110.0)).child(Input::new(name_input)))
-            .child(
-                Button::new("save-search")
-                    .label("保存")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                        this.save_current_search(cx);
-                    })),
-            );
-        for (index, search) in self.settings.saved_searches.iter().enumerate() {
-            let name = search.name.clone();
-            let recall_name = name.clone();
-            let delete_name = name.clone();
-            let caption = saved_search_caption(&search.name, &search.query);
-            row = row
-                .child(
-                    div()
-                        .id(("saved-search-recall", index))
-                        .px_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .bg(rgb(p.base))
-                        .text_xs()
-                        .text_color(rgb(p.subtext))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(rgb(p.surface)).text_color(rgb(p.text)))
-                        .child(caption)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.recall_saved_search(&recall_name, window, cx);
-                        })),
-                )
-                .child(
-                    div()
-                        .id(("saved-search-delete", index))
-                        .aria_label(format!("{name} を削除"))
-                        .px_1()
-                        .py_0p5()
-                        .rounded_md()
-                        .text_xs()
-                        .text_color(rgb(p.muted))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(rgb(p.surface)).text_color(rgb(p.red)))
-                        .child("×")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.delete_saved_search(&delete_name, cx);
-                        })),
-                );
-        }
-        Some(row)
     }
 
     // ------------------------------------------------------------------- trash
@@ -8980,239 +8704,6 @@ impl Explorer {
             .child(toggle_hidden)
             .child(help)
     }
-
-    fn status_bar(&self, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        let hidden_count = self.all_entries.len().saturating_sub(self.entries.len());
-        // U-10: a long primary status eats the bar; the pure helper drops the
-        // lowest-priority secondary slots first (STATUS_PRIORITY tail: 監視状態).
-        let visible_slots = visible_secondary_slots(&self.status);
-        // U-11: `selected` is the keyboard cursor, not a selection. Build the
-        // detail text only when an entry is actually selected.
-        let selection_detail = if self.selection.len() == 1 {
-            self.selected_entry().and_then(|entry| {
-                if self.entries.is_empty() {
-                    return None;
-                }
-                if self.view == ViewSource::Trash {
-                    let parent =
-                        trash_view::original_parent_for_path(&self.trash_items, &entry.path);
-                    Some(match parent {
-                        Some(parent) => format!(
-                            "{}（削除: {} / 復元先: {}）",
-                            entry.name_text,
-                            human_datetime(entry.modified),
-                            parent
-                        ),
-                        None => format!(
-                            "{}（削除: {}）",
-                            entry.name_text,
-                            human_datetime(entry.modified)
-                        ),
-                    })
-                } else {
-                    Some(format_selected(entry))
-                }
-            })
-        } else {
-            None
-        };
-        let left = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_w_0()
-            .child(
-                div()
-                    .max_w(px(520.0))
-                    .truncate()
-                    .text_color(rgb(p.subtext))
-                    .child(if self.view == ViewSource::Trash {
-                        "ゴミ箱".to_string()
-                    } else {
-                        display_path(&self.cwd)
-                    }),
-            )
-            .child(div().text_color(rgb(p.dim)).child("|"))
-            .child(format!("{} 件", self.entries.len()))
-            .child(div().text_color(rgb(p.muted)).child(selection_status_text(
-                self.selection.len(),
-                selection_detail.as_deref(),
-                self.implicit_selection,
-            )));
-        let right = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_w_0()
-            .truncate()
-            .child(if let Some(error) = self.load.error_message() {
-                div()
-                    .text_color(rgb(p.red))
-                    .child(load_error_display_text(error))
-                    .into_any_element()
-            } else if self.load.is_loading() {
-                div()
-                    .text_color(rgb(p.yellow))
-                    .child(LOADING)
-                    .into_any_element()
-            } else if !self.status.is_empty() {
-                // U-05: GPUI 0.3.12 には live region / `aria_live` に相当する API が
-                // 無い（`StatefulInteractiveElement` に無く、`AriaProperties` にも
-                // live フィールドが無い。AccessKit の `Live` は公開されていない）。
-                // そのためスクリーンリーダーへの自動読み上げは実装できず、ここでは
-                // 色分け（U-01）と省略（U-10）のみ行う（既知の制限事項）。
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(self.palette.status_color(&self.status)))
-                    .child(self.status.clone())
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            })
-            .child(if let Some((done, total)) = self.op_progress {
-                let fraction = if total == 0 {
-                    0.0
-                } else {
-                    (done as f64 / total as f64).clamp(0.0, 1.0)
-                };
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .w(px(120.0))
-                            .h(px(5.0))
-                            .rounded_full()
-                            .bg(rgb(p.surface))
-                            .flex()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(rgb(p.blue))
-                                    .w(px(120.0 * fraction as f32)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(p.muted))
-                            .child(format!("{:.0}%", fraction * 100.0)),
-                    )
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            })
-            .child(
-                if visible_slots.contains(&SecondarySlot::HiddenCount)
-                    && self.view == ViewSource::Search
-                    && hidden_count > 0
-                {
-                    // Search results were narrowed by the kind/extension filter.
-                    div()
-                        .text_color(rgb(p.subtext))
-                        .child(format!("除外 {hidden_count} 件"))
-                        .into_any_element()
-                } else if visible_slots.contains(&SecondarySlot::HiddenCount)
-                    && hidden_count > 0
-                    && !self.settings.show_hidden
-                {
-                    div()
-                        .text_color(rgb(p.subtext))
-                        .child(format!("隠し {hidden_count} 件"))
-                        .into_any_element()
-                } else {
-                    div().into_any_element()
-                },
-            )
-            .child(
-                if !visible_slots.contains(&SecondarySlot::UndoCount)
-                    || self.undo.undo_len() + self.undo.redo_len() == 0
-                {
-                    div().into_any_element()
-                } else {
-                    div()
-                        .id("undo-counter")
-                        .text_color(rgb(p.muted))
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(rgb(p.text)))
-                        .child(format!(
-                            "元に戻す {} / やり直す {}",
-                            self.undo.undo_len(),
-                            self.undo.redo_len()
-                        ))
-                        .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                            this.set_active_modal(Some(ActiveModal::UndoHistory), cx);
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                },
-            )
-            .child(if !visible_slots.contains(&SecondarySlot::Watch) {
-                div().into_any_element()
-            } else if self.view == ViewSource::Trash {
-                // AB08: route the Trash watch-slot caption through strings.rs.
-                div()
-                    .text_color(rgb(p.muted))
-                    .child(STATUS_TRASH_NO_AUTO_REFRESH)
-                    .into_any_element()
-            } else if self.watcher.is_supported() {
-                if let Some(reason) = self.watcher.last_error() {
-                    div()
-                        .text_color(rgb(p.yellow))
-                        .child(format!(
-                            "{STATUS_WATCH_PREFIX}{STATUS_WATCH_PARTIAL}{reason}"
-                        ))
-                        .into_any_element()
-                } else {
-                    div()
-                        .text_color(rgb(p.subtext))
-                        .child(format!(
-                            "{STATUS_WATCH_PREFIX}{}{STATUS_WATCH_COUNT_SUFFIX}",
-                            self.watcher.watched_paths().len()
-                        ))
-                        .into_any_element()
-                }
-            } else {
-                let reason = self
-                    .watcher
-                    .last_error()
-                    .unwrap_or(STATUS_WATCH_INIT_FAILED);
-                div()
-                    .text_color(rgb(p.yellow))
-                    .child(format!(
-                        "{STATUS_WATCH_PREFIX}{STATUS_WATCH_DISABLED}{reason}"
-                    ))
-                    .into_any_element()
-            })
-            // Right edge: build version (DESIGN.md status-bar requirement).
-            // Hidden before the watch slot when the primary status is long.
-            .child(if visible_slots.contains(&SecondarySlot::Version) {
-                div()
-                    .text_color(rgb(p.subtext))
-                    .child(version_label())
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            });
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .px_3()
-            .h(px(26.0))
-            .bg(rgb(p.mantle))
-            .border_t_1()
-            .border_color(rgb(p.surface))
-            .text_xs()
-            .text_color(rgb(p.muted))
-            .child(left)
-            .child(right)
-    }
 }
 
 impl Explorer {
@@ -9617,8 +9108,8 @@ impl Render for Explorer {
 // ---------------------------------------------------------- settings overlay
 
 use crate::settings_ui::{
-    render_settings_content, settings_row_is_visible, settings_row_shortcut, SettingsRowValues,
-    SettingsTab, SettingsUiAction, SettingsUiHost, SettingsUiPalette, SettingsUiState,
+    settings_row_is_visible, settings_row_shortcut, SettingsRowValues, SettingsTab,
+    SettingsUiAction, SettingsUiHost, SettingsUiState,
 };
 
 impl Explorer {
@@ -9724,80 +9215,6 @@ impl Explorer {
         focus.focus(window, cx);
         self.set_active_modal(Some(ActiveModal::SettingsUi(Box::new(state))), cx);
         cx.notify();
-    }
-
-    /// Full-screen dimming layer with the centered preferences card.
-    fn settings_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let state = self.settings_ui()?;
-        // The effective (resolved) theme decides which palette the card uses.
-        let palette = if self.settings.theme.is_dark() {
-            SettingsUiPalette::dark()
-        } else {
-            SettingsUiPalette::light()
-        };
-        let theme_options = [
-            ("dark", THEME_LABEL_DARK),
-            ("light", THEME_LABEL_LIGHT),
-            ("system", THEME_LABEL_SYSTEM),
-        ];
-        let view_options = [("details", "一覧"), ("icons", "アイコン")];
-        let sort_options = [
-            ("name", SortKey::Name.label()),
-            ("kind", SortKey::Kind.label()),
-            ("size", SortKey::Size.label()),
-            ("modified", SortKey::Modified.label()),
-        ];
-        let content = render_settings_content::<Explorer>(
-            &palette,
-            state,
-            &theme_options,
-            &view_options,
-            &sort_options,
-            viewport_width,
-            cx,
-        );
-        let backdrop = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .bg(gpui::black().opacity(0.45))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.dismiss_settings_ui(cx);
-                }),
-            );
-        // AW11: keep the backup notice visible below the card for as long as
-        // the session holds it; the startup status bar line is transient.
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_2()
-            .child(content);
-        if let Some(notice) = settings_reset_status(&self.settings) {
-            let color = self.palette.status_color(&notice);
-            card = card.child(
-                div()
-                    .max_w(px(640.0))
-                    .text_xs()
-                    .text_color(rgb(color))
-                    .child(notice),
-            );
-        }
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(backdrop)
-                .child(card),
-        )
     }
 }
 
@@ -10222,7 +9639,7 @@ mod tests {
         focus_search_name_key_reaches_dispatch, fuzzy_candidates, fuzzy_score,
         keymap_chord_reserved, keymap_limit_status, labeled_display_name, parse_chord, rank_fuzzy,
         redo_exists_status, redo_missing_status, redo_trash_failed_status,
-        redo_trash_should_record_undo, settings_reset_status, settings_restoring_preview_fields,
+        redo_trash_should_record_undo, settings_restoring_preview_fields,
         settings_restoring_recent_search, settings_sort_next, settings_validation_status,
         settings_with_live_save_error, settings_write_status, status_color, tab_label,
         terminal_dir_for, trashed_ids_from_snapshot, undo_exists_status, undo_history_key_closes,
@@ -10233,6 +9650,7 @@ mod tests {
     };
     use crate::model::{Entry, SavedSearch};
     use crate::settings::{Settings, SettingsSaveError};
+    use crate::settings_status::settings_reset_status;
     use crate::strings::{
         STATUS_KEYMAP_FORMAT_INVALID, STATUS_RENAME_EXISTS_PREFIX, STATUS_RENAME_NO_PARENT,
         STATUS_SETTINGS_RESET_PREFIX, STATUS_UNDO_EXISTS_SUFFIX, STATUS_UNDO_MISSING_SUFFIX,
@@ -11949,7 +11367,7 @@ mod tests {
     // fails if the UI arrays are reordered without updating the helpers.
     #[test]
     fn settings_next_helpers_match_the_rendered_option_order() {
-        let source = include_str!("main.rs");
+        let source = include_str!("dialogs.rs");
         let card = source_region(
             source,
             "        let theme_options = [",
@@ -12026,7 +11444,7 @@ mod tests {
             settings_reset_status(&backed_up).as_deref(),
             Some(notice.as_str())
         );
-        let source = include_str!("main.rs");
+        let source = include_str!("dialogs.rs");
         assert_eq!(
             source
                 .matches(concat!("settings_reset_status(&self", ".settings)"))

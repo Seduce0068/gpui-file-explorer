@@ -418,6 +418,7 @@ mod dialog_and_bar_hint_tests {
         // の両方を source-guard で固定する。
         let main_source = include_str!("main.rs");
         let dialogs_source = include_str!("dialogs.rs");
+        let bars_source = include_str!("bars.rs");
         for (reference, constant, literal, owner_name, owner_source) in [
             (
                 "crate::strings::HISTORY_DIALOG_FOOTER_HINT",
@@ -430,8 +431,8 @@ mod dialog_and_bar_hint_tests {
                 "crate::strings::LOCATION_BAR_HINT",
                 "LOCATION_BAR_HINT",
                 LOCATION_BAR_HINT,
-                "main.rs",
-                main_source,
+                "bars.rs",
+                bars_source,
             ),
             (
                 "crate::strings::PROPERTIES_READ_ONLY_HINT",
@@ -444,22 +445,26 @@ mod dialog_and_bar_hint_tests {
                 "crate::strings::SEARCH_BAR_HINT",
                 "SEARCH_BAR_HINT",
                 SEARCH_BAR_HINT,
-                "main.rs",
-                main_source,
+                "bars.rs",
+                bars_source,
             ),
             (
                 "crate::strings::SEARCH_IN_PROGRESS_LABEL",
                 "SEARCH_IN_PROGRESS_LABEL",
                 SEARCH_IN_PROGRESS_LABEL,
-                "main.rs",
-                main_source,
+                "bars.rs",
+                bars_source,
             ),
         ] {
             assert!(
                 owner_source.contains(reference),
                 "{owner_name} must render the {constant} hint via `{reference}`"
             );
-            for (file, src) in [("main.rs", main_source), ("dialogs.rs", dialogs_source)] {
+            for (file, src) in [
+                ("main.rs", main_source),
+                ("dialogs.rs", dialogs_source),
+                ("bars.rs", bars_source),
+            ] {
                 assert!(
                     !src.contains(literal),
                     "hint must not be inlined into {file}: {literal}"
