@@ -3751,24 +3751,30 @@ mod tests {
         // Y02 / Y07: main.rs のコピー／移動／ドロップとタブ上限の 5 箇所に
         // inline 文言が戻らないことを、定数名の使用とリテラルの不在で固定する。
         let main_source = include_str!("main.rs");
+        let actions_source = include_str!("actions_controller.rs");
         for name in [
             "STATUS_SKIP_REASON_MISSING",
             "STATUS_SKIP_REASON_SPECIAL",
             "STATUS_SKIP_REASON_SAME_DIRECTORY",
             "STATUS_MAX_TABS_SUFFIX",
         ] {
-            assert!(main_source.contains(name), "{name} must be used in main.rs");
-        }
-        for literal in [
-            STATUS_SKIP_REASON_MISSING,
-            STATUS_SKIP_REASON_SPECIAL,
-            STATUS_SKIP_REASON_SAME_DIRECTORY,
-            STATUS_MAX_TABS_SUFFIX,
-        ] {
             assert!(
-                !main_source.contains(&format!("\"{literal}\"")),
-                "inline literal must go through a constant: {literal}"
+                main_source.contains(name) || actions_source.contains(name),
+                "{name} must be used in main.rs or actions_controller.rs"
             );
+        }
+        for src in [main_source, actions_source] {
+            for literal in [
+                STATUS_SKIP_REASON_MISSING,
+                STATUS_SKIP_REASON_SPECIAL,
+                STATUS_SKIP_REASON_SAME_DIRECTORY,
+                STATUS_MAX_TABS_SUFFIX,
+            ] {
+                assert!(
+                    !src.contains(&format!("\"{literal}\"")),
+                    "inline literal must go through a constant: {literal}"
+                );
+            }
         }
     }
 
@@ -4297,6 +4303,7 @@ mod tests {
         // 呼び出し側のソースにリテラルが戻っていないことを include_str! で固定する。
         let main_source = include_str!("main.rs");
         let dialog_controllers_source = include_str!("dialog_controllers.rs");
+        let actions_source = include_str!("actions_controller.rs");
         for (name, literal) in [
             ("STATUS_RENAME_SAVED_PREFIX", STATUS_RENAME_SAVED_PREFIX),
             (
@@ -4305,10 +4312,12 @@ mod tests {
             ),
         ] {
             assert!(
-                main_source.contains(name) || dialog_controllers_source.contains(name),
-                "{name} must be used in main.rs or dialog_controllers.rs"
+                main_source.contains(name)
+                    || dialog_controllers_source.contains(name)
+                    || actions_source.contains(name),
+                "{name} must be used in main.rs, dialog_controllers.rs, or actions_controller.rs"
             );
-            for src in [main_source, dialog_controllers_source] {
+            for src in [main_source, dialog_controllers_source, actions_source] {
                 assert!(
                     !src.contains(literal),
                     "inline literal for {name} must not reappear"
