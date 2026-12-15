@@ -196,3 +196,156 @@ pub(crate) fn should_clear_clipboard(
 ) -> bool {
     cut && fully_succeeded && start_generation == current_generation
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::strings::{
+        STATUS_CANCEL_HINT, STATUS_SKIP_REASON_MISSING, STATUS_SKIP_REASON_SAME_DIRECTORY,
+        STATUS_SKIP_REASON_SPECIAL, STATUS_TRANSFER_VERIFY_SUFFIX,
+    };
+
+    #[test]
+    fn summarize_op_reports_files_dirs_and_skips() {
+        let stats = OpStats {
+            files: 3,
+            dirs: 1,
+            bytes: 42,
+            skipped: vec![PathBuf::from("/tmp/skip")],
+            created: vec![PathBuf::from("/tmp/dest")],
+        };
+        // BP02: five independent `contains` checks never fixed the " / "
+        // separators, the part order or the ": dest" suffix. Pin the whole
+        // message so a reordering or dropped delimiter fails the test.
+        assert_eq!(
+            summarize_op("コピー", &stats),
+            "コピーしました（3 ファイル / 1 フォルダ / 1 件スキップ）: dest"
+        );
+    }
+
+    #[test]
+    fn transfer_log_level_reflects_outcome() {
+        use tracing::Level;
+        assert_eq!(transfer_log_level(&None, false), Level::INFO);
+        assert_eq!(transfer_log_level(&None, true), Level::DEBUG);
+        assert_eq!(
+            transfer_log_level(&Some(OpError::Cancelled), false),
+            Level::DEBUG
+        );
+        let failure = Some(OpError::InvalidTarget("理由".to_string()));
+        assert_eq!(transfer_log_level(&failure, false), Level::ERROR);
+        assert_eq!(transfer_log_level(&failure, true), Level::DEBUG);
+    }
+
+    #[test]
+    fn transfer_skip_notice_preserves_drop_reasons() {
+        // T02: paste / move / drop now share one wording template, so only the
+        // reason label changes while the "N 件をスキップ" suffix stays common.
+        assert_eq!(transfer_skip_notice(&[]), "");
+        // Y02: 理由ラベルは strings.rs の定数経由で組み立てる。
+        assert_eq!(
+            transfer_skip_notice(&[(STATUS_SKIP_REASON_MISSING, 3)]),
+            "（存在しない項目 3 件をスキップ）"
+        );
+        let notice = transfer_skip_notice(&[
+            (STATUS_SKIP_REASON_MISSING, 2),
+            (STATUS_SKIP_REASON_SPECIAL, 1),
+        ]);
+        assert_eq!(notice, "（存在しない項目 2 / 特殊ファイル 1 件をスキップ）");
+        // Z03: 混在ケースで same_dir / same が消えないことを固定する。
+        let three = transfer_skip_notice(&[
+            (STATUS_SKIP_REASON_MISSING, 2),
+            (STATUS_SKIP_REASON_SPECIAL, 1),
+            (STATUS_SKIP_REASON_SAME_DIRECTORY, 3),
+        ]);
+        assert_eq!(
+            three,
+            "（存在しない項目 2 / 特殊ファイル 1 / 同じフォルダ 3 件をスキップ）"
+        );
+    }
+
+    #[test]
+    fn move_completion_clears_only_the_original_clipboard_slot() {
+        assert!(should_clear_clipboard(7, 7, true, true));
+        // Ctrl+C/X during the move installed a new slot (generation advanced).
+        assert!(!should_clear_clipboard(7, 8, true, true));
+        assert!(!should_clear_clipboard(7, 7, false, true));
+        assert!(!should_clear_clipboard(7, 7, true, false));
+        assert!(!should_clear_clipboard(7, 8, false, false));
+        // BE05: 世代は wrapping_add で進むため u64::MAX → 0 の折り返しでも
+        // 「開始時と同じなら消す / 進んだら残す」判定が維持されること。
+        assert_eq!(u64::MAX.wrapping_add(1), 0);
+        assert!(should_clear_clipboard(u64::MAX, u64::MAX, true, true));
+        assert!(!should_clear_clipboard(
+            u64::MAX,
+            u64::MAX.wrapping_add(1),
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn clipboard_is_cleared_only_when_every_source_is_confirmed_missing() {
+        assert!(clipboard_all_sources_missing(2, 0, 0));
+        // Unreadable sources stay transferable; a same-directory skip also
+        // leaves a live source behind, so neither may discard the slot.
+        assert!(!clipboard_all_sources_missing(2, 1, 0));
+        assert!(!clipboard_all_sources_missing(2, 0, 1));
+        assert!(!clipboard_all_sources_missing(0, 0, 0));
+    }
+
+    #[test]
+    fn summarize_op_handles_empty_stats() {
+        let message = summarize_op("移動", &OpStats::default());
+        assert_eq!(message, "移動しました");
+    }
+
+    #[test]
+    fn transfer_progress_status_shares_the_cancel_hint() {
+        // U08: 転送進捗のキャンセル案内は STATUS_CANCEL_HINT を共有する。
+        let status = transfer_progress_status("コピー", 1024, 2048);
+        assert_eq!(status, "コピー中… 1.0 K / 2.0 K （Esc でキャンセル）");
+        assert!(status.ends_with(STATUS_CANCEL_HINT), "{status}");
+        assert_eq!(STATUS_CANCEL_HINT, "（Esc でキャンセル）");
+    }
+
+    #[test]
+    fn transfer_progress_status_explains_the_verification_phase() {
+        // BB07: reaching 100% means the byte copy finished; BA01 verification
+        // follows without its own notification, so the label must say so.
+        let status = transfer_progress_status("コピー", 2048, 2048);
+        assert_eq!(
+            status,
+            format!("コピー中… 2.0 K / 2.0 K （コピー{STATUS_TRANSFER_VERIFY_SUFFIX}）{STATUS_CANCEL_HINT}")
+        );
+        assert!(status.contains(STATUS_TRANSFER_VERIFY_SUFFIX));
+        assert!(status.ends_with(STATUS_CANCEL_HINT));
+        // A total of zero (a pure rename / skipped item) is not "100% copied".
+        let no_bytes = transfer_progress_status("移動", 0, 0);
+        assert!(!no_bytes.contains(STATUS_TRANSFER_VERIFY_SUFFIX));
+    }
+
+    #[test]
+    fn progress_pump_throttles_repeated_zero_samples() {
+        // BB06: the first zero sample is the initial estimate and must show,
+        // but later zeros are throttled just like non-zero byte counts.
+        assert!(should_forward_progress(false, 0, 0, Duration::ZERO));
+        assert!(!should_forward_progress(
+            true,
+            0,
+            0,
+            Duration::from_millis(10)
+        ));
+        assert!(should_forward_progress(true, 0, 0, PROGRESS_THROTTLE));
+        // Real bytes are still throttled and never regress.
+        assert!(!should_forward_progress(
+            true,
+            100,
+            0,
+            Duration::from_millis(10)
+        ));
+        assert!(should_forward_progress(true, 100, 0, PROGRESS_THROTTLE));
+        assert!(!should_forward_progress(true, 100, 100, PROGRESS_THROTTLE));
+        assert!(!should_forward_progress(true, 50, 100, PROGRESS_THROTTLE));
+    }
+}
