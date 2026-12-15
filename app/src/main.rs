@@ -11,6 +11,7 @@ mod bookmark_ops;
 mod cli;
 mod column_prefs;
 mod debug_hooks;
+mod dialogs;
 mod empty_state;
 mod fuzzy;
 mod history;
@@ -234,27 +235,25 @@ impl RowDragPaths {
 #[cfg(test)]
 use crate::strings::STATUS_SETTINGS_SAVE_CHANGED_ON_DISK;
 use crate::strings::{
-    DIALOG_FOOTER_DELETE_SUFFIX, DIALOG_FOOTER_HINT, EMPTY_AREA_MENU_NEW_FOLDER,
-    EMPTY_AREA_MENU_RELOAD, EMPTY_SEARCH, ERR_FOLDER_CREATE, FUZZY_JUMP_LABEL,
-    FUZZY_JUMP_OVERLAY_FOOTER_HINT, HELP_SECTIONS, KEYMAP_DIALOG_FOOTER_GUIDANCE,
-    KEYMAP_FORMAT_HINT, KEYMAP_INPUT_HINT, LABEL_CANCEL, LOADING, PARENT_FOLDER_LABEL,
-    PREVIEW_OVERLAY_FOOTER_HINT, RELOAD_WORD, SEARCH_IN_PROGRESS_LABEL,
-    STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT,
-    STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED, STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND,
-    STATUS_DROP_NO_DESTINATION, STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY,
-    STATUS_ERROR_PREFIX, STATUS_FILE_NO_NEW_TAB_PREFIX, STATUS_FOLDER_CREATED,
-    STATUS_FOLDER_CREATED_ELSEWHERE_HINT, STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW,
-    STATUS_FUZZY_JUMP_ONLY_DIRECTORY, STATUS_INVALID_CLI_DIR, STATUS_KEYMAP_FORMAT_INVALID,
-    STATUS_KEYMAP_INVALID_PREFIX, STATUS_LAST_TAB, STATUS_LOCATION_ONLY_DIRECTORY,
-    STATUS_MAX_TABS_PREFIX, STATUS_MAX_TABS_SUFFIX, STATUS_MISSING_COUNT_SUFFIX,
-    STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY, STATUS_NOT_FOUND_SUFFIX,
-    STATUS_NO_CLIPBOARD, STATUS_NO_SELECTION, STATUS_OPENED_DEFAULT_SUFFIX,
-    STATUS_OP_FAILED_SUFFIX, STATUS_OP_IN_PROGRESS_SUFFIX, STATUS_OP_RUNNING,
-    STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_PATH_COPIED, STATUS_PATH_GONE, STATUS_PLACE_GONE_HINT,
-    STATUS_PREVIEW_ONLY_DIRECTORY, STATUS_PROPERTIES_ONLY_DIRECTORY, STATUS_REDO_EMPTY,
-    STATUS_REDO_FAILED, STATUS_REDO_NO_TARGET, STATUS_RENAME_EXISTS_PREFIX, STATUS_RENAME_FAILED,
-    STATUS_RENAME_NO_PARENT, STATUS_RENAME_SAVED_PREFIX, STATUS_RESCAN_FAILED,
-    STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED, STATUS_REVEALED_PREFIX,
+    DIALOG_FOOTER_DELETE_SUFFIX, EMPTY_AREA_MENU_NEW_FOLDER, EMPTY_AREA_MENU_RELOAD,
+    ERR_FOLDER_CREATE, FUZZY_JUMP_LABEL, KEYMAP_DIALOG_FOOTER_GUIDANCE, KEYMAP_FORMAT_HINT,
+    KEYMAP_INPUT_HINT, LABEL_CANCEL, LOADING, PARENT_FOLDER_LABEL, PREVIEW_OVERLAY_FOOTER_HINT,
+    RELOAD_WORD, SEARCH_IN_PROGRESS_LABEL, STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_CANCELLED,
+    STATUS_CANCELLING, STATUS_CANCEL_HINT, STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED,
+    STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND, STATUS_DROP_NO_DESTINATION,
+    STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY, STATUS_ERROR_PREFIX,
+    STATUS_FILE_NO_NEW_TAB_PREFIX, STATUS_FOLDER_CREATED, STATUS_FOLDER_CREATED_ELSEWHERE_HINT,
+    STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW, STATUS_FUZZY_JUMP_ONLY_DIRECTORY,
+    STATUS_INVALID_CLI_DIR, STATUS_KEYMAP_FORMAT_INVALID, STATUS_KEYMAP_INVALID_PREFIX,
+    STATUS_LAST_TAB, STATUS_LOCATION_ONLY_DIRECTORY, STATUS_MAX_TABS_PREFIX,
+    STATUS_MAX_TABS_SUFFIX, STATUS_MISSING_COUNT_SUFFIX, STATUS_NEW_FOLDER_ONLY_DIRECTORY,
+    STATUS_NOT_DIRECTORY, STATUS_NOT_FOUND_SUFFIX, STATUS_NO_CLIPBOARD, STATUS_NO_SELECTION,
+    STATUS_OPENED_DEFAULT_SUFFIX, STATUS_OP_FAILED_SUFFIX, STATUS_OP_IN_PROGRESS_SUFFIX,
+    STATUS_OP_RUNNING, STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_PATH_COPIED, STATUS_PATH_GONE,
+    STATUS_PLACE_GONE_HINT, STATUS_PREVIEW_ONLY_DIRECTORY, STATUS_PROPERTIES_ONLY_DIRECTORY,
+    STATUS_REDO_EMPTY, STATUS_REDO_FAILED, STATUS_REDO_NO_TARGET, STATUS_RENAME_EXISTS_PREFIX,
+    STATUS_RENAME_FAILED, STATUS_RENAME_NO_PARENT, STATUS_RENAME_SAVED_PREFIX,
+    STATUS_RESCAN_FAILED, STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED, STATUS_REVEALED_PREFIX,
     STATUS_SAME_DIRECTORY_NO_MOVE, STATUS_SAVED_SEARCH_NAME_REQUIRED,
     STATUS_SAVED_SEARCH_QUERY_REQUIRED, STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN,
     STATUS_SEARCH_ONLY_DIRECTORY, STATUS_SEARCH_PROMPT, STATUS_SEARCH_STALE, STATUS_SETTINGS_SAVED,
@@ -5774,250 +5773,7 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Ctrl+P overlay: input, ranked list and source badges. Clicking a row
-    /// confirms that exact path (not the current index), so a stale click
-    /// cannot select a different result after the query changed.
-    fn fuzzy_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let fuzzy = self.fuzzy()?;
-        let p = self.palette;
-        let close = cx.listener(|this, _: &ClickEvent, _window, cx| this.close_fuzzy(cx));
-        let backdrop = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .bg(gpui::black().opacity(0.45))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| this.close_fuzzy(cx)),
-            );
-        let mut list = div()
-            .id("fuzzy-results")
-            .flex()
-            .flex_col()
-            .gap_1()
-            .max_h(px(380.0))
-            .overflow_y_scroll();
-        if fuzzy.results.is_empty() {
-            list = list.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_sm()
-                    .text_color(rgb(p.muted))
-                    .child(format!(
-                        "{}（タブ・ブックマーク・最近・階層・このフォルダを検索）",
-                        EMPTY_SEARCH.0
-                    )),
-            );
-        }
-        for (rank, index) in fuzzy.results.iter().enumerate() {
-            let Some(candidate) = fuzzy.candidates.get(*index) else {
-                continue;
-            };
-            let path = candidate.path.clone();
-            let click = cx.listener(move |this: &mut Self, _: &ClickEvent, _window, cx| {
-                this.confirm_fuzzy_path(path.clone(), cx);
-            });
-            let selected = rank == fuzzy.selected;
-            list = list.child(
-                div()
-                    .id(("fuzzy-result", rank))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(if selected {
-                        rgb(p.overlay)
-                    } else {
-                        rgb(p.mantle)
-                    })
-                    .on_click(click)
-                    .child(
-                        div()
-                            .w(px(96.0))
-                            .text_xs()
-                            .text_color(if selected {
-                                rgb(p.yellow)
-                            } else {
-                                rgb(p.muted)
-                            })
-                            .child(candidate.source.label()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(rgb(p.text))
-                            .child(candidate.label.clone()),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(300.0))
-                            .truncate()
-                            .text_xs()
-                            .text_color(rgb(p.subtext))
-                            .child(display_path(&candidate.path)),
-                    ),
-            );
-        }
-        let body = div()
-            .id("fuzzy-dialog")
-            .w(px(effective_dialog_width(760.0, viewport_width)))
-            .bg(rgb(p.surface))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(p.overlay))
-            .shadow_lg()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(FUZZY_JUMP_LABEL),
-            )
-            .child(Input::new(&fuzzy.input).w_full())
-            .child(list)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(p.muted))
-                            .child(FUZZY_JUMP_OVERLAY_FOOTER_HINT),
-                    )
-                    .child(Button::new("fuzzy-close").label("閉じる").on_click(close)),
-            );
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(backdrop)
-                .child(body),
-        )
-    }
-
     // -------------------------------------------------------------------- help
-
-    /// F1 keyboard-help overlay (read-only).
-    fn help_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.is_help_open() {
-            return None;
-        }
-        let p = self.palette;
-        let close = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.close_modal_if(ModalKind::Help, cx);
-            cx.notify();
-        });
-        let backdrop = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .bg(gpui::black().opacity(0.45))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.close_modal_if(ModalKind::Help, cx);
-                    cx.notify();
-                }),
-            );
-        let mut list = div()
-            .id("help-list")
-            .flex()
-            .flex_col()
-            .gap_3()
-            .max_h(px(500.0))
-            .overflow_y_scroll();
-        for (section, shortcuts) in HELP_SECTIONS {
-            list = list.child(div().text_xs().text_color(rgb(p.muted)).child(*section));
-            for (key, description) in *shortcuts {
-                list = list.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .w(px(230.0))
-                                .text_sm()
-                                .text_color(rgb(p.text))
-                                .child(*key),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_sm()
-                                .text_color(rgb(p.subtext))
-                                .child(*description),
-                        ),
-                );
-            }
-        }
-        let overrides_line = help_overrides_line(&self.keymap);
-        let mut body = div()
-            .w(px(effective_dialog_width(720.0, viewport_width)))
-            .bg(rgb(p.surface))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(p.overlay))
-            .shadow_lg()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("キーボードショートカット"),
-            );
-        // Static HELP_SECTIONS cannot follow a user rebind. Surface the live
-        // overrides above the table instead of rewriting every static row.
-        if let Some(line) = overrides_line {
-            body = body.child(div().text_sm().text_color(rgb(p.yellow)).child(line));
-        }
-        let body = body.child(list).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(p.muted))
-                        .child(crate::strings::HELP_OVERLAY_FOOTER_HINT),
-                )
-                .child(Button::new("help-close").label("閉じる").on_click(close)),
-        );
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(backdrop)
-                .child(body),
-        )
-    }
 
     // -------------------------------------------------------------- properties
 
@@ -6177,137 +5933,6 @@ impl Explorer {
         if let Some(props) = self.properties_mut() {
             props.size_task = Some(task);
         }
-    }
-
-    /// Read-only properties dialog.
-    fn properties_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let props = self.properties()?;
-        let p = self.palette;
-        let close = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.close_properties(cx);
-        });
-        let backdrop = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .bg(gpui::black().opacity(0.45))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.close_properties(cx);
-                }),
-            );
-        let row = |label: &'static str, value: String| {
-            div()
-                .flex()
-                .gap_3()
-                .items_start()
-                .child(
-                    div()
-                        .w(px(96.0))
-                        .text_xs()
-                        .text_color(rgb(p.muted))
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .text_color(rgb(p.text))
-                        .child(value),
-                )
-        };
-        let mut form = div()
-            .w(px(effective_dialog_width(560.0, viewport_width)))
-            .bg(rgb(p.surface))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(p.overlay))
-            .shadow_lg()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("プロパティ"),
-            )
-            .child(row("名前", props.name.clone()))
-            .child(row("パス", display_path(&props.path)))
-            .child(row("種類", props.kind.to_string()));
-        if props.is_dir {
-            let value = if props.size_loading {
-                "計算中…".to_string()
-            } else if let Some(stats) = props.dir_size {
-                format!(
-                    "{}（{} ファイル / {} フォルダ）",
-                    human_size(stats.bytes),
-                    stats.files,
-                    stats.dirs
-                )
-            } else {
-                "-".to_string()
-            };
-            let calculate = cx.listener(|this, _: &ClickEvent, _window, cx| {
-                this.start_dir_size(cx);
-            });
-            form = form
-                .child(row("サイズ", value))
-                .child(div().flex().justify_end().child(if props.size_loading {
-                    div()
-                        .text_xs()
-                        .text_color(rgb(p.muted))
-                        .child("サイズを計算中…（Esc で中止）")
-                        .into_any_element()
-                } else {
-                    Button::new("props-size")
-                        .label("サイズを計算")
-                        .on_click(calculate)
-                        .into_any_element()
-                }));
-        } else if let Some(size) = props.size {
-            form = form.child(row(
-                "サイズ",
-                format!("{}（{size} バイト）", human_size(size)),
-            ));
-        } else {
-            form = form.child(row("サイズ", "-".to_string()));
-        }
-        form = form.child(row("更新日時", human_datetime(props.modified)));
-        if let Some(permissions) = &props.permissions {
-            form = form.child(row("パーミッション", permissions.clone()));
-        }
-        if let Some(target) = &props.symlink_target {
-            form = form.child(row("リンク先", display_path(target)));
-        }
-        form = form.child(
-            div()
-                .flex()
-                .justify_end()
-                .child(Button::new("props-close").label("閉じる").on_click(close)),
-        );
-        form = form.child(
-            div()
-                .text_xs()
-                .text_color(rgb(p.muted))
-                .child(crate::strings::PROPERTIES_READ_ONLY_HINT),
-        );
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(backdrop)
-                .child(form),
-        )
     }
 
     // ------------------------------------------------------------------ rename
@@ -6505,94 +6130,6 @@ impl Explorer {
     /// `Window` is available on the completion path.
     fn restore_focus_next_frame(&mut self) {
         self.focus_list_on_next_render = true;
-    }
-
-    /// Modal overlay for the rename dialog (backdrop + centered form).
-    fn rename_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let rename = self.renaming()?;
-        let p = self.palette;
-        let backdrop = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .bg(gpui::black().opacity(0.45))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    this.cancel_rename(window, cx);
-                }),
-            );
-        let cancel = cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.cancel_rename(window, cx);
-        });
-        let confirm = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.confirm_rename(cx);
-        });
-
-        let mut form = div()
-            .w(px(effective_dialog_width(480.0, viewport_width)))
-            .bg(rgb(p.surface))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(p.overlay))
-            .shadow_lg()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("名前変更"),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(p.subtext))
-                    .truncate()
-                    .child(display_path(&rename.target)),
-            )
-            .child(Input::new(&rename.input).w_full());
-        if let Some(error) = &rename.error {
-            form = form.child(div().text_sm().text_color(rgb(p.red)).child(error.clone()));
-        }
-        form = form.child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("rename-cancel")
-                        .label("キャンセル")
-                        .on_click(cancel),
-                )
-                .child(
-                    Button::new("rename-confirm")
-                        .label("名前変更")
-                        .on_click(confirm),
-                ),
-        );
-        form = form.child(
-            div()
-                .text_xs()
-                .text_color(rgb(p.muted))
-                .child(DIALOG_FOOTER_HINT),
-        );
-
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(backdrop)
-                .child(form),
-        )
     }
 
     /// Modal overlay for the bookmark-label editor (F6-49).

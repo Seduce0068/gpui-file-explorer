@@ -368,35 +368,44 @@ mod dialog_and_bar_hint_tests {
         // 既存の文言テストだけではインライン化に戻せたため、main.rs の
         // 描画サイトを source-guard で固定する。
         let main_source = include_str!("main.rs");
-        for (render_site, constant) in [
+        let dialogs_source = include_str!("dialogs.rs");
+        for (render_site, constant, owner_name, owner_source) in [
             (
                 ".child(PREVIEW_OVERLAY_FOOTER_HINT)",
                 "PREVIEW_OVERLAY_FOOTER_HINT",
+                "main.rs",
+                main_source,
             ),
             (
                 ".child(FUZZY_JUMP_OVERLAY_FOOTER_HINT)",
                 "FUZZY_JUMP_OVERLAY_FOOTER_HINT",
+                "dialogs.rs",
+                dialogs_source,
             ),
             (
                 ".child(crate::strings::HELP_OVERLAY_FOOTER_HINT)",
                 "HELP_OVERLAY_FOOTER_HINT",
+                "dialogs.rs",
+                dialogs_source,
             ),
         ] {
             assert!(
-                main_source.contains(render_site),
-                "main.rs must render the {constant} footer via `{render_site}`"
+                owner_source.contains(render_site),
+                "{owner_name} must render the {constant} footer via `{render_site}`"
             );
         }
-        // 定数参照が消えて文言リテラルが main.rs へ埋め込まれた場合も検出する。
+        // 定数参照が消えて文言リテラルが main.rs / dialogs.rs へ埋め込まれた場合も検出する。
         for literal in [
             PREVIEW_OVERLAY_FOOTER_HINT,
             FUZZY_JUMP_OVERLAY_FOOTER_HINT,
             HELP_OVERLAY_FOOTER_HINT,
         ] {
-            assert!(
-                !main_source.contains(literal),
-                "overlay footer must not be inlined into main.rs: {literal}"
-            );
+            for (file, src) in [("main.rs", main_source), ("dialogs.rs", dialogs_source)] {
+                assert!(
+                    !src.contains(literal),
+                    "overlay footer must not be inlined into {file}: {literal}"
+                );
+            }
         }
     }
 
@@ -408,41 +417,54 @@ mod dialog_and_bar_hint_tests {
         // 使われるため dead_code にもならない）ため、参照とリテラル未埋め込み
         // の両方を source-guard で固定する。
         let main_source = include_str!("main.rs");
-        for (reference, constant, literal) in [
+        let dialogs_source = include_str!("dialogs.rs");
+        for (reference, constant, literal, owner_name, owner_source) in [
             (
                 "crate::strings::HISTORY_DIALOG_FOOTER_HINT",
                 "HISTORY_DIALOG_FOOTER_HINT",
                 HISTORY_DIALOG_FOOTER_HINT,
+                "main.rs",
+                main_source,
             ),
             (
                 "crate::strings::LOCATION_BAR_HINT",
                 "LOCATION_BAR_HINT",
                 LOCATION_BAR_HINT,
+                "main.rs",
+                main_source,
             ),
             (
                 "crate::strings::PROPERTIES_READ_ONLY_HINT",
                 "PROPERTIES_READ_ONLY_HINT",
                 PROPERTIES_READ_ONLY_HINT,
+                "dialogs.rs",
+                dialogs_source,
             ),
             (
                 "crate::strings::SEARCH_BAR_HINT",
                 "SEARCH_BAR_HINT",
                 SEARCH_BAR_HINT,
+                "main.rs",
+                main_source,
             ),
             (
                 "crate::strings::SEARCH_IN_PROGRESS_LABEL",
                 "SEARCH_IN_PROGRESS_LABEL",
                 SEARCH_IN_PROGRESS_LABEL,
+                "main.rs",
+                main_source,
             ),
         ] {
             assert!(
-                main_source.contains(reference),
-                "main.rs must render the {constant} hint via `{reference}`"
+                owner_source.contains(reference),
+                "{owner_name} must render the {constant} hint via `{reference}`"
             );
-            assert!(
-                !main_source.contains(literal),
-                "hint must not be inlined into main.rs: {literal}"
-            );
+            for (file, src) in [("main.rs", main_source), ("dialogs.rs", dialogs_source)] {
+                assert!(
+                    !src.contains(literal),
+                    "hint must not be inlined into {file}: {literal}"
+                );
+            }
         }
     }
 
@@ -3636,14 +3658,19 @@ mod tests {
         // Z09: 3 つのダイアログの脚文は F1 / README と同じ文言に統一する。
         assert_eq!(DIALOG_FOOTER_HINT, "Enter で保存 / Esc でキャンセル");
         assert_eq!(DIALOG_FOOTER_HINT, dialog_footer_hint!());
-        // 旧来の「確定」表記が main.rs に戻っていないことを固定する。
+        // 旧来の「確定」表記が main.rs / dialogs.rs に戻っていないことを固定する。
         let main_source = include_str!("main.rs");
+        let dialogs_source = include_str!("dialogs.rs");
+        for (file, src) in [("main.rs", main_source), ("dialogs.rs", dialogs_source)] {
+            assert!(
+                !src.contains("\"Enter で確定 / Esc でキャンセル\""),
+                "dialog footer in {file} must go through DIALOG_FOOTER_HINT"
+            );
+        }
         assert!(
-            !main_source.contains("\"Enter で確定 / Esc でキャンセル\""),
-            "dialog footer must go through DIALOG_FOOTER_HINT"
-        );
-        assert!(
-            main_source.matches("DIALOG_FOOTER_HINT").count() >= 4,
+            main_source.matches("DIALOG_FOOTER_HINT").count()
+                + dialogs_source.matches("DIALOG_FOOTER_HINT").count()
+                >= 4,
             "all four dialogs must share the canonical footer"
         );
         // AF03: ラベル編集ダイアログは共通フッター + 削除案内を組み立てる。
