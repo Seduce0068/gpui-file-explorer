@@ -375,3 +375,452 @@ pub(crate) fn status_color(status: &str) -> u32 {
         C_GREEN
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::terminal_disabled_status;
+
+    #[test]
+    fn status_color_classifies_errors_warnings_and_success() {
+        let wrapped_error = format!("{STATUS_ERROR_PREFIX}ファイルを読み取れません");
+        // (status, expected colour): a table so every branch of the helper has
+        // a concrete regression case, including composed messages.
+        let cases = [
+            (wrapped_error.as_str(), C_RED),
+            (STATUS_SETTINGS_SAVE_FAILED, C_RED),
+            // X01: 理由別の保存失敗も明示的な error マーカーとして赤を固定する。
+            (STATUS_SETTINGS_SAVE_TOO_LARGE, C_RED),
+            (STATUS_SETTINGS_SAVE_LOCKED, C_RED),
+            // W06: 再スキャン失敗は ERROR_MARKERS 登録済みで red（表示は正しいが
+            // 回帰表に欠けていたため、ここで明示的に固定する）。
+            (STATUS_RESCAN_FAILED, C_RED),
+            // Y01: 回帰表に欠けていた concrete error マーカーを全て固定する。
+            (STATUS_TRASH_ALL_FAILED, C_RED),
+            (STATUS_RENAME_FAILED, C_RED),
+            // AN07: F2 名前変更の入力検証エラー 6 種も STATUS_ERROR_MARKERS
+            // に登録済みの concrete error なので、回帰表でも赤を固定する。
+            (STATUS_RENAME_INVALID_EMPTY, C_RED),
+            (STATUS_RENAME_INVALID_DOT, C_RED),
+            (STATUS_RENAME_INVALID_SEPARATOR, C_RED),
+            (STATUS_RENAME_INVALID_NUL, C_RED),
+            (STATUS_RENAME_INVALID_RESERVED_PREFIX, C_RED),
+            (STATUS_RENAME_INVALID_CHAR, C_RED),
+            // AM01: 同期検証の拒否文言自身も concrete error（ミラー前でも赤）。
+            (STATUS_RENAME_NO_PARENT, C_RED),
+            (STATUS_RENAME_EXISTS_PREFIX, C_RED),
+            // AP01: キーマップ／ターミナル／保存検索の入力検証・拒否も
+            // STATUS_ERROR_PREFIX に依存せず concrete error として赤を固定する。
+            (STATUS_KEYMAP_FORMAT_INVALID, C_RED),
+            (STATUS_KEYMAP_LIMIT_PREFIX, C_RED),
+            (STATUS_KEYMAP_INVALID_PREFIX, C_RED),
+            (STATUS_TERMINAL_COMMAND_INVALID, C_RED),
+            (STATUS_SAVED_SEARCH_NAME_REQUIRED, C_RED),
+            (STATUS_SAVED_SEARCH_QUERY_REQUIRED, C_RED),
+            (STATUS_TRASH_PARTIAL_FAILED, C_RED),
+            (STATUS_OP_FAILED_SUFFIX, C_RED),
+            (STATUS_PARTIAL_FAILURE_SUFFIX, C_RED),
+            (STATUS_NOT_FOUND_SUFFIX, C_RED),
+            (STATUS_MISSING_COUNT_SUFFIX, C_RED),
+            (STATUS_SAVED_SEARCH_SAVE_FAILED_PREFIX, C_RED),
+            (STATUS_BOOKMARK_LABEL_SET_FAILED_PREFIX, C_RED),
+            (STATUS_BOOKMARK_LABEL_NOT_SET_PREFIX, C_RED),
+            (STATUS_TRASH_LOAD_FAILED_PREFIX, C_RED),
+            (STATUS_UNDO_MISSING_SUFFIX, C_RED),
+            // X09 / Y01: 「開けません」を含むが concrete error なので赤。
+            (STATUS_INVALID_CLI_DIR, C_RED),
+            (STATUS_RESTORE_FAILED, C_RED),
+            (STATUS_REDO_FAILED, C_RED),
+            // AN07: UNDO 失敗も FAILED 系 concrete error として赤を固定する。
+            (STATUS_UNDO_FAILED, C_RED),
+            (STATUS_ACCESS_DENIED, C_RED),
+            (STATUS_PATH_GONE, C_RED),
+            // I01: a vanished drop/move target and a non-directory path are
+            // failures, so they must not fall through to success green.
+            (STATUS_TARGET_GONE, C_RED),
+            (STATUS_TARGET_MISSING, C_RED),
+            (STATUS_DROP_NOT_FOUND, C_RED),
+            (STATUS_NOT_DIRECTORY, C_RED),
+            // Q02: P08 の「できません」拒否は concrete failure として error(red)。
+            (STATUS_SPECIAL_FILE_NO_COPY, C_RED),
+            (STATUS_FOLDER_NO_PREVIEW, C_RED),
+            (STATUS_SYMLINK_NO_PREVIEW, C_RED),
+            ("コピーできません: 権限がありません", C_RED),
+            ("3 件コピーしました（一部失敗: 権限がありません）", C_RED),
+            (STATUS_SEARCH_STALE, C_YELLOW),
+            (STATUS_CANCELLED, C_YELLOW),
+            (STATUS_SETTINGS_READ_ONLY, C_YELLOW),
+            // X02: 未保存設定の破棄通知は成功ではなく warning(amber)。
+            (STATUS_SETTINGS_DISCARDED, C_YELLOW),
+            // AG06: 設定保存の成功通知は破棄通知と対照的に success(green)。
+            (STATUS_SETTINGS_SAVED, C_GREEN),
+            // K03: "選択項目がありません" refuses an operation, so it is amber
+            // rather than success green even without a *_FAILED phrase.
+            (STATUS_NO_SELECTION, C_YELLOW),
+            (STATUS_TRASH_NO_COPY, C_YELLOW),
+            // Y01: 従来の回帰表になかった NO_* / TRASH_NO_* マーカーを固定する。
+            (STATUS_NO_CLIPBOARD, C_YELLOW),
+            (STATUS_DROP_NO_DESTINATION, C_YELLOW),
+            (STATUS_TRASH_NO_CUT, C_YELLOW),
+            (STATUS_TRASH_NO_PASTE, C_YELLOW),
+            (STATUS_TRASH_NO_RENAME, C_YELLOW),
+            (STATUS_TRASH_NO_PURGE, C_YELLOW),
+            (STATUS_TRASH_NO_HIDDEN, C_YELLOW),
+            (STATUS_TRASH_NO_SORT, C_YELLOW),
+            (STATUS_KEYMAP_NO_UNBIND_PREFIX, C_YELLOW),
+            // NO_* notices must win over the *_FAILED phrase they contain.
+            (STATUS_REDO_NO_TARGET, C_YELLOW),
+            // L06: refusal / empty-target notices are warnings, not success.
+            (STATUS_TABS_ONLY_DIRECTORY, C_YELLOW),
+            (STATUS_BOOKMARKS_ONLY_DIRECTORY, C_YELLOW),
+            (STATUS_LAST_TAB, C_YELLOW),
+            (STATUS_DROP_ONLY_DIRECTORY, C_YELLOW),
+            (STATUS_DROP_EMPTY, C_YELLOW),
+            (STATUS_TAB_RESTORE_EMPTY, C_YELLOW),
+            (STATUS_UNDO_EMPTY, C_YELLOW),
+            (STATUS_REDO_EMPTY, C_YELLOW),
+            // N02: 「開けません」は「できません」を含まない拒否接尾。
+            (STATUS_CANNOT_OPEN_SUFFIX, C_YELLOW),
+            // N03: ディレクトリ表示でのみ使える機能の拒否（肯定形だが amber）。
+            (STATUS_PREVIEW_ONLY_DIRECTORY, C_YELLOW),
+            (STATUS_LOCATION_ONLY_DIRECTORY, C_YELLOW),
+            (STATUS_FUZZY_JUMP_ONLY_DIRECTORY, C_YELLOW),
+            (STATUS_PROPERTIES_ONLY_DIRECTORY, C_YELLOW),
+            (STATUS_SEARCH_ONLY_DIRECTORY, C_YELLOW),
+            (STATUS_NEW_FOLDER_ONLY_DIRECTORY, C_YELLOW),
+            // N08 / N09: 上限・空対象・空検索語の拒否。
+            (STATUS_MAX_TABS_PREFIX, C_YELLOW),
+            (STATUS_RESTORE_EMPTY, C_YELLOW),
+            (STATUS_SEARCH_EMPTY_QUERY, C_YELLOW),
+            // P03: 検索未オープンの案内も拒否通知として amber。
+            (STATUS_SEARCH_NOT_OPEN, C_YELLOW),
+            // Q03: 「できません」を含むが具体的な拒否通知なので warning(amber)。
+            (STATUS_BOOKMARK_NOT_PERSISTABLE, C_YELLOW),
+            // Y08: 監視の初期化失敗は secondary slot で直接黄色に描画されるが、
+            // 色分類でも warning マーカーとして固定する。
+            (STATUS_WATCH_INIT_FAILED, C_YELLOW),
+            // AC04: 部分的/無効な監視も STATUS_WARNING_MARKERS 登録済みなので、
+            // 回帰表にも固定して成功 green への落下を防ぐ。
+            (STATUS_WATCH_PARTIAL, C_YELLOW),
+            (STATUS_WATCH_DISABLED, C_YELLOW),
+            // W10: 「キャンセルしています…」は進行中の一時通知で拒否ではない。
+            // 完了通知 STATUS_CANCELLED（黄色）と意図的に色を分け、成功 green
+            // のままとする。strings.rs の分類表と同じ判断をここでも固定する。
+            (STATUS_CANCELLING, C_GREEN),
+            (STATUS_CHANGED, C_GREEN),
+            // Q02: 同一フォルダへの操作は拒否ではなく不要な操作を行わない
+            // 情報通知なので、従来どおり成功 green のまま。
+            (STATUS_SAME_DIRECTORY_NO_MOVE, C_GREEN),
+            (STATUS_DROP_SAME_DIRECTORY, C_GREEN),
+            ("3 件をコピーしました", C_GREEN),
+            ("", C_GREEN),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(status_color(status), expected, "status = {status:?}");
+        }
+        // The partial-failure suffix alone must also be classified as an error.
+        assert_eq!(
+            status_color(&format!(
+                "移動しました{STATUS_PARTIAL_FAILURE_SUFFIX}理由）"
+            )),
+            C_RED
+        );
+        // Composed properties statuses carry a path after the sentinel.
+        assert_eq!(
+            status_color(&format!("{STATUS_ACCESS_DENIED}: /tmp/props")),
+            C_RED
+        );
+        assert_eq!(
+            status_color(&format!("{STATUS_PATH_GONE}: /tmp/props")),
+            C_RED
+        );
+        // The same sentinels appear with a path appended at their call sites.
+        for marker in [
+            STATUS_TARGET_GONE,
+            STATUS_TARGET_MISSING,
+            STATUS_DROP_NOT_FOUND,
+            STATUS_NOT_DIRECTORY,
+        ] {
+            assert_eq!(
+                status_color(&format!("{marker}: /tmp/target")),
+                C_RED,
+                "composed status for {marker:?} must be red"
+            );
+        }
+        // N02: 実際の 3 箇所の呼び出し文も warning になることを確認する。
+        let disabled = terminal_disabled_status();
+        assert!(disabled.contains(STATUS_CANNOT_OPEN_SUFFIX), "{disabled}");
+        // S07: 文言は strings.rs の接尾 + 理由/復帰導線から組み立てる
+        // （完全一致の文言テストは strings.rs 側に置く）。
+        assert_eq!(
+            disabled,
+            format!("ターミナルを{STATUS_CANNOT_OPEN_SUFFIX}{STATUS_TERMINAL_DISABLED_HINT}")
+        );
+        assert_eq!(status_color(&disabled), C_YELLOW, "{disabled}");
+        // W01: 2 箇所の拒否接頭辞も strings.rs の定数から組み立てる。
+        for status in [
+            format!("{STATUS_TRASH_NO_TERMINAL_PREFIX}{STATUS_CANNOT_OPEN_SUFFIX}"),
+            format!("{STATUS_FILE_NO_NEW_TAB_PREFIX}{STATUS_CANNOT_OPEN_SUFFIX}"),
+        ] {
+            assert_eq!(status_color(&status), C_YELLOW, "{status}");
+        }
+        // W10: 一時進行通知は警告・エラーのどちらのマーカーにも登録しない。
+        assert!(!STATUS_WARNING_MARKERS.contains(&STATUS_CANCELLING));
+        assert!(!STATUS_ERROR_MARKERS.contains(&STATUS_CANCELLING));
+        // N02 のマーカー追加で、明示的なエラー接頭辞付き起動エラーが
+        // amber に落ちないこと（接頭辞優先）も同時に検証する。
+        let cli_error = format!("{STATUS_ERROR_PREFIX}{STATUS_INVALID_CLI_DIR}");
+        assert_eq!(status_color(&cli_error), C_RED, "{cli_error}");
+    }
+
+    #[test]
+    fn core_error_fragments_are_classified_as_errors() {
+        // AR15: core::error の失敗フラグメントは、ラップ用 prefix が無くても
+        // red に分類されなければならない（未登録だと green に落ちた）。
+        for status in [
+            format!("{STATUS_CORE_NOT_FOUND_PREFIX}/tmp/missing"),
+            format!("{STATUS_CORE_UNSUPPORTED_PREFIX}reflink"),
+            format!("/tmp/x: {STATUS_CORE_IO_FAILED} (EIO)"),
+            format!("/tmp/x: {STATUS_CORE_UNKNOWN_ERROR} (ENOENT)"),
+            // AV08: 残り 4 種も prefix なしで赤く分類されなければならない。
+            format!("/tmp/x: {STATUS_CORE_IS_A_DIRECTORY} (EISDIR)"),
+            format!("/tmp/x: {STATUS_CORE_READ_ONLY_FS} (EROFS)"),
+            format!("/tmp/x: {STATUS_CORE_STORAGE_FULL} (ENOSPC)"),
+            format!("{STATUS_CORE_INVALID_TARGET_PREFIX}理由"),
+        ] {
+            assert_eq!(status_color(&status), C_RED, "status = {status:?}");
+        }
+        // 各定数単体（マーカーとしての完全性）も赤。
+        for marker in [
+            STATUS_CORE_NOT_FOUND_PREFIX,
+            STATUS_CORE_UNSUPPORTED_PREFIX,
+            STATUS_CORE_IO_FAILED,
+            STATUS_CORE_UNKNOWN_ERROR,
+            STATUS_CORE_IS_A_DIRECTORY,
+            STATUS_CORE_READ_ONLY_FS,
+            STATUS_CORE_STORAGE_FULL,
+            STATUS_CORE_INVALID_TARGET_PREFIX,
+        ] {
+            assert_eq!(status_color(marker), C_RED, "marker = {marker:?}");
+            assert!(STATUS_ERROR_MARKERS.contains(&marker));
+        }
+    }
+
+    #[test]
+    fn palette_status_color_uses_active_theme_colors() {
+        let dark = AppPalette::dark();
+        let light = AppPalette::light();
+        // (status, Mocha expectation, Latte expectation). The pure classifier
+        // returns Mocha constants, so the palette must remap them per theme.
+        let cases = [
+            (STATUS_SEARCH_STALE, dark.yellow, light.yellow),
+            (STATUS_CANCELLED, dark.yellow, light.yellow),
+            (STATUS_SETTINGS_READ_ONLY, dark.yellow, light.yellow),
+            // X02: 破棄通知もテーマごとの warning 色へマップされる。
+            (STATUS_SETTINGS_DISCARDED, dark.yellow, light.yellow),
+            (STATUS_NO_SELECTION, dark.yellow, light.yellow),
+            // Y01: 回帰表に欠けていた NO_* / keymap / bookmark の warning。
+            (STATUS_NO_CLIPBOARD, dark.yellow, light.yellow),
+            (STATUS_DROP_NO_DESTINATION, dark.yellow, light.yellow),
+            (STATUS_TRASH_NO_CUT, dark.yellow, light.yellow),
+            (STATUS_TRASH_NO_PASTE, dark.yellow, light.yellow),
+            (STATUS_TRASH_NO_RENAME, dark.yellow, light.yellow),
+            (STATUS_TRASH_NO_PURGE, dark.yellow, light.yellow),
+            (STATUS_TRASH_NO_HIDDEN, dark.yellow, light.yellow),
+            (STATUS_TRASH_NO_SORT, dark.yellow, light.yellow),
+            (STATUS_KEYMAP_NO_UNBIND_PREFIX, dark.yellow, light.yellow),
+            (STATUS_BOOKMARK_NOT_PERSISTABLE, dark.yellow, light.yellow),
+            // Y08: 監視の初期化失敗も warning 色へマップされる。
+            (STATUS_WATCH_INIT_FAILED, dark.yellow, light.yellow),
+            // AC04: 部分的/無効な監視の警告もテーマ色へマップされる。
+            (STATUS_WATCH_PARTIAL, dark.yellow, light.yellow),
+            (STATUS_WATCH_DISABLED, dark.yellow, light.yellow),
+            // L06: refusal / empty-target notices use the warning color.
+            (STATUS_TABS_ONLY_DIRECTORY, dark.yellow, light.yellow),
+            (STATUS_BOOKMARKS_ONLY_DIRECTORY, dark.yellow, light.yellow),
+            (STATUS_LAST_TAB, dark.yellow, light.yellow),
+            (STATUS_DROP_ONLY_DIRECTORY, dark.yellow, light.yellow),
+            (STATUS_DROP_EMPTY, dark.yellow, light.yellow),
+            (STATUS_TAB_RESTORE_EMPTY, dark.yellow, light.yellow),
+            (STATUS_UNDO_EMPTY, dark.yellow, light.yellow),
+            (STATUS_REDO_EMPTY, dark.yellow, light.yellow),
+            (STATUS_TRASH_NO_COPY, dark.yellow, light.yellow),
+            // N02 / N03 / N08 / N09: 新規の拒否通知もテーマ色へマップされる。
+            (STATUS_CANNOT_OPEN_SUFFIX, dark.yellow, light.yellow),
+            (STATUS_PREVIEW_ONLY_DIRECTORY, dark.yellow, light.yellow),
+            (STATUS_LOCATION_ONLY_DIRECTORY, dark.yellow, light.yellow),
+            (STATUS_FUZZY_JUMP_ONLY_DIRECTORY, dark.yellow, light.yellow),
+            (STATUS_PROPERTIES_ONLY_DIRECTORY, dark.yellow, light.yellow),
+            (STATUS_SEARCH_ONLY_DIRECTORY, dark.yellow, light.yellow),
+            (STATUS_NEW_FOLDER_ONLY_DIRECTORY, dark.yellow, light.yellow),
+            (STATUS_MAX_TABS_PREFIX, dark.yellow, light.yellow),
+            (STATUS_RESTORE_EMPTY, dark.yellow, light.yellow),
+            (STATUS_SEARCH_EMPTY_QUERY, dark.yellow, light.yellow),
+            (STATUS_SEARCH_NOT_OPEN, dark.yellow, light.yellow),
+            (STATUS_ERROR_PREFIX, dark.red, light.red),
+            (STATUS_SETTINGS_SAVE_FAILED, dark.red, light.red),
+            // X01: 理由別の保存失敗もテーマごとの error 色へマップされる。
+            (STATUS_SETTINGS_SAVE_TOO_LARGE, dark.red, light.red),
+            (STATUS_SETTINGS_SAVE_LOCKED, dark.red, light.red),
+            (STATUS_ACCESS_DENIED, dark.red, light.red),
+            (STATUS_PATH_GONE, dark.red, light.red),
+            (STATUS_TARGET_GONE, dark.red, light.red),
+            (STATUS_TARGET_MISSING, dark.red, light.red),
+            (STATUS_DROP_NOT_FOUND, dark.red, light.red),
+            (STATUS_NOT_DIRECTORY, dark.red, light.red),
+            // Y01: 回帰表に欠けていた concrete error マーカーもテーマ色へ。
+            (STATUS_RESCAN_FAILED, dark.red, light.red),
+            (STATUS_TRASH_ALL_FAILED, dark.red, light.red),
+            (STATUS_RESTORE_FAILED, dark.red, light.red),
+            (STATUS_UNDO_FAILED, dark.red, light.red),
+            (STATUS_RENAME_FAILED, dark.red, light.red),
+            (STATUS_OP_FAILED_SUFFIX, dark.red, light.red),
+            (STATUS_PARTIAL_FAILURE_SUFFIX, dark.red, light.red),
+            (STATUS_NOT_FOUND_SUFFIX, dark.red, light.red),
+            (STATUS_MISSING_COUNT_SUFFIX, dark.red, light.red),
+            (STATUS_SPECIAL_FILE_NO_COPY, dark.red, light.red),
+            (STATUS_FOLDER_NO_PREVIEW, dark.red, light.red),
+            (STATUS_SYMLINK_NO_PREVIEW, dark.red, light.red),
+            (STATUS_SAVED_SEARCH_SAVE_FAILED_PREFIX, dark.red, light.red),
+            (STATUS_BOOKMARK_LABEL_SET_FAILED_PREFIX, dark.red, light.red),
+            (STATUS_BOOKMARK_LABEL_NOT_SET_PREFIX, dark.red, light.red),
+            (STATUS_TRASH_LOAD_FAILED_PREFIX, dark.red, light.red),
+            (STATUS_UNDO_MISSING_SUFFIX, dark.red, light.red),
+            // X09 / Y01: 接頭辞付きでなくても concrete error として赤。
+            (STATUS_INVALID_CLI_DIR, dark.red, light.red),
+            ("3 件をコピーしました", dark.green, light.green),
+            ("", dark.green, light.green),
+        ];
+        for (status, expected_dark, expected_light) in cases {
+            assert_eq!(dark.status_color(status), expected_dark, "dark: {status:?}");
+            assert_eq!(
+                light.status_color(status),
+                expected_light,
+                "light: {status:?}"
+            );
+        }
+        // Light results must not be the Mocha constants the classifier emits.
+        assert_ne!(light.yellow, C_YELLOW);
+        assert_ne!(light.red, C_RED);
+        assert_ne!(light.status_color(STATUS_SEARCH_STALE), C_YELLOW);
+        assert_ne!(light.status_color(STATUS_ERROR_PREFIX), C_RED);
+    }
+
+    #[test]
+    fn palette_kind_color_uses_active_theme_colors() {
+        let dark = AppPalette::dark();
+        let light = AppPalette::light();
+        let cases = [
+            (FileKind::Folder, dark.blue, light.blue),
+            (FileKind::Symlink, dark.muted, light.muted),
+            (FileKind::Image, dark.green, light.green),
+            (FileKind::Code, dark.lavender, light.lavender),
+            (FileKind::Archive, dark.yellow, light.yellow),
+            (FileKind::Pdf, dark.red, light.red),
+            (FileKind::Text, dark.subtext, light.subtext),
+            (FileKind::Audio, dark.mauve, light.mauve),
+            (FileKind::Video, dark.teal, light.teal),
+            (FileKind::Unknown, dark.muted, light.muted),
+        ];
+        for (kind, expected_dark, expected_light) in cases {
+            assert_eq!(dark.kind_color(kind), expected_dark, "dark: {kind:?}");
+            assert_eq!(light.kind_color(kind), expected_light, "light: {kind:?}");
+            assert_ne!(
+                expected_light, expected_dark,
+                "light kind {kind:?} must not reuse the Mocha tint"
+            );
+        }
+        // Explicit Mocha-constant checks: the light palette must not fall back.
+        assert_ne!(light.kind_color(FileKind::Folder), C_BLUE);
+        assert_ne!(light.kind_color(FileKind::Pdf), C_RED);
+        assert_ne!(light.kind_color(FileKind::Archive), C_YELLOW);
+    }
+
+    #[test]
+    fn palette_status_color_covers_all_warning_and_error_markers() {
+        // Y01: マーカーの重複は strings.rs の分類表との相互照合を曖昧にし、
+        // 削除漏れを見逃す原因になるため、両配列で一意性を固定する。
+        for (markers, label) in [
+            (STATUS_WARNING_MARKERS, "warning"),
+            (STATUS_ERROR_MARKERS, "error"),
+        ] {
+            let mut seen = std::collections::HashSet::new();
+            for marker in markers {
+                assert!(seen.insert(*marker), "duplicate {label} marker: {marker}");
+            }
+        }
+        for palette in [AppPalette::dark(), AppPalette::light()] {
+            for marker in STATUS_WARNING_MARKERS {
+                assert_eq!(
+                    palette.status_color(marker),
+                    palette.yellow,
+                    "warning marker {marker:?} must be amber"
+                );
+            }
+            for marker in STATUS_ERROR_MARKERS {
+                assert_eq!(
+                    palette.status_color(marker),
+                    palette.red,
+                    "error marker {marker:?} must be red"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn kind_colors_are_distinct_per_file_kind() {
+        use std::collections::HashSet;
+        let kinds = [
+            FileKind::Folder,
+            FileKind::Image,
+            FileKind::Code,
+            FileKind::Archive,
+            FileKind::Pdf,
+            FileKind::Text,
+            FileKind::Audio,
+            FileKind::Video,
+            FileKind::Unknown,
+        ];
+        let colors: HashSet<u32> = kinds.iter().map(|kind| kind_color(*kind)).collect();
+        assert_eq!(colors.len(), kinds.len(), "each kind needs its own color");
+        // Symlinks intentionally reuse the muted tint already applied to them
+        // in the list and grid render paths, so they are excluded above.
+        assert_eq!(kind_color(FileKind::Symlink), C_MUTED);
+    }
+
+    #[test]
+    fn app_palettes_meet_wcag_aa_contrast_on_all_surfaces() {
+        const WCAG_AA_NORMAL_TEXT: f64 = 4.5;
+        for (theme_name, palette) in [("dark", AppPalette::dark()), ("light", AppPalette::light())]
+        {
+            let backgrounds = [
+                ("base", palette.base),
+                ("mantle", palette.mantle),
+                ("surface", palette.surface),
+                ("overlay", palette.overlay),
+            ];
+            let foregrounds = [
+                ("text", palette.text),
+                ("subtext", palette.subtext),
+                ("muted", palette.muted),
+                ("dim", palette.dim),
+                ("blue", palette.blue),
+                ("green", palette.green),
+                ("yellow", palette.yellow),
+                ("red", palette.red),
+                ("mauve", palette.mauve),
+                ("teal", palette.teal),
+                ("lavender", palette.lavender),
+            ];
+            for (bg_name, bg) in backgrounds {
+                for (fg_name, fg) in foregrounds {
+                    let ratio = wcag_contrast_ratio(fg, bg);
+                    assert!(
+                        ratio >= WCAG_AA_NORMAL_TEXT,
+                        "{theme_name} palette {fg_name} (#{fg:06x}) on {bg_name} (#{bg:06x}) has contrast {ratio:.2}:1 (< {WCAG_AA_NORMAL_TEXT}:1)"
+                    );
+                }
+            }
+        }
+    }
+}

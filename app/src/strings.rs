@@ -4188,31 +4188,52 @@ mod tests {
         // X03 / X04 / X08 / X09: これら 4 つの文言は以前 main.rs の
         // format! または main.rs ローカル定数に埋め込まれており、色分類表と
         // 表示文言が乖離していた。正規値はここに置き、呼び出し側は定数を参照する。
-        let source = include_str!("main.rs");
-        for (name, literal) in [
+        let main_source = include_str!("main.rs");
+        let bookmark_ops_source = include_str!("bookmark_ops.rs");
+        let status_format_source = include_str!("status_format.rs");
+        for (name, literal, owner_name, owner_source) in [
             (
                 "STATUS_BOOKMARK_LABEL_NOT_SET_PREFIX",
                 STATUS_BOOKMARK_LABEL_NOT_SET_PREFIX,
+                "bookmark_ops.rs",
+                bookmark_ops_source,
             ),
             (
                 "STATUS_TRASH_LOAD_FAILED_PREFIX",
                 STATUS_TRASH_LOAD_FAILED_PREFIX,
+                "status_format.rs",
+                status_format_source,
             ),
-            ("STATUS_UNDO_MISSING_SUFFIX", STATUS_UNDO_MISSING_SUFFIX),
-            ("STATUS_INVALID_CLI_DIR", STATUS_INVALID_CLI_DIR),
+            (
+                "STATUS_UNDO_MISSING_SUFFIX",
+                STATUS_UNDO_MISSING_SUFFIX,
+                "status_format.rs",
+                status_format_source,
+            ),
+            (
+                "STATUS_INVALID_CLI_DIR",
+                STATUS_INVALID_CLI_DIR,
+                "main.rs",
+                main_source,
+            ),
         ] {
-            assert!(source.contains(name), "{name} must be used in main.rs");
             assert!(
-                !source.contains(literal),
-                "inline literal for {name} must not reappear in main.rs"
+                owner_source.contains(name),
+                "{name} must be used in {owner_name}"
             );
-            assert!(
-                !source.contains(&format!("const {name}")),
-                "{name} must not be redefined locally in main.rs"
-            );
+            for (file, src) in [("main.rs", main_source), (owner_name, owner_source)] {
+                assert!(
+                    !src.contains(literal),
+                    "inline literal for {name} must not reappear in {file}"
+                );
+                assert!(
+                    !src.contains(&format!("const {name}")),
+                    "{name} must not be redefined locally in {file}"
+                );
+            }
         }
         // X09: 移動済みであることを示す陳腐なコメントも削除されていること。
-        assert!(!source.contains("strings.rs is intentionally out of scope"));
+        assert!(!main_source.contains("strings.rs is intentionally out of scope"));
     }
 
     #[test]

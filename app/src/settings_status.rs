@@ -504,6 +504,9 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    // U03: distinguish oversized serialization from lock contention instead
+    // of showing a generic permissions/disk-space hint for every failure.
     #[test]
     fn save_failure_status_uses_the_recorded_reason() {
         assert_eq!(
