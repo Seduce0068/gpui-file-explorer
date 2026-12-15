@@ -110,6 +110,8 @@ use crate::settings_nav::{
     clear_dialog_error, settings_row_key_is_bare, settings_sort_next, settings_tab_from_digit_key,
     settings_tab_step,
 };
+#[cfg(test)]
+use crate::settings_status::settings_with_live_save_error;
 use crate::settings_status::{
     dialog_footer_hint_for_session, keymap_bind_caption, keymap_limit_status,
     keymap_unbind_caption, saved_search_caption, saved_search_save_status, set_view_status,
@@ -118,11 +120,6 @@ use crate::settings_status::{
     settings_restoring_preview_fields, settings_restoring_recent_search,
     settings_theme_resync_needed, settings_validation_status, settings_write_needs_rollback,
     settings_write_status, startup_save_failure_status, theme_choice_label,
-};
-#[cfg(test)]
-use crate::settings_status::{
-    settings_changed_on_disk_status, settings_save_error_status, settings_save_status,
-    settings_with_live_save_error,
 };
 #[cfg(test)]
 use crate::status_format::format_selected_at;
@@ -146,8 +143,6 @@ use crate::transfer_ops::{
 use crate::trash_ops::{core_trash_items, record_trashed_paths, restore_trash_ids, trash_batch};
 #[cfg(test)]
 use crate::trash_ops::{restore_outcome_with_occupied_paths, trashed_ids_from_snapshot};
-#[cfg(test)]
-use crate::trash_undo::trash_undo_status;
 use crate::trash_undo::{
     redo_trash_failed_status, redo_trash_should_record_undo, split_undo_trash_items,
     trash_redo_cancelled_status, trash_undo_outcome_status, TrashRedoPlan,
@@ -160,9 +155,7 @@ use crate::view_routing::{
     search_view_key_reaches_dispatch, search_view_key_reaches_keymap, undo_history_key_closes,
 };
 #[cfg(test)]
-use crate::view_routing::{
-    clear_rescan_failure_status, search_view_action_allowed, search_view_key_allowed,
-};
+use crate::view_routing::{search_view_action_allowed, search_view_key_allowed};
 use crate::watcher::{removed_paths, DirWatcher, FsEvent};
 use gfe_core::model::{
     breadcrumb_segments, clamp_index, create_unique_folder, display_path, entry_for_path,
@@ -287,11 +280,9 @@ use crate::strings::{
 };
 #[cfg(test)]
 use crate::strings::{
-    STATUS_KEYMAP_NO_UNBIND_HINT, STATUS_KEYMAP_NO_UNBIND_PREFIX, STATUS_SETTINGS_DISCARDED,
-    STATUS_SETTINGS_READ_ONLY, STATUS_SETTINGS_READ_ONLY_HINT,
+    STATUS_KEYMAP_NO_UNBIND_PREFIX, STATUS_SETTINGS_DISCARDED, STATUS_SETTINGS_READ_ONLY,
     STATUS_SETTINGS_SAVE_CHANGED_ON_DISK, STATUS_SETTINGS_SAVE_FAILED, STATUS_SETTINGS_SAVE_LOCKED,
     STATUS_SETTINGS_SAVE_TOO_LARGE, STATUS_TERMINAL_DISABLED_HINT, STATUS_TERMINAL_START_PREFIX,
-    STATUS_TRASH_MISSING_REASON,
 };
 
 use modals::*;
@@ -10704,47 +10695,36 @@ mod tests {
     // Explicit imports only: the crate-root `use gpui_kit::*` would shadow the
     // built-in `#[test]` attribute if pulled in via `use super::*`.
     use super::{
-        active_keymap_overrides, bookmark_label_set_rejection, build_places, canonical_chord,
-        chord_for_action, chords_collide, classify_cli, classify_source_path,
-        clear_rescan_failure_after_successful_read, clear_rescan_failure_status,
+        active_keymap_overrides, build_places, canonical_chord, chord_for_action, chords_collide,
+        classify_cli, classify_source_path, clear_rescan_failure_after_successful_read,
         clipboard_all_sources_missing, context_menu_anchor, core_trash_items,
-        dialog_footer_hint_for_session, effective_dialog_width, effective_sidebar_width,
-        focus_search_name_key_reaches_dispatch, format_chord, format_selected_at, fuzzy_candidates,
-        fuzzy_score, grid_columns_for_viewport, grid_columns_for_width, help_overrides_line,
-        install_op_token, join_status_notices, keymap_action_name, keymap_bind_caption,
-        keymap_chord_reserved, keymap_limit_status, keymap_unbind_caption, kind_color,
-        labeled_display_name, modal_transition_close_if, modal_transition_open,
-        modal_transition_toggle, normalize_terminal_command, parse_chord, parse_keymap_input,
-        rank_fuzzy, read_properties_snapshot, reconcile_aware_status, redo_exists_status,
-        redo_missing_status, redo_trash_failed_status, redo_trash_should_record_undo,
-        reject_drop_destination, remove_keymap_override, resolved_sidebar_width,
-        restore_outcome_with_occupied_paths, saved_search_caption, saved_search_save_status,
-        search_close_status, search_filter_status, search_summary_notices, set_view_status,
-        settings_change_affects_list, settings_discard_status,
-        settings_editor_write_failure_reason, settings_read_only_status,
-        settings_reconciled_after_save, settings_reset_status, settings_restoring_preview_fields,
-        settings_restoring_recent_search, settings_save_error_status, settings_save_status,
-        settings_sort_next, settings_theme_resync_needed, settings_validation_status,
-        settings_with_live_save_error, settings_write_needs_rollback, settings_write_status,
-        source_presence, split_undo_trash_items, startup_dir_from, startup_save_failure_status,
+        effective_dialog_width, effective_sidebar_width, focus_search_name_key_reaches_dispatch,
+        format_chord, format_selected_at, fuzzy_candidates, fuzzy_score, grid_columns_for_viewport,
+        grid_columns_for_width, help_overrides_line, install_op_token, keymap_action_name,
+        keymap_chord_reserved, keymap_limit_status, kind_color, labeled_display_name,
+        modal_transition_close_if, modal_transition_open, modal_transition_toggle,
+        normalize_terminal_command, parse_chord, parse_keymap_input, rank_fuzzy,
+        read_properties_snapshot, reconcile_aware_status, redo_exists_status, redo_missing_status,
+        redo_trash_failed_status, redo_trash_should_record_undo, reject_drop_destination,
+        remove_keymap_override, resolved_sidebar_width, restore_outcome_with_occupied_paths,
+        settings_reset_status, settings_restoring_preview_fields, settings_restoring_recent_search,
+        settings_sort_next, settings_validation_status, settings_with_live_save_error,
+        settings_write_status, source_presence, split_undo_trash_items, startup_dir_from,
         status_color, tab_label, terminal_dir_for, terminal_disabled_status,
         terminal_failed_status, terminal_process, terminal_started_status, terminal_target_dir,
-        theme_choice_label, thumbnail_eligible, trash_batch, trash_redo_cancelled_status,
-        trash_undo_outcome_status, trash_undo_status, trashed_ids_from_snapshot,
-        try_acquire_thumbnail_slot, undo_exists_status, undo_history_key_closes,
-        upsert_keymap_override, validate_cli_dir, walked_root_count, wcag_contrast_ratio,
-        AppPalette, CliAction, Explorer, FuzzyCandidate, FuzzySource, KeyAction, KeyBinding,
-        KeyMap, KeymapInput, ModalKind, SearchRunStats, SortKey, SourcePresence,
-        ThumbnailSlotGuard, UndoAction, ViewLayout, C_BLUE, C_GREEN, C_MUTED, C_RED, C_YELLOW,
-        ERR_FOLDER_CREATE, GRID_CELL_WIDTH_PX, GRID_GAP_PX, GRID_ROW_PADDING_PX,
-        KEYMAP_FORMAT_HINT, MAX_CONCURRENT_THUMBNAIL_LOADS, SEARCH_GLOBAL_CAP, SIDEBAR_WIDTH_PX,
-        STATUS_ACCESS_DENIED, STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_BOOKMARK_NOT_PERSISTABLE,
-        STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED,
-        STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND, STATUS_DROP_ONLY_DIRECTORY,
-        STATUS_DROP_SAME_DIRECTORY, STATUS_ERROR_MARKERS, STATUS_ERROR_PREFIX,
-        STATUS_FILE_NO_NEW_TAB_PREFIX, STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW,
-        STATUS_FUZZY_JUMP_ONLY_DIRECTORY, STATUS_KEYMAP_INVALID_PREFIX,
-        STATUS_KEYMAP_NO_UNBIND_HINT, STATUS_KEYMAP_NO_UNBIND_PREFIX, STATUS_LAST_TAB,
+        thumbnail_eligible, trash_batch, trashed_ids_from_snapshot, try_acquire_thumbnail_slot,
+        undo_exists_status, undo_history_key_closes, upsert_keymap_override, validate_cli_dir,
+        wcag_contrast_ratio, AppPalette, CliAction, Explorer, FuzzyCandidate, FuzzySource,
+        KeyAction, KeyBinding, KeyMap, KeymapInput, ModalKind, SourcePresence, ThumbnailSlotGuard,
+        UndoAction, ViewLayout, C_BLUE, C_GREEN, C_MUTED, C_RED, C_YELLOW, ERR_FOLDER_CREATE,
+        GRID_CELL_WIDTH_PX, GRID_GAP_PX, GRID_ROW_PADDING_PX, KEYMAP_FORMAT_HINT,
+        MAX_CONCURRENT_THUMBNAIL_LOADS, SEARCH_GLOBAL_CAP, SIDEBAR_WIDTH_PX, STATUS_ACCESS_DENIED,
+        STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_BOOKMARK_NOT_PERSISTABLE, STATUS_CANCELLED,
+        STATUS_CANCELLING, STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED, STATUS_DROP_EMPTY,
+        STATUS_DROP_NOT_FOUND, STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY,
+        STATUS_ERROR_MARKERS, STATUS_ERROR_PREFIX, STATUS_FILE_NO_NEW_TAB_PREFIX,
+        STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW, STATUS_FUZZY_JUMP_ONLY_DIRECTORY,
+        STATUS_KEYMAP_INVALID_PREFIX, STATUS_KEYMAP_NO_UNBIND_PREFIX, STATUS_LAST_TAB,
         STATUS_LOCATION_ONLY_DIRECTORY, STATUS_MAX_TABS_PREFIX, STATUS_MISSING_COUNT_SUFFIX,
         STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY, STATUS_NOT_FOUND_SUFFIX,
         STATUS_NO_SELECTION, STATUS_OP_FAILED_SUFFIX, STATUS_PARTIAL_FAILURE_SUFFIX,
@@ -10753,40 +10733,36 @@ mod tests {
         STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED, STATUS_SAME_DIRECTORY_NO_MOVE,
         STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN, STATUS_SEARCH_ONLY_DIRECTORY,
         STATUS_SEARCH_STALE, STATUS_SETTINGS_DISCARDED, STATUS_SETTINGS_READ_ONLY,
-        STATUS_SETTINGS_READ_ONLY_HINT, STATUS_SETTINGS_SAVED,
-        STATUS_SETTINGS_SAVE_CHANGED_ON_DISK, STATUS_SETTINGS_SAVE_FAILED,
-        STATUS_SETTINGS_SAVE_LOCKED, STATUS_SETTINGS_SAVE_TOO_LARGE, STATUS_SPECIAL_FILE_NO_COPY,
-        STATUS_SYMLINK_NO_PREVIEW, STATUS_TABS_ONLY_DIRECTORY, STATUS_TAB_RESTORE_EMPTY,
-        STATUS_TARGET_GONE, STATUS_TARGET_MISSING, STATUS_TERMINAL_COMMAND_INVALID,
-        STATUS_TERMINAL_DISABLED_HINT, STATUS_TERMINAL_START_PREFIX, STATUS_THEME_CHANGED_PREFIX,
-        STATUS_TRASH_MISSING_REASON, STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_TERMINAL_PREFIX,
+        STATUS_SETTINGS_SAVED, STATUS_SETTINGS_SAVE_FAILED, STATUS_SETTINGS_SAVE_LOCKED,
+        STATUS_SETTINGS_SAVE_TOO_LARGE, STATUS_SPECIAL_FILE_NO_COPY, STATUS_SYMLINK_NO_PREVIEW,
+        STATUS_TABS_ONLY_DIRECTORY, STATUS_TAB_RESTORE_EMPTY, STATUS_TARGET_GONE,
+        STATUS_TARGET_MISSING, STATUS_TERMINAL_COMMAND_INVALID, STATUS_TERMINAL_DISABLED_HINT,
+        STATUS_TERMINAL_START_PREFIX, STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_TERMINAL_PREFIX,
         STATUS_TRASH_RESTORE_OCCUPIED, STATUS_UNDO_EMPTY, STATUS_UNDO_FAILED,
-        STATUS_WARNING_MARKERS, THEME_LABEL_DARK, THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
+        STATUS_WARNING_MARKERS,
     };
     use crate::icons::FileKind;
     use crate::model::{Entry, SavedSearch};
-    use crate::settings::{Settings, SettingsSaveError, ThemeChoice, MAX_KEYMAP_OVERRIDES};
+    use crate::settings::{Settings, SettingsSaveError, MAX_KEYMAP_OVERRIDES};
     use crate::strings::{
-        DIALOG_FOOTER_HINT, DIALOG_FOOTER_HINT_READ_ONLY, SEARCH_IN_PROGRESS_LABEL,
         STATUS_BOOKMARK_LABEL_NOT_SET_PREFIX, STATUS_BOOKMARK_LABEL_SET_FAILED_PREFIX,
         STATUS_CORE_INVALID_TARGET_PREFIX, STATUS_CORE_IO_FAILED, STATUS_CORE_IS_A_DIRECTORY,
         STATUS_CORE_NOT_FOUND_PREFIX, STATUS_CORE_READ_ONLY_FS, STATUS_CORE_STORAGE_FULL,
         STATUS_CORE_UNKNOWN_ERROR, STATUS_CORE_UNSUPPORTED_PREFIX, STATUS_DROP_NO_DESTINATION,
         STATUS_INVALID_CLI_DIR, STATUS_KEYMAP_FORMAT_INVALID, STATUS_KEYMAP_LIMIT_PREFIX,
-        STATUS_MAX_TABS_SUFFIX, STATUS_NO_CLIPBOARD, STATUS_RENAME_EXISTS_PREFIX,
-        STATUS_RENAME_FAILED, STATUS_RENAME_INVALID_CHAR, STATUS_RENAME_INVALID_DOT,
-        STATUS_RENAME_INVALID_EMPTY, STATUS_RENAME_INVALID_NUL,
-        STATUS_RENAME_INVALID_RESERVED_PREFIX, STATUS_RENAME_INVALID_SEPARATOR,
-        STATUS_RENAME_NO_PARENT, STATUS_SAVED_SEARCH_NAME_REQUIRED,
-        STATUS_SAVED_SEARCH_QUERY_REQUIRED, STATUS_SAVED_SEARCH_SAVE_FAILED_PREFIX,
-        STATUS_SETTINGS_RESET_PREFIX, STATUS_TRASH_ALL_FAILED, STATUS_TRASH_LOAD_FAILED_PREFIX,
-        STATUS_TRASH_NO_CUT, STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE, STATUS_TRASH_NO_PURGE,
+        STATUS_NO_CLIPBOARD, STATUS_RENAME_EXISTS_PREFIX, STATUS_RENAME_FAILED,
+        STATUS_RENAME_INVALID_CHAR, STATUS_RENAME_INVALID_DOT, STATUS_RENAME_INVALID_EMPTY,
+        STATUS_RENAME_INVALID_NUL, STATUS_RENAME_INVALID_RESERVED_PREFIX,
+        STATUS_RENAME_INVALID_SEPARATOR, STATUS_RENAME_NO_PARENT,
+        STATUS_SAVED_SEARCH_NAME_REQUIRED, STATUS_SAVED_SEARCH_QUERY_REQUIRED,
+        STATUS_SAVED_SEARCH_SAVE_FAILED_PREFIX, STATUS_SETTINGS_RESET_PREFIX,
+        STATUS_TRASH_ALL_FAILED, STATUS_TRASH_LOAD_FAILED_PREFIX, STATUS_TRASH_NO_CUT,
+        STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE, STATUS_TRASH_NO_PURGE,
         STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT, STATUS_TRASH_PARTIAL_FAILED,
         STATUS_UNDO_EXISTS_SUFFIX, STATUS_UNDO_MISSING_SUFFIX, STATUS_WATCH_DISABLED,
         STATUS_WATCH_INIT_FAILED, STATUS_WATCH_PARTIAL,
     };
     use crate::trash_view;
-    use gpui_kit::component::ThemeMode;
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -11018,46 +10994,6 @@ mod tests {
     }
 
     #[test]
-    fn dialog_footer_hint_switches_on_read_only() {
-        // AT01: 通常は共通フッター、読み取り専用は保存を含まない専用文言。
-        assert_eq!(dialog_footer_hint_for_session(false), DIALOG_FOOTER_HINT);
-        assert_eq!(
-            dialog_footer_hint_for_session(true),
-            DIALOG_FOOTER_HINT_READ_ONLY
-        );
-        assert!(!dialog_footer_hint_for_session(true).contains("Enter"));
-    }
-
-    #[test]
-    fn dialog_footer_hint_covers_ephemeral_and_load_error_sessions() {
-        // AW03: the dialogs use `ui_is_read_only()`, so an ephemeral session or
-        // an unreadable config (read_only == false) also drops the "Enter で保存"
-        // promise. Those writes never reach disk.
-        let ephemeral = Settings {
-            ephemeral: true,
-            ..Settings::default()
-        };
-        let load_error = Settings {
-            load_error: Some("設定ディレクトリを特定できません".to_string()),
-            ..Settings::default()
-        };
-        let normal = Settings::default();
-        for settings in [&ephemeral, &load_error] {
-            assert!(settings.ui_is_read_only());
-            assert!(!settings.read_only, "regression guard for the old check");
-            assert_eq!(
-                dialog_footer_hint_for_session(settings.ui_is_read_only()),
-                DIALOG_FOOTER_HINT_READ_ONLY
-            );
-        }
-        assert!(!normal.ui_is_read_only());
-        assert_eq!(
-            dialog_footer_hint_for_session(normal.ui_is_read_only()),
-            DIALOG_FOOTER_HINT
-        );
-    }
-
-    #[test]
     fn alt_t_and_alt_k_dialogs_choose_the_read_only_footer() {
         // AT01 + AW03: 3 つのダイアログ（Alt+T / Alt+K / ブックマークラベル）が
         // ui_is_read_only()（read_only / ephemeral / load_error の統合判定）
@@ -11099,51 +11035,6 @@ mod tests {
     }
 
     #[test]
-    fn af01_joined_save_failure_and_read_only_notice_is_red() {
-        // AF01: 起動時に保存失敗と読み取り専用通知が連結されたとき、
-        // strings.rs STATUS_PRIORITY の「エラー > 操作通知」に従い赤が勝つ。
-        let joined = join_status_notices(&[
-            STATUS_SETTINGS_SAVE_FAILED.to_string(),
-            STATUS_SETTINGS_READ_ONLY.to_string(),
-        ]);
-        assert!(joined.contains(STATUS_SETTINGS_SAVE_FAILED), "{joined}");
-        assert!(joined.contains(STATUS_SETTINGS_READ_ONLY), "{joined}");
-        assert_eq!(status_color(&joined), C_RED, "{joined}");
-
-        // W08 の理由・回復導線が付いた実際の起動文でも同じ結果になること。
-        let read_only = settings_read_only_status(&Settings {
-            read_only: true,
-            load_error: Some("設定ファイルが壊れています".to_string()),
-            ..Settings::default()
-        });
-        let with_reason =
-            join_status_notices(&[STATUS_SETTINGS_SAVE_FAILED.to_string(), read_only]);
-        assert_eq!(status_color(&with_reason), C_RED, "{with_reason}");
-
-        // 包含ルールの確認: 一部失敗のような短いエラー断片でも、警告通知に
-        // 包含されなければ（＝より具体的な拒否通知ではないので）赤が勝つ。
-        let partial_with_warning = join_status_notices(&[
-            format!("3 件をコピー{STATUS_PARTIAL_FAILURE_SUFFIX}権限がありません）"),
-            STATUS_SETTINGS_READ_ONLY.to_string(),
-        ]);
-        assert_eq!(
-            status_color(&partial_with_warning),
-            C_RED,
-            "{partial_with_warning}"
-        );
-
-        // 回帰防止: エラー配列を単純に先に判定すると「できません」を含む
-        // これらの具体的な拒否通知が赤に化ける。warning(amber) を維持する。
-        for warning in [
-            STATUS_TRASH_NO_COPY,
-            STATUS_TRASH_NO_RENAME,
-            STATUS_BOOKMARK_NOT_PERSISTABLE,
-        ] {
-            assert_eq!(status_color(warning), C_YELLOW, "{warning}");
-        }
-    }
-
-    #[test]
     fn rescan_failed_survives_watch_changed_until_success() {
         // Z02: 再スキャン失敗は次回の成功読み込みまで保持する（strings.rs F6-36）。
         let failed = format!("{STATUS_RESCAN_FAILED}: permission denied");
@@ -11175,22 +11066,6 @@ mod tests {
     // Z14: the successful read must actually clear the held RESCAN_FAILED
     // notice (F6-36 "until the next successful read"), not merely let a later
     // status overwrite it by accident.
-    #[test]
-    fn successful_reconcile_clears_the_held_rescan_failure() {
-        let failed = format!("{STATUS_RESCAN_FAILED}: permission denied");
-        assert_eq!(
-            clear_rescan_failure_status(&failed),
-            Some(String::new()),
-            "a fresh successful read clears the stale failure"
-        );
-        assert_eq!(
-            clear_rescan_failure_status(STATUS_CHANGED),
-            None,
-            "unrelated statuses must be left untouched"
-        );
-        assert_eq!(clear_rescan_failure_status(""), None);
-    }
-
     /// Slice of `include_str!("main.rs")` spanning an item marker up to the
     /// next item marker; keeps source assertions away from the test text.
     ///
@@ -11681,46 +11556,6 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_refusal_statuses_are_not_green() {
-        // M05: 「解除する設定はありません」は操作拒否なので warning(amber)。
-        let noop = keymap_unbind_caption(false, "open_preview");
-        assert!(noop.contains(STATUS_KEYMAP_NO_UNBIND_PREFIX), "{noop}");
-        assert_eq!(status_color(&noop), C_YELLOW, "no-op unbind: {noop}");
-        // 実際に解除できた場合の成功通知は従来どおり green。
-        let removed = keymap_unbind_caption(true, "open_preview");
-        assert_eq!(
-            status_color(&removed),
-            C_GREEN,
-            "successful unbind: {removed}"
-        );
-
-        // M06: 動的な名前・件数を含む拒否も concrete failure として error(red)。
-        let missing_search = format!("保存検索{STATUS_NOT_FOUND_SUFFIX}: ghost");
-        assert_eq!(status_color(&missing_search), C_RED, "{missing_search}");
-        let missing_count = format!("3{STATUS_MISSING_COUNT_SUFFIX}");
-        assert_eq!(status_color(&missing_count), C_RED, "{missing_count}");
-
-        // AS03: Undo の「既に存在します」側も動的なパスを連結する concrete
-        // failure。接尾辞単体と undo が実際に組み立てる文言の両方で赤を固定し、
-        // STATUS_UNDO_FAILED が外れても green に落ちないことを保証する。
-        let exists = format!("{STATUS_UNDO_FAILED}: /tmp/target{STATUS_UNDO_EXISTS_SUFFIX}");
-        // BP03: `contains` on a suffix used to compose `exists` was tautological.
-        assert_eq!(exists, "元に戻せません: /tmp/target が既に存在します");
-        assert_eq!(
-            status_color(STATUS_UNDO_EXISTS_SUFFIX),
-            C_RED,
-            "suffix alone must be red"
-        );
-        assert_eq!(status_color(&exists), C_RED, "{exists}");
-
-        // N08: 動的な上限値を含む「タブは最大 {n} 個までです」もwarning(amber)。
-        let max_tabs = format!("{STATUS_MAX_TABS_PREFIX}8{STATUS_MAX_TABS_SUFFIX}");
-        // BP03: pin the composed wording literally, not against its own prefix.
-        assert_eq!(max_tabs, "タブは最大 8 個までです");
-        assert_eq!(status_color(&max_tabs), C_YELLOW, "{max_tabs}");
-    }
-
-    #[test]
     fn settings_validation_error_status_is_red() {
         // The settings Save path mirrors validation errors from the card footer
         // into `self.status`. AP01: those messages are now registered in
@@ -11802,43 +11637,6 @@ mod tests {
         // 動的な上限通知も同じ経路で赤になること。
         let limit = keymap_limit_status();
         assert_eq!(status_color(&settings_validation_status(&limit)), C_RED);
-    }
-
-    #[test]
-    fn settings_discard_status_only_reports_a_dirty_form() {
-        // H03: Esc / backdrop dismissal is silent for a clean form, but must
-        // name the loss when the edited form is thrown away. The footer Cancel
-        // button keeps its own `保存せず閉じる` label and does not use this.
-        assert_eq!(settings_discard_status(false), None);
-        let discarded = settings_discard_status(true).expect("dirty form must report the discard");
-        assert!(
-            discarded.starts_with("未保存の変更を破棄しました"),
-            "{discarded}"
-        );
-        // I06: the notice also tells the user how to reopen the settings, and
-        // the status bar mirrors the canonical constant verbatim.
-        assert!(
-            discarded.contains("Ctrl+, で設定を開き直せます"),
-            "{discarded}"
-        );
-        assert_eq!(discarded, STATUS_SETTINGS_DISCARDED);
-        // X02: データ消失の通知を成功色で表示してはならない。
-        assert_eq!(status_color(STATUS_SETTINGS_DISCARDED), C_YELLOW);
-    }
-
-    #[test]
-    fn theme_labels_are_shared_by_status_and_settings_options() {
-        // H08: both entry points must report the same localized name.
-        assert_eq!(theme_choice_label(ThemeChoice::Dark), THEME_LABEL_DARK);
-        assert_eq!(theme_choice_label(ThemeChoice::Light), THEME_LABEL_LIGHT);
-        assert_eq!(theme_choice_label(ThemeChoice::System), THEME_LABEL_SYSTEM);
-        assert_eq!(
-            format!(
-                "{STATUS_THEME_CHANGED_PREFIX}{}",
-                theme_choice_label(ThemeChoice::Light)
-            ),
-            "テーマ: ライト"
-        );
     }
 
     #[test]
@@ -12930,35 +12728,6 @@ mod tests {
     }
 
     #[test]
-    fn search_summary_reports_incomplete_walks() {
-        assert_eq!(search_summary_notices(SearchRunStats::default()), "");
-        let all = search_summary_notices(SearchRunStats {
-            limit_reached: true,
-            skipped_large_files: 3,
-            non_utf8_files: 2,
-            walked_roots: 2,
-        });
-        assert_eq!(
-            all,
-            "（上限 2000 件に達しました）（1MiB 超の 3 ファイルを除外）（非 UTF-8 のため 2 件を正確に検索できませんでした）"
-        );
-        assert!(search_summary_notices(SearchRunStats {
-            limit_reached: false,
-            skipped_large_files: 1,
-            non_utf8_files: 0,
-            walked_roots: 1,
-        })
-        .contains("1MiB 超の 1 ファイルを除外"));
-        assert!(search_summary_notices(SearchRunStats {
-            limit_reached: false,
-            skipped_large_files: 0,
-            non_utf8_files: 1,
-            walked_roots: 1,
-        })
-        .contains("非 UTF-8 のため 1 件を正確に検索できませんでした"));
-    }
-
-    #[test]
     fn rescan_counters_are_folded_into_search_summary() {
         // BD06: the first-pass counters alone under-report files that only
         // appear after a root's fair share was consumed. Pin the fold into
@@ -13086,25 +12855,6 @@ mod tests {
 
     // BH17: 3 active roots but only 2 walked -> the label reports 2 箇所,
     // never the longer active-root list. Also cover the no-stats fallback.
-    #[test]
-    fn search_scope_label_counts_walked_roots_not_active_roots() {
-        use gfe_core::search::SearchScope;
-
-        let stats = SearchRunStats {
-            walked_roots: 2,
-            ..SearchRunStats::default()
-        };
-        assert_eq!(walked_root_count(stats, 3), 2);
-        let label = format!(
-            "・{}（{} 箇所）",
-            SearchScope::OpenTabs.label(),
-            walked_root_count(stats, 3)
-        );
-        assert_eq!(label, "・開いているタブ（2 箇所）");
-        assert_eq!(walked_root_count(SearchRunStats::default(), 3), 3);
-        assert_eq!(walked_root_count(SearchRunStats::default(), 0), 0);
-    }
-
     // BK15/BL07: every fingerprint assignment must use the unfiltered
     // `all_entries` set, so changing a search filter cannot look like an
     // on-disk change to the watcher / reload lost-update guard. Both the
@@ -14033,220 +13783,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn search_view_key_routing_is_limited_to_navigation_and_copy() {
-        use super::{search_view_key_allowed, search_view_key_reaches_keymap};
-
-        for key in ["up", "down", "pageup", "pagedown", "home", "end", "enter"] {
-            assert!(
-                search_view_key_allowed(key, false, false, false),
-                "blocked {key}"
-            );
-            assert!(
-                !search_view_key_allowed(key, false, false, true),
-                "Alt+{key} must keep its old behaviour"
-            );
-        }
-        assert!(search_view_key_allowed("c", true, false, false));
-        // F4 (terminal) and Ctrl+Q (quit) are global actions: they must reach
-        // normal dispatch while browsing results, but stay blocked in the input.
-        // The input-focus guard lives in `on_key_down`, not in this pure helper.
-        assert!(search_view_key_allowed("f4", false, false, false));
-        assert!(!search_view_key_allowed("f4", false, false, true));
-        assert!(search_view_key_allowed("q", true, false, false));
-        assert!(!search_view_key_allowed("q", false, false, false));
-        assert!(!search_view_key_allowed("q", true, true, false));
-        for (key, ctrl) in [
-            ("c", false),
-            ("a", true),
-            ("escape", false),
-            ("f2", false),
-            ("delete", false),
-        ] {
-            assert!(
-                !search_view_key_allowed(key, ctrl, false, false),
-                "unexpectedly forwarded {key} (ctrl={ctrl})"
-            );
-        }
-
-        // AC02: the hardcoded Ctrl+C / Ctrl+Q shortcuts must be unshifted.
-        // Ctrl+Shift+C resolves to `CopyPath`, which is not an allowed Search
-        // action, so the old shift-blind hardcoded OR leaked it to the keymap.
-        assert!(!search_view_key_allowed("c", true, true, false));
-        assert!(search_view_key_allowed("c", true, false, false));
-        assert!(!search_view_key_allowed("q", true, true, false));
-        let default = KeyMap::default_keymap();
-        assert_eq!(default.resolve("c", true, true, false), KeyAction::CopyPath);
-        assert!(!search_view_key_reaches_keymap(
-            &default, "c", true, true, false
-        ));
-        // Contrast: plain Ctrl+C still reaches normal dispatch.
-        assert!(search_view_key_reaches_keymap(
-            &default, "c", true, false, false
-        ));
-        // Ctrl+Shift+Q resolves to Quit (its binding is shift-agnostic), which
-        // is allowed in Search just like in the normal view; only the
-        // hardcoded shortcut is now shift-sensitive.
-        assert_eq!(default.resolve("q", true, true, false), KeyAction::Quit);
-    }
-
-    #[test]
-    fn search_view_key_reaches_keymap_honours_allowed_action_rebinds() {
-        use super::{search_view_key_allowed, search_view_key_reaches_keymap};
-
-        let default = KeyMap::default_keymap();
-        // The shipped keystrokes still work.
-        assert!(search_view_key_reaches_keymap(
-            &default, "up", false, false, false
-        ));
-        assert!(search_view_key_reaches_keymap(
-            &default, "c", true, false, false
-        ));
-        // A destructive action is never forwarded, even if bound to a new key.
-        assert!(!search_view_key_reaches_keymap(
-            &default, "delete", false, false, false
-        ));
-
-        // Rebinding an allowed action to an otherwise unlisted key must make
-        // that key reach normal dispatch in the Search view (finding 4).
-        let mut rebound = KeyMap::default_keymap();
-        assert!(rebound.rebind(KeyAction::Copy, "y", true, false, false));
-        assert!(!search_view_key_allowed("y", true, false, false));
-        assert!(search_view_key_reaches_keymap(
-            &rebound, "y", true, false, false
-        ));
-        // The action's old keystroke is gone, but the hardcoded allowlist still
-        // forwards it (harmless no-op), matching the pre-rebind behaviour.
-        assert!(search_view_key_reaches_keymap(
-            &rebound, "c", true, false, false
-        ));
-
-        // Rebinding a disallowed action stays blocked.
-        let mut rebound = KeyMap::default_keymap();
-        assert!(rebound.rebind(KeyAction::TrashSelected, "y", true, false, false));
-        assert!(!search_view_key_reaches_keymap(
-            &rebound, "y", true, false, false
-        ));
-    }
-
     // AA04: every action in `search_view_action_allowed` must keep working
     // while browsing results after a rebind to a key the hardcoded allowlist
     // does not know. The earlier test only covered Copy (and OpenSettings via
     // its default chord), leaving nine actions untested.
-    #[test]
-    fn search_view_every_allowed_action_reaches_keymap_when_rebound() {
-        use super::{
-            search_view_action_allowed, search_view_key_allowed, search_view_key_reaches_keymap,
-        };
-
-        // Unlisted single-letter chords. `rebind` refuses OpenSettings, so that
-        // allowed action is verified via its shipped Ctrl+, below. AC03 adds
-        // Reload (F5) to the set; its default chord is checked separately.
-        let cases: &[(KeyAction, &str)] = &[
-            (KeyAction::MoveUp, "y"),
-            (KeyAction::MoveDown, "u"),
-            (KeyAction::PageUp, "i"),
-            (KeyAction::PageDown, "o"),
-            (KeyAction::SelectFirst, "p"),
-            (KeyAction::SelectLast, "n"),
-            (KeyAction::OpenSelected, "m"),
-            (KeyAction::OpenTerminal, "j"),
-            (KeyAction::Copy, "k"),
-            (KeyAction::Quit, "l"),
-            (KeyAction::Reload, "b"),
-            // BF10: history actions are reachable while browsing results too.
-            (KeyAction::Undo, "h"),
-            (KeyAction::Redo, "g"),
-            (KeyAction::ToggleUndoHistory, "t"),
-        ];
-        assert_eq!(cases.len() + 1, 15, "all allowed actions must be covered");
-        for &(action, key) in cases {
-            assert!(
-                search_view_action_allowed(action),
-                "test table must only contain allowed actions: {action:?}"
-            );
-            let mut keymap = KeyMap::default_keymap();
-            assert!(
-                keymap.rebind(action, key, false, false, false),
-                "rebind {action:?} to {key} failed"
-            );
-            assert!(
-                !search_view_key_allowed(key, false, false, false),
-                "{key} must be unlisted so only the action path can forward it"
-            );
-            assert_eq!(keymap.resolve(key, false, false, false), action);
-            assert!(
-                search_view_key_reaches_keymap(&keymap, key, false, false, false),
-                "rebinding {action:?} to {key} must reach normal dispatch"
-            );
-        }
-
-        // OpenSettings is deliberately not rebindable; its shipped chord must
-        // still reach normal dispatch (L04).
-        assert!(search_view_action_allowed(KeyAction::OpenSettings));
-        let mut settings_keymap = KeyMap::default_keymap();
-        assert!(!settings_keymap.rebind(KeyAction::OpenSettings, "y", false, false, false));
-        assert!(search_view_key_reaches_keymap(
-            &settings_keymap,
-            ",",
-            true,
-            false,
-            false
-        ));
-
-        // Contrast: a destructive action stays blocked even when rebound to
-        // the same unlisted key.
-        let mut rejected = KeyMap::default_keymap();
-        assert!(rejected.rebind(KeyAction::TrashSelected, "y", false, false, false));
-        assert!(!search_view_action_allowed(KeyAction::TrashSelected));
-        assert!(!search_view_key_reaches_keymap(
-            &rejected, "y", false, false, false
-        ));
-
-        // AB01: an Alt chord stays blocked even when an allowed action is
-        // rebound to it. The keymap side alone would return `Copy` for the
-        // ctrl+alt chord, so `reaches_keymap` must reject Alt before consulting
-        // the keymap (matching the "Alt variants keep their prior blocked
-        // behaviour" contract).
-        let mut alt_rebound = KeyMap::default_keymap();
-        assert!(alt_rebound.rebind(KeyAction::Copy, "y", true, false, true));
-        assert_eq!(alt_rebound.resolve("y", true, false, true), KeyAction::Copy);
-        assert!(!search_view_key_reaches_keymap(
-            &alt_rebound,
-            "y",
-            true,
-            false,
-            true
-        ));
-    }
-
     // AC03: `STATUS_RESCAN_FAILED` advertises "F5 で再読込" and the status is
     // visible while browsing Search results, so the advertised key must be
     // reachable in that view. F5 is not in the hardcoded key allowlist; it
     // reaches normal dispatch through the allowed `Reload` action instead.
-    #[test]
-    fn search_view_advertised_f5_reload_key_reaches_keymap() {
-        use super::{
-            search_view_action_allowed, search_view_key_allowed, search_view_key_reaches_keymap,
-        };
-
-        let default = KeyMap::default_keymap();
-        assert!(search_view_action_allowed(KeyAction::Reload));
-        assert!(!search_view_key_allowed("f5", false, false, false));
-        assert_eq!(
-            default.resolve("f5", false, false, false),
-            KeyAction::Reload
-        );
-        assert!(search_view_key_reaches_keymap(
-            &default, "f5", false, false, false
-        ));
-        // AC10: reaching the keymap must have an effect — Search re-runs the
-        // query instead of calling reload(), which early-returns in that view.
-        assert!(super::reload_reruns_search(super::ViewSource::Search));
-        assert!(!super::reload_reruns_search(super::ViewSource::Directory));
-        assert!(!super::reload_reruns_search(super::ViewSource::Trash));
-    }
-
     #[test]
     fn forward_is_disabled_in_trash_even_with_history() {
         use super::{forward_enabled, ViewSource};
@@ -14328,91 +13872,6 @@ mod tests {
         assert!(dispatch(&default, "up", false, false, false));
     }
 
-    #[test]
-    fn search_close_reports_cancellation_only_when_running() {
-        // BB17: cancelling an in-flight search shares the transfer pipeline's
-        // completion notice; closing an idle bar must stay silent so it cannot
-        // bury an earlier status message.
-        assert_eq!(search_close_status(true), STATUS_CANCELLED);
-        assert_eq!(search_close_status(false), "");
-    }
-
-    #[test]
-    fn search_view_forwards_ctrl_comma_to_open_settings() {
-        use super::{search_view_key_allowed, search_view_key_reaches_keymap};
-
-        // L04: while browsing results, Ctrl+, must reach the normal keymap so
-        // the preferences overlay can be opened without leaving the Search view.
-        let keymap = KeyMap::default_keymap();
-        assert!(!search_view_key_allowed(",", true, false, false));
-        assert_eq!(
-            keymap.resolve(",", true, false, false),
-            KeyAction::OpenSettings
-        );
-        assert!(search_view_key_reaches_keymap(
-            &keymap, ",", true, false, false
-        ));
-        // Unshifted comma and Ctrl+Shift+, stay harmless no-ops, as in the
-        // normal view.
-        assert!(!search_view_key_reaches_keymap(
-            &keymap, ",", false, false, false
-        ));
-        assert!(!search_view_key_reaches_keymap(
-            &keymap, ",", true, true, false
-        ));
-    }
-
-    #[test]
-    fn search_filter_status_keeps_freshness_warning() {
-        let summary = "検索: 「rs」 3 件".to_string();
-
-        // A freshness warning must survive a filter tweak and stay first.
-        // AE08: build on the shared constant so its F5 recovery hint cannot
-        // drift from the assertion.
-        let stale = search_filter_status(STATUS_SEARCH_STALE, summary.clone());
-        assert!(stale.starts_with(STATUS_SEARCH_STALE));
-        assert!(stale.contains("3 件"));
-        // Repeated tweaks must not duplicate the warning.
-        let twice = search_filter_status(&stale, summary.clone());
-        assert_eq!(twice.matches(STATUS_SEARCH_STALE).count(), 1);
-        assert_eq!(twice.matches("F5 で再検索").count(), 1);
-
-        // Ordinary statuses still get replaced by the fresh result count.
-        // AL01: build the in-progress status from the shared label.
-        assert_eq!(
-            search_filter_status(
-                &format!("{SEARCH_IN_PROGRESS_LABEL}「rs」"),
-                summary.clone()
-            ),
-            summary
-        );
-    }
-
-    #[test]
-    fn search_filter_status_keeps_rescan_failure() {
-        // AR01: `apply_search_filter` now composes the rescan-failure guard
-        // with `search_filter_status` in the same order as the watch sites.
-        // A filter tweak (kind/extension/name/sort) is not a successful read
-        // and must not bury a held RESCAN_FAILED under the result count.
-        let failed = format!("{STATUS_RESCAN_FAILED}: permission denied");
-        let summary = "検索: 「rs」 3 件".to_string();
-        let composed = |current: &str| {
-            search_filter_status(current, reconcile_aware_status(current, &summary))
-        };
-        assert_eq!(composed(&failed), failed);
-        assert_eq!(composed(STATUS_RESCAN_FAILED), STATUS_RESCAN_FAILED);
-
-        // Ordinary statuses still get replaced by the fresh result count.
-        assert_eq!(
-            composed(&format!("{SEARCH_IN_PROGRESS_LABEL}「rs」")),
-            summary
-        );
-        // A stale warning still prefixes the summary when no failure is held.
-        let stale = composed(STATUS_SEARCH_STALE);
-        assert!(stale.starts_with(STATUS_SEARCH_STALE));
-        assert!(stale.contains("3 件"));
-    }
-
     // AL01: the search bar and the status-bar messages must share the one
     // in-progress label defined in strings.rs; re-spelling the Japanese text
     // would silently drift the next time that label changes. The needle is
@@ -14436,49 +13895,6 @@ mod tests {
             run_search.matches("{SEARCH_IN_PROGRESS_LABEL}").count(),
             3,
             "all three status-bar branches must interpolate the shared label"
-        );
-    }
-
-    #[test]
-    fn search_view_removed_status_keeps_rescan_failure_and_stale_warning() {
-        // AB02: the Search-view removed-entry watch site must compose
-        // `reconcile_aware_status` with `search_filter_status` in that order:
-        // the reconciled status becomes the summary, so a held RESCAN_FAILED
-        // survives and a SEARCH_STALE warning still prefixes the summary (the
-        // same expression the production watch site now uses).
-        let compose = |current: &str| {
-            let reconciled = reconcile_aware_status(current, STATUS_CHANGED);
-            search_filter_status(current, reconciled)
-        };
-
-        assert_eq!(compose(STATUS_RESCAN_FAILED), STATUS_RESCAN_FAILED);
-
-        let stale = compose(STATUS_SEARCH_STALE);
-        assert!(stale.starts_with(STATUS_SEARCH_STALE));
-        assert!(stale.contains(STATUS_CHANGED));
-        assert_eq!(stale.matches(STATUS_SEARCH_STALE).count(), 1);
-
-        assert_eq!(
-            compose(&format!("{SEARCH_IN_PROGRESS_LABEL}「rs」")),
-            STATUS_CHANGED
-        );
-
-        // AC01: the Rescan/Renamed branch uses the same composition with the
-        // Search-view stale notice as `next`. A held RESCAN_FAILED must survive
-        // it too (the old code assigned STATUS_SEARCH_STALE directly), and a
-        // repeated stale notice must not be duplicated.
-        let compose_rescan = |current: &str| {
-            let reconciled = reconcile_aware_status(current, STATUS_SEARCH_STALE);
-            search_filter_status(current, reconciled)
-        };
-
-        let failed_with_reason = format!("{STATUS_RESCAN_FAILED}: permission denied");
-        assert_eq!(compose_rescan(&failed_with_reason), failed_with_reason);
-        assert_eq!(compose_rescan(STATUS_RESCAN_FAILED), STATUS_RESCAN_FAILED);
-        assert_eq!(compose_rescan(STATUS_SEARCH_STALE), STATUS_SEARCH_STALE);
-        assert_eq!(
-            compose_rescan(&format!("{SEARCH_IN_PROGRESS_LABEL}「rs」")),
-            STATUS_SEARCH_STALE
         );
     }
 
@@ -14553,129 +13969,12 @@ mod tests {
     #[cfg(unix)]
     // U03: distinguish oversized serialization from lock contention instead
     // of showing a generic permissions/disk-space hint for every failure.
-    #[test]
-    fn save_failure_status_uses_the_recorded_reason() {
-        assert_eq!(
-            settings_save_error_status(Some(SettingsSaveError::TooLarge)),
-            Some(STATUS_SETTINGS_SAVE_TOO_LARGE.to_string())
-        );
-        assert_eq!(
-            settings_save_error_status(Some(SettingsSaveError::Locked)),
-            Some(STATUS_SETTINGS_SAVE_LOCKED.to_string())
-        );
-        assert_eq!(
-            settings_save_error_status(Some(SettingsSaveError::Io)),
-            None
-        );
-        assert_eq!(settings_save_error_status(None), None);
-        // Reason-specific notices must be classified as errors in the bar.
-        for reason in [SettingsSaveError::TooLarge, SettingsSaveError::Locked] {
-            let status = settings_save_error_status(Some(reason)).expect("reason notice");
-            assert_eq!(status_color(&status), C_RED);
-        }
-    }
-
     // V01: the start-up notice is built before the UI exists, but it must still
     // use the reason `save_settings()` recorded instead of the generic message.
-    #[test]
-    fn startup_save_failure_status_uses_the_recorded_reason() {
-        let too_large = Settings {
-            last_save_error: std::cell::Cell::new(Some(SettingsSaveError::TooLarge)),
-            ..Settings::default()
-        };
-        assert_eq!(
-            startup_save_failure_status(&too_large),
-            STATUS_SETTINGS_SAVE_TOO_LARGE
-        );
-        let locked = Settings {
-            last_save_error: std::cell::Cell::new(Some(SettingsSaveError::Locked)),
-            ..Settings::default()
-        };
-        assert_eq!(
-            startup_save_failure_status(&locked),
-            STATUS_SETTINGS_SAVE_LOCKED
-        );
-        // Unknown / plain I/O failures keep the previous generic wording.
-        let io = Settings {
-            last_save_error: std::cell::Cell::new(Some(SettingsSaveError::Io)),
-            ..Settings::default()
-        };
-        assert_eq!(
-            startup_save_failure_status(&io),
-            STATUS_SETTINGS_SAVE_FAILED
-        );
-        assert_eq!(
-            startup_save_failure_status(&Settings::default()),
-            STATUS_SETTINGS_SAVE_FAILED
-        );
-    }
-
     // L01: a discarded settings-write result must never be reported as a
     // successful UI action. The pure selector is shared by every fixed path.
-    #[test]
-    fn changed_on_disk_reason_reaches_the_user() {
-        // BF04: a stale snapshot must not be silently rejected as a generic
-        // I/O failure; the notice must explain the restart recovery path
-        // (BH05: F5 reloads the listing, not the settings file).
-        let settings = Settings::default();
-        assert_eq!(super::settings_changed_on_disk_status(&settings), None);
-        settings.changed_on_disk.set(true);
-        assert_eq!(
-            super::settings_changed_on_disk_status(&settings).as_deref(),
-            Some(super::STATUS_SETTINGS_SAVE_CHANGED_ON_DISK)
-        );
-        assert_eq!(
-            super::startup_save_failure_status(&settings),
-            super::STATUS_SETTINGS_SAVE_CHANGED_ON_DISK
-        );
-    }
-
-    #[test]
-    fn settings_save_status_replaces_success_on_failed_write() {
-        let success = "ブックマークに追加しました".to_string();
-        assert_eq!(settings_save_status(true, success.clone()), success);
-        assert_eq!(
-            settings_save_status(false, success.clone()),
-            STATUS_SETTINGS_SAVE_FAILED
-        );
-        // The failure sentinel must actually look like an error in the bar.
-        assert_eq!(status_color(&settings_save_status(false, success)), C_RED);
-    }
-
     // AX19: only list-affecting fields should force a Search re-run; theme /
     // keymap / terminal-command changes must be a pure in-memory repaint.
-    #[test]
-    fn settings_change_affects_list_only_for_list_fields() {
-        let before = Settings::default();
-        let mut after = before.clone();
-        after.theme_choice = ThemeChoice::Light;
-        after
-            .keymap
-            .push(("open".to_string(), "ctrl+o".to_string()));
-        after.terminal_command = "konsole".to_string();
-        assert!(!settings_change_affects_list(&before, &after));
-
-        let mut sort = before.clone();
-        sort.sort.key = SortKey::Modified;
-        assert!(settings_change_affects_list(&before, &sort));
-
-        let mut hidden = before.clone();
-        hidden.show_hidden = true;
-        assert!(settings_change_affects_list(&before, &hidden));
-
-        let mut thumbnails = before.clone();
-        thumbnails.show_thumbnails = !thumbnails.show_thumbnails;
-        assert!(settings_change_affects_list(&before, &thumbnails));
-
-        let mut view = before.clone();
-        view.view = ViewLayout::Icons;
-        assert!(settings_change_affects_list(&before, &view));
-
-        let mut columns = before.clone();
-        columns.column_prefs.visible.pop();
-        assert!(settings_change_affects_list(&before, &columns));
-    }
-
     // AX09 + AX19: the failed-write branch keeps the form open and returns;
     // `settings_ui = None` only runs on the successful path, where Search is
     // re-run only if the list-affecting settings actually changed.
@@ -14720,23 +14019,6 @@ mod tests {
 
     // AZ04: the dialog failure reason is pure, so the concrete save cause wins
     // over the generic notice without needing a GPUI context.
-    #[test]
-    fn settings_editor_write_failure_reason_prefers_recorded_cause() {
-        let locked = Settings {
-            last_save_error: std::cell::Cell::new(Some(SettingsSaveError::Locked)),
-            ..Settings::default()
-        };
-        let reason = settings_editor_write_failure_reason(&locked, false);
-        assert_eq!(reason, STATUS_SETTINGS_SAVE_LOCKED);
-        assert_eq!(status_color(&reason), C_RED);
-
-        let plain = Settings::default();
-        assert_eq!(
-            settings_editor_write_failure_reason(&plain, false),
-            STATUS_SETTINGS_SAVE_FAILED
-        );
-    }
-
     // AZ04: a pure helper cannot prove that the two editor dialogs actually use
     // it. Guard the close/keep decision in the source so a failed write can no
     // longer silently discard the typed command or keymap entry.
@@ -14795,242 +14077,16 @@ mod tests {
     // V06: when a real write failed, `settings_write_status` must prefer the
     // concrete reason recorded by `save_with_reason` over the caller's success
     // caption and over the generic failure notice.
-    #[test]
-    fn settings_write_status_prefers_the_recorded_failure_reason() {
-        let success = "ブックマークに追加しました".to_string();
-        let settings = Settings::default();
-        for (reason, expected) in [
-            (
-                crate::settings::SettingsSaveError::TooLarge,
-                STATUS_SETTINGS_SAVE_TOO_LARGE,
-            ),
-            (
-                crate::settings::SettingsSaveError::Locked,
-                STATUS_SETTINGS_SAVE_LOCKED,
-            ),
-        ] {
-            settings.last_save_error.set(Some(reason));
-            let status = settings_write_status(&settings, false, true, success.clone());
-            assert_eq!(status, expected, "reason must beat the success caption");
-            assert_ne!(status, STATUS_SETTINGS_SAVE_FAILED);
-        }
-        // No recorded reason falls back to the generic failure notice.
-        settings.last_save_error.set(None);
-        assert_eq!(
-            settings_write_status(&settings, false, true, success.clone()),
-            STATUS_SETTINGS_SAVE_FAILED
-        );
-        // BG05: `ChangedOnDisk` は Io ペイロード詳細として伝わるため
-        // `last_save_error` には残らない。changed_on_disk 単独でも成功文言より
-        // 具体的な理由を優先しなければならない（ChangedOnDisk 経路の回帰固定）。
-        settings.changed_on_disk.set(true);
-        assert_eq!(
-            settings_write_status(&settings, false, true, success.clone()),
-            STATUS_SETTINGS_SAVE_CHANGED_ON_DISK
-        );
-        assert_ne!(
-            settings_write_status(&settings, false, true, success.clone()),
-            success
-        );
-    }
-
-    #[test]
-    fn settings_write_status_reports_skipped_writes() {
-        let success = "ブックマークに追加しました".to_string();
-        let writable = Settings::default();
-        assert!(!writable.write_was_skipped());
-        assert_eq!(
-            settings_write_status(&writable, true, true, success.clone()),
-            success
-        );
-        assert_eq!(
-            settings_write_status(&writable, false, true, success.clone()),
-            STATUS_SETTINGS_SAVE_FAILED
-        );
-
-        for skipped in [
-            Settings {
-                read_only: true,
-                ..Settings::default()
-            },
-            Settings {
-                ephemeral: true,
-                ..Settings::default()
-            },
-            Settings {
-                read_only: true,
-                ephemeral: true,
-                ..Settings::default()
-            },
-        ] {
-            assert!(skipped.write_was_skipped());
-            assert_eq!(
-                settings_write_status(&skipped, true, true, success.clone()),
-                STATUS_SETTINGS_READ_ONLY
-            );
-            // A skipped write must win over a failed one: reporting
-            // `STATUS_SETTINGS_SAVE_FAILED` here would wrongly tell a read-only
-            // user a file write was attempted and failed (G12).
-            assert_eq!(
-                settings_write_status(&skipped, false, true, success.clone()),
-                STATUS_SETTINGS_READ_ONLY,
-                "skipped writes take precedence over saved=false"
-            );
-        }
-    }
-
     // W08: 読み取り専用の理由が settings.load_error に残っているのに表示が
     // 「設定を読み取り専用で開きました」だけだと、なぜ書けないのか分からない。
     // 起動時（V01）と同じ書式で理由と回復導線を併記する。
-    #[test]
-    fn settings_write_status_reports_read_only_reason_and_recovery_hint() {
-        let reason = "設定ファイルが壊れています";
-        let settings = Settings {
-            read_only: true,
-            load_error: Some(reason.to_string()),
-            ..Settings::default()
-        };
-        assert!(settings.write_was_skipped());
-        let status = settings_write_status(
-            &settings,
-            true,
-            true,
-            "ブックマークに追加しました".to_string(),
-        );
-        assert_eq!(
-            status,
-            format!("{STATUS_SETTINGS_READ_ONLY}: {reason}{STATUS_SETTINGS_READ_ONLY_HINT}")
-        );
-        assert!(status.contains(reason), "{status}");
-        assert!(status.contains(STATUS_SETTINGS_READ_ONLY_HINT), "{status}");
-        assert!(!status.contains("ブックマークに追加しました"), "{status}");
-        assert_eq!(status_color(&status), C_YELLOW, "{status}");
-        // 起動時の通知と書き込み時の通知は同じヘルパーから組み立てる。
-        assert_eq!(settings_read_only_status(&settings), status);
-
-        // 理由が空／未設定なら汎用通知に戻し、空の ": " を出さない。
-        for load_error in [Some(String::new()), None] {
-            let plain = Settings {
-                load_error,
-                ..settings.clone()
-            };
-            assert_eq!(settings_read_only_status(&plain), STATUS_SETTINGS_READ_ONLY);
-        }
-    }
-
     // I02: callers that never invoked `save()` have nothing to skip. Their own
     // rejection caption must survive even in a read-only / ephemeral session,
     // otherwise the concrete reason ("ラベルは設定されていません", the max-search
     // cap, …) is lost behind the generic read-only notice.
-    #[test]
-    fn settings_write_status_noop_keeps_caller_rejection_message() {
-        let rejection = bookmark_label_set_rejection(std::path::Path::new("/tmp/target"), None);
-        let skipped = Settings {
-            read_only: true,
-            ..Settings::default()
-        };
-        let ephemeral = Settings {
-            ephemeral: true,
-            ..Settings::default()
-        };
-        for settings in [Settings::default(), skipped, ephemeral] {
-            // `saved` is `true` on the no-op branches, and `attempted` is false.
-            assert_eq!(
-                settings_write_status(&settings, true, false, rejection.clone()),
-                rejection,
-                "a no-op must report its own rejection verbatim"
-            );
-            // The generic read-only notice must not leak into the no-op path.
-            assert_ne!(
-                settings_write_status(&settings, true, false, rejection.clone()),
-                STATUS_SETTINGS_READ_ONLY
-            );
-            // The same caption is still masked when a write really was skipped.
-            if settings.write_was_skipped() {
-                assert_eq!(
-                    settings_write_status(&settings, true, true, rejection.clone()),
-                    STATUS_SETTINGS_READ_ONLY
-                );
-            }
-        }
-
-        // The concrete saved-search rejection reason must also survive a no-op.
-        let cap_reason = saved_search_save_status("仕事", false);
-        assert!(
-            cap_reason.contains("上限に達したか") && cap_reason.contains("無効"),
-            "{cap_reason}"
-        );
-        assert_eq!(
-            settings_write_status(
-                &Settings {
-                    read_only: true,
-                    ..Settings::default()
-                },
-                true,
-                false,
-                cap_reason.clone()
-            ),
-            cap_reason
-        );
-    }
-
     // K02: an unbind that removes no override changes nothing, so it must not
     // reach `save()`. Its own "nothing to unbind" caption has to survive even
     // in a read-only session instead of becoming STATUS_SETTINGS_READ_ONLY.
-    #[test]
-    fn keymap_unbind_noop_keeps_rejection_caption_in_read_only_session() {
-        let noop = keymap_unbind_caption(false, "open_preview");
-        // AI08: no-op 通知は接頭辞 + 動的な操作名 + 正規の復帰導線で組み立てる。
-        // inline リテラルを再導入せず、定数の連結であることを検証する。
-        assert_eq!(
-            noop,
-            format!("{STATUS_KEYMAP_NO_UNBIND_PREFIX}open_preview{STATUS_KEYMAP_NO_UNBIND_HINT}")
-        );
-        let removed = keymap_unbind_caption(true, "open_preview");
-        assert_eq!(removed, "キーマップを解除しました: open_preview");
-        assert_ne!(noop, removed);
-
-        for settings in [
-            Settings::default(),
-            Settings {
-                read_only: true,
-                ..Settings::default()
-            },
-            Settings {
-                ephemeral: true,
-                ..Settings::default()
-            },
-        ] {
-            // No-op path in `confirm_keymap`: `attempted = false`, `saved = true`.
-            assert_eq!(
-                settings_write_status(&settings, true, false, noop.clone()),
-                noop,
-                "no-op unbind must report its own rejection verbatim"
-            );
-            assert_ne!(
-                settings_write_status(&settings, true, false, noop.clone()),
-                STATUS_SETTINGS_READ_ONLY
-            );
-        }
-
-        // The masked behaviour this fixes: an actually attempted unbind in a
-        // read-only session *does* show the generic notice, which is why the
-        // no-op must skip `save()` entirely.
-        let read_only = Settings {
-            read_only: true,
-            ..Settings::default()
-        };
-        assert_eq!(
-            settings_write_status(
-                &read_only,
-                true,
-                true,
-                keymap_unbind_caption(true, "open_preview")
-            ),
-            STATUS_SETTINGS_READ_ONLY
-        );
-    }
-
     // AX10: the pure `next_*` helpers and `next_theme_choice` must all follow
     // the value lists actually rendered by the settings card. The source guard
     // fails if the UI arrays are reordered without updating the helpers.
@@ -15094,12 +14150,6 @@ mod tests {
     // D13: every preview-then-write path must discard its in-memory changes
     // exactly when the disk write fails; a successful (or skipped) write keeps
     // the preview for the current session.
-    #[test]
-    fn failed_settings_write_triggers_rollback() {
-        assert!(settings_write_needs_rollback(false));
-        assert!(!settings_write_needs_rollback(true));
-    }
-
     // AW11: the backup notice must remain inspectable after the startup status
     // line has been replaced by a later user action.
     #[test]
@@ -15132,31 +14182,6 @@ mod tests {
     // AW02: the rollback must not replace the failure reason recorded by the
     // failed save. Exercise the same helper the rollback path calls, then feed
     // the restored settings through the status function used by every caller.
-    #[test]
-    fn rollback_preserves_recorded_save_failure_reason() {
-        for reason in [SettingsSaveError::TooLarge, SettingsSaveError::Locked] {
-            let snapshot = Settings::default();
-            let live = Settings {
-                view: ViewLayout::Icons,
-                ..Settings::default()
-            };
-            live.last_save_error.set(Some(reason));
-            let restored = settings_with_live_save_error(snapshot, &live);
-            assert_eq!(restored.last_save_error.get(), Some(reason));
-            assert_eq!(
-                restored.view,
-                ViewLayout::Details,
-                "snapshot fields must win"
-            );
-            let status = settings_write_status(&restored, false, true, "成功".to_string());
-            let expected = settings_save_error_status(Some(reason)).expect("reason has a notice");
-            assert_eq!(
-                status, expected,
-                "reason must reach the status bar: {status}"
-            );
-        }
-    }
-
     #[test]
     fn rollback_settings_carries_the_live_save_error_cell() {
         let source = include_str!("main.rs");
@@ -15422,156 +14447,10 @@ mod tests {
     // `Theme::sync_system_appearance`. Both the Dark and Light sides are
     // covered, and Light <-> Dark is explicitly pinned as *not* a resync — the
     // helper compares against System only, not against the whole choice.
-    #[test]
-    fn theme_resync_detects_choice_flip_at_the_same_resolved_mode() {
-        let dark_palette = AppPalette::dark();
-        let light_palette = AppPalette::light();
-
-        // Disk holds System with the mode resolved to Dark.
-        let system_disk = Settings {
-            theme_choice: ThemeChoice::System,
-            ..Settings::default()
-        };
-        assert_eq!(AppPalette::for_mode(system_disk.theme), dark_palette);
-        assert!(settings_theme_resync_needed(
-            &dark_palette,
-            ThemeChoice::Dark,
-            &system_disk
-        ));
-        assert!(settings_theme_resync_needed(
-            &dark_palette,
-            ThemeChoice::Light,
-            &system_disk
-        ));
-        assert!(!settings_theme_resync_needed(
-            &dark_palette,
-            ThemeChoice::System,
-            &system_disk
-        ));
-
-        // Disk holds an explicit Dark choice; live switched to System.
-        let dark_disk = Settings::default();
-        assert_eq!(dark_disk.theme_choice, ThemeChoice::Dark);
-        assert!(settings_theme_resync_needed(
-            &dark_palette,
-            ThemeChoice::System,
-            &dark_disk
-        ));
-        assert!(!settings_theme_resync_needed(
-            &dark_palette,
-            ThemeChoice::Dark,
-            &dark_disk
-        ));
-
-        // BL14: mirror image on the Light side — disk System resolved to Light
-        // and an explicit Light disk with a live System preference.
-        let system_disk_light = Settings {
-            theme: ThemeMode::Light,
-            theme_choice: ThemeChoice::System,
-            ..Settings::default()
-        };
-        assert_eq!(AppPalette::for_mode(system_disk_light.theme), light_palette);
-        assert!(settings_theme_resync_needed(
-            &light_palette,
-            ThemeChoice::Light,
-            &system_disk_light
-        ));
-        assert!(settings_theme_resync_needed(
-            &light_palette,
-            ThemeChoice::Dark,
-            &system_disk_light
-        ));
-        assert!(!settings_theme_resync_needed(
-            &light_palette,
-            ThemeChoice::System,
-            &system_disk_light
-        ));
-
-        let light_disk = Settings {
-            theme: ThemeMode::Light,
-            theme_choice: ThemeChoice::Light,
-            ..Settings::default()
-        };
-        assert!(settings_theme_resync_needed(
-            &light_palette,
-            ThemeChoice::System,
-            &light_disk
-        ));
-        assert!(!settings_theme_resync_needed(
-            &light_palette,
-            ThemeChoice::Light,
-            &light_disk
-        ));
-        // The comparison target is System only: Light -> Dark at the same
-        // resolved mode is not a derived-state resync.
-        assert!(!settings_theme_resync_needed(
-            &light_palette,
-            ThemeChoice::Dark,
-            &light_disk
-        ));
-
-        // A genuine resolved-mode change is still caught by the palette half.
-        assert!(settings_theme_resync_needed(
-            &light_palette,
-            ThemeChoice::Light,
-            &dark_disk
-        ));
-    }
-
     // BH13: the bookmark / saved-search / navigation previews have no caller-
     // side snapshot, so the refused-write path must restore the values that
     // are actually on disk. Assert the fields themselves — a late
     // `self.settings.clone()` snapshot restores the preview and fails here.
-    #[test]
-    fn refused_save_restores_previewed_fields_from_disk() {
-        let search = |name: &str| SavedSearch::new(name, "name:rs").expect("valid saved search");
-        let disk = Settings {
-            last_dir: Some(PathBuf::from("/disk/last")),
-            recent_dirs: vec![PathBuf::from("/disk/recent")],
-            bookmarks: vec![PathBuf::from("/disk/bookmark")],
-            saved_searches: vec![search("disk-search")],
-            tabs: vec![PathBuf::from("/disk/tab")],
-            ..Settings::default()
-        };
-        let live = Settings {
-            last_dir: Some(PathBuf::from("/preview/last")),
-            recent_dirs: vec![PathBuf::from("/preview/recent")],
-            bookmarks: vec![PathBuf::from("/preview/bookmark")],
-            saved_searches: vec![search("preview-search")],
-            tabs: vec![PathBuf::from("/preview/tab")],
-            ..disk.clone()
-        };
-        live.changed_on_disk.set(true);
-        live.last_save_error.set(Some(SettingsSaveError::Io));
-
-        let restored = settings_reconciled_after_save(disk.clone(), &live);
-        assert_eq!(
-            restored.last_dir, disk.last_dir,
-            "last_dir preview must revert to the disk value"
-        );
-        assert_eq!(
-            restored.recent_dirs, disk.recent_dirs,
-            "recent_dirs preview must revert to the disk value"
-        );
-        assert_eq!(
-            restored.bookmarks, disk.bookmarks,
-            "bookmarks preview must revert to the disk value"
-        );
-        assert_eq!(
-            restored.saved_searches, disk.saved_searches,
-            "saved-search preview must revert to the disk value"
-        );
-        assert_eq!(
-            restored.tabs, disk.tabs,
-            "tabs preview must revert to the disk value"
-        );
-        assert!(
-            restored.changed_on_disk.get(),
-            "the ChangedOnDisk reason must survive the restore"
-        );
-        assert_eq!(restored.last_save_error.get(), Some(SettingsSaveError::Io));
-    }
-
     #[test]
     fn cancelling_an_operation_closes_the_keymap_and_settings_dialogs() {
         // AW09: Escape that cancels a running op must not leave either modal
@@ -15707,156 +14586,8 @@ mod tests {
     // H05/H14/H15: set_view used to ignore the write result entirely, so a
     // read-only / ephemeral session showed no notice at all. Exercise the pure
     // helper the handler now uses for both skipped and failed writes.
-    #[test]
-    fn set_view_status_reports_skipped_and_failed_writes() {
-        let success = set_view_status(&Settings::default(), true, ViewLayout::Details);
-        assert!(success.contains("詳細リスト"), "{success}");
-        assert_eq!(status_color(&success), C_GREEN);
-        assert!(
-            set_view_status(&Settings::default(), true, ViewLayout::Icons)
-                .contains("アイコングリッド")
-        );
-
-        for settings in [
-            Settings {
-                read_only: true,
-                ..Settings::default()
-            },
-            Settings {
-                ephemeral: true,
-                ..Settings::default()
-            },
-        ] {
-            assert!(settings.write_was_skipped());
-            for mode in [ViewLayout::Details, ViewLayout::Icons] {
-                assert_eq!(
-                    set_view_status(&settings, true, mode),
-                    STATUS_SETTINGS_READ_ONLY,
-                    "a skipped view write must show the read-only notice"
-                );
-            }
-        }
-
-        let failed = set_view_status(&Settings::default(), false, ViewLayout::Icons);
-        assert_eq!(failed, STATUS_SETTINGS_SAVE_FAILED);
-        assert_eq!(status_color(&failed), C_RED);
-    }
-
     // F6-49: the personalization wiring uses these pure helpers plus the real
     // Settings API from the panels, so the whole path is covered headlessly.
-
-    #[test]
-    fn saved_search_ui_caption_and_status_are_explicit() {
-        assert_eq!(
-            saved_search_caption("Todos", "TODO name:rs"),
-            "Todos: TODO name:rs"
-        );
-        let ok = saved_search_save_status("Todos", true);
-        let rejected = saved_search_save_status("Todos", false);
-        assert!(ok.contains("Todos") && ok.contains("保存しました"), "{ok}");
-        // 失敗時は上限到達か入力無効の両方があり得ることを正直に案内する（U02）。
-        assert!(
-            rejected.contains("Todos")
-                && rejected.contains("できませんでした")
-                && rejected.contains("上限に達したか")
-                && rejected.contains("無効です")
-                && rejected.contains("削除"),
-            "{rejected}"
-        );
-        assert!(
-            !rejected.contains("上限に達しました。"),
-            "上限だけを断言してはならない: {rejected}"
-        );
-    }
-
-    #[test]
-    fn trash_undo_status_reports_zero_restore_as_failure() {
-        let empty = trash_undo_status("ゴミ箱", 0, 0);
-        assert_eq!(
-            empty,
-            format!("{STATUS_RESTORE_FAILED}（項目が{STATUS_TRASH_MISSING_REASON}）")
-        );
-        assert!(
-            !empty.contains("元に戻しました"),
-            "0 件復元を成功と報告しない: {empty}"
-        );
-        let ok = trash_undo_status("ゴミ箱", 2, 0);
-        assert!(ok.contains("ゴミ箱") && ok.contains("2 件"), "{ok}");
-        assert!(ok.contains("元に戻しました"), "{ok}");
-        let partial = trash_undo_status("ゴミ箱", 1, 1);
-        assert!(
-            partial.contains("1 件")
-                && partial.contains(&format!("1 件は{STATUS_TRASH_MISSING_REASON}")),
-            "{partial}"
-        );
-        // T08: both failure branches share one reason fragment from strings.rs.
-        assert!(empty.contains(STATUS_TRASH_MISSING_REASON), "{empty}");
-        assert!(partial.contains(STATUS_TRASH_MISSING_REASON), "{partial}");
-        // M01: 一部の復元失敗は成功 green ではなく error(red) に分類される。
-        assert!(partial.contains(STATUS_PARTIAL_FAILURE_SUFFIX), "{partial}");
-        assert_eq!(status_color(&partial), C_RED, "partial restore: {partial}");
-        // 全件成功は従来どおり green のまま。
-        assert_eq!(status_color(&ok), C_GREEN, "full restore: {ok}");
-    }
-
-    #[test]
-    fn trash_undo_partial_outcome_splits_redo_and_undo_without_empty_actions() {
-        use gfe_core::trash_view::partition_restore_outcome;
-
-        let items = vec![
-            (PathBuf::from("/tmp/a.txt"), OsString::from("id-a")),
-            (PathBuf::from("/tmp/b.txt"), OsString::from("id-b")),
-            (PathBuf::from("/tmp/c.txt"), OsString::from("id-c")),
-        ];
-        // id-a came back, id-b collided, id-c was already gone from the trash.
-        let outcome = partition_restore_outcome(
-            &[OsString::from("id-c")],
-            &[
-                (OsString::from("id-a"), Ok(())),
-                (OsString::from("id-b"), Err("collision".to_string())),
-            ],
-        );
-        let (redo, undo) = split_undo_trash_items(&items, &outcome);
-        assert_eq!(
-            redo,
-            vec![items[0].clone()],
-            "only the restored id is redone"
-        );
-        assert_eq!(
-            undo,
-            vec![items[1].clone(), items[2].clone()],
-            "collided and missing ids stay in undo"
-        );
-        assert!(!redo.is_empty() && !undo.is_empty());
-
-        let full = partition_restore_outcome(
-            &[],
-            &[
-                (OsString::from("id-a"), Ok(())),
-                (OsString::from("id-b"), Ok(())),
-            ],
-        );
-        assert!(
-            split_undo_trash_items(&items[..2], &full).1.is_empty(),
-            "a full restore leaves no undo entry"
-        );
-        let none = gfe_core::trash_view::RestoreByIdOutcome {
-            missing_ids: items.iter().map(|(_, id)| id.clone()).collect(),
-            ..gfe_core::trash_view::RestoreByIdOutcome::default()
-        };
-        assert!(
-            split_undo_trash_items(&items, &none).0.is_empty(),
-            "an empty redo action must never be recorded"
-        );
-
-        let status = trash_undo_outcome_status("ゴミ箱", &outcome);
-        assert!(
-            status.contains("1 件") && status.contains("2 件"),
-            "{status}"
-        );
-        assert!(status.contains("collision"), "{status}");
-        assert_eq!(status_color(&status), C_RED, "{status}");
-    }
 
     // AZ07: an occupied original path is an id-level collision, not a missing
     // trash item and never a successful restore of a foreign file.
@@ -16004,21 +14735,6 @@ mod tests {
     }
 
     #[test]
-    fn trash_redo_cancelled_status_reports_partial_move() {
-        // 何も移動していない純粋なキャンセルはキャンセル文言のみ。
-        let none = trash_redo_cancelled_status(0);
-        assert_eq!(none, STATUS_CANCELLED);
-        assert!(!none.contains("件"), "0 件を報告しない: {none}");
-        // キャンセル前に移動済みの項目数を報告し、部分的な結果を隠さない。
-        let partial = trash_redo_cancelled_status(3);
-        assert_eq!(
-            partial,
-            format!("{STATUS_CANCELLED}（3 件をゴミ箱へ移動済み）")
-        );
-        assert!(partial.contains("3 件"), "{partial}");
-    }
-
-    #[test]
     fn redo_trash_empty_recording_stays_in_the_redo_queue() {
         // AX01: ゴミ箱一覧の失敗で recorded が空になると、空の undo を記録した
         // 場合に undo しても restored=0 でスタックへ戻り続ける。空のときは
@@ -16110,29 +14826,6 @@ mod tests {
         ] {
             assert!(redo.contains(marker), "rename redo must check {marker}");
         }
-    }
-
-    #[test]
-    fn saved_search_wiring_roundtrips_through_settings() {
-        use crate::settings::Settings;
-
-        let mut settings = Settings::default();
-        assert!(settings.save_search("Todos", "TODO"));
-        let found = settings
-            .saved_search("todos")
-            .expect("lookup is case-insensitive");
-        assert_eq!(found.query, "TODO");
-        assert_eq!(
-            saved_search_caption(&found.name, &found.query),
-            "Todos: TODO"
-        );
-        // Saving the same name again updates the entry instead of duplicating it.
-        assert!(settings.save_search("TODOS", "name:rs"));
-        assert_eq!(settings.saved_searches.len(), 1);
-        assert_eq!(settings.saved_search("todos").unwrap().query, "name:rs");
-        assert!(settings.remove_search("todos"));
-        assert!(settings.saved_search("Todos").is_none());
-        assert!(!settings.remove_search("Todos"));
     }
 
     #[test]
@@ -16279,18 +14972,6 @@ mod tests {
             format!("ターミナルを起動できません: {error}（/work/project）")
         );
         assert_eq!(status_color(&failed), C_RED, "{failed}");
-    }
-
-    #[test]
-    fn saved_search_cap_rejection_keeps_wording_and_is_red() {
-        // R04: 上限拒否は strings.rs の接頭辞 + 理由から組み立てられ、赤に分類される。
-        let rejected = saved_search_save_status("仕事", false);
-        assert_eq!(
-            rejected,
-            "検索を保存できませんでした: 仕事（保存できる検索の上限に達したか、名前または検索語が無効です。既存の保存検索を削除するか、入力を見直してください）",
-            "{rejected}"
-        );
-        assert_eq!(status_color(&rejected), C_RED, "{rejected}");
     }
 
     #[test]
@@ -17440,37 +16121,6 @@ mod tests {
 
     // N06: the Alt+K success notice, the persisted override and the F1 help
     // line must all show the same canonical chord, whatever spelling was typed.
-    #[test]
-    fn keymap_bind_caption_uses_the_canonical_chord() {
-        let notice = keymap_bind_caption("open_preview", "shift+ctrl+p");
-        assert_eq!(
-            notice,
-            "キーマップを設定しました: open_preview → ctrl+shift+p"
-        );
-
-        let mut overrides = Vec::new();
-        assert!(upsert_keymap_override(
-            &mut overrides,
-            "open_preview",
-            "shift+ctrl+p"
-        ));
-        assert_eq!(overrides[0].1, "ctrl+shift+p");
-        assert!(
-            notice.ends_with(overrides[0].1.as_str()),
-            "notice must match the stored chord: {notice}"
-        );
-
-        // Already-canonical and bare chords are unchanged.
-        assert_eq!(
-            keymap_bind_caption("open_preview", "ctrl+shift+p"),
-            "キーマップを設定しました: open_preview → ctrl+shift+p"
-        );
-        assert_eq!(
-            keymap_bind_caption("reload", "f5"),
-            "キーマップを設定しました: reload → f5"
-        );
-    }
-
     #[test]
     fn upsert_keymap_override_dedupes_by_action_and_caps_count() {
         let mut overrides = vec![

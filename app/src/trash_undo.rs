@@ -108,3 +108,120 @@ pub(crate) fn redo_trash_failed_status(failures: &[(PathBuf, String)]) -> String
         None => STATUS_REDO_FAILED.to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::palette::{status_color, C_GREEN, C_RED};
+    use crate::strings::{
+        STATUS_CANCELLED, STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_RESTORE_FAILED,
+        STATUS_TRASH_MISSING_REASON,
+    };
+
+    #[test]
+    fn trash_undo_status_reports_zero_restore_as_failure() {
+        let empty = trash_undo_status("ゴミ箱", 0, 0);
+        assert_eq!(
+            empty,
+            format!("{STATUS_RESTORE_FAILED}（項目が{STATUS_TRASH_MISSING_REASON}）")
+        );
+        assert!(
+            !empty.contains("元に戻しました"),
+            "0 件復元を成功と報告しない: {empty}"
+        );
+        let ok = trash_undo_status("ゴミ箱", 2, 0);
+        assert!(ok.contains("ゴミ箱") && ok.contains("2 件"), "{ok}");
+        assert!(ok.contains("元に戻しました"), "{ok}");
+        let partial = trash_undo_status("ゴミ箱", 1, 1);
+        assert!(
+            partial.contains("1 件")
+                && partial.contains(&format!("1 件は{STATUS_TRASH_MISSING_REASON}")),
+            "{partial}"
+        );
+        // T08: both failure branches share one reason fragment from strings.rs.
+        assert!(empty.contains(STATUS_TRASH_MISSING_REASON), "{empty}");
+        assert!(partial.contains(STATUS_TRASH_MISSING_REASON), "{partial}");
+        // M01: 一部の復元失敗は成功 green ではなく error(red) に分類される。
+        assert!(partial.contains(STATUS_PARTIAL_FAILURE_SUFFIX), "{partial}");
+        assert_eq!(status_color(&partial), C_RED, "partial restore: {partial}");
+        // 全件成功は従来どおり green のまま。
+        assert_eq!(status_color(&ok), C_GREEN, "full restore: {ok}");
+    }
+
+    #[test]
+    fn trash_undo_partial_outcome_splits_redo_and_undo_without_empty_actions() {
+        use gfe_core::trash_view::partition_restore_outcome;
+
+        let items = vec![
+            (PathBuf::from("/tmp/a.txt"), OsString::from("id-a")),
+            (PathBuf::from("/tmp/b.txt"), OsString::from("id-b")),
+            (PathBuf::from("/tmp/c.txt"), OsString::from("id-c")),
+        ];
+        // id-a came back, id-b collided, id-c was already gone from the trash.
+        let outcome = partition_restore_outcome(
+            &[OsString::from("id-c")],
+            &[
+                (OsString::from("id-a"), Ok(())),
+                (OsString::from("id-b"), Err("collision".to_string())),
+            ],
+        );
+        let (redo, undo) = split_undo_trash_items(&items, &outcome);
+        assert_eq!(
+            redo,
+            vec![items[0].clone()],
+            "only the restored id is redone"
+        );
+        assert_eq!(
+            undo,
+            vec![items[1].clone(), items[2].clone()],
+            "collided and missing ids stay in undo"
+        );
+        assert!(!redo.is_empty() && !undo.is_empty());
+
+        let full = partition_restore_outcome(
+            &[],
+            &[
+                (OsString::from("id-a"), Ok(())),
+                (OsString::from("id-b"), Ok(())),
+            ],
+        );
+        assert!(
+            split_undo_trash_items(&items[..2], &full).1.is_empty(),
+            "a full restore leaves no undo entry"
+        );
+        let none = gfe_core::trash_view::RestoreByIdOutcome {
+            missing_ids: items.iter().map(|(_, id)| id.clone()).collect(),
+            ..gfe_core::trash_view::RestoreByIdOutcome::default()
+        };
+        assert!(
+            split_undo_trash_items(&items, &none).0.is_empty(),
+            "an empty redo action must never be recorded"
+        );
+
+        let status = trash_undo_outcome_status("ゴミ箱", &outcome);
+        assert!(
+            status.contains("1 件") && status.contains("2 件"),
+            "{status}"
+        );
+        assert!(status.contains("collision"), "{status}");
+        assert_eq!(status_color(&status), C_RED, "{status}");
+    }
+
+    #[test]
+    fn trash_redo_cancelled_status_reports_partial_move() {
+        // 何も移動していない純粋なキャンセルはキャンセル文言のみ。
+        let none = trash_redo_cancelled_status(0);
+        assert_eq!(none, STATUS_CANCELLED);
+        assert!(!none.contains("件"), "0 件を報告しない: {none}");
+        // キャンセル前に移動済みの項目数を報告し、部分的な結果を隠さない。
+        let partial = trash_redo_cancelled_status(3);
+        assert_eq!(
+            partial,
+            format!("{STATUS_CANCELLED}（3 件をゴミ箱へ移動済み）")
+        );
+        assert!(partial.contains("3 件"), "{partial}");
+    }
+}

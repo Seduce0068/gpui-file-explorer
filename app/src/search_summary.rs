@@ -70,3 +70,56 @@ pub(crate) fn search_summary_notices(stats: SearchRunStats) -> String {
     }
     notices
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_summary_reports_incomplete_walks() {
+        assert_eq!(search_summary_notices(SearchRunStats::default()), "");
+        let all = search_summary_notices(SearchRunStats {
+            limit_reached: true,
+            skipped_large_files: 3,
+            non_utf8_files: 2,
+            walked_roots: 2,
+        });
+        assert_eq!(
+            all,
+            "（上限 2000 件に達しました）（1MiB 超の 3 ファイルを除外）（非 UTF-8 のため 2 件を正確に検索できませんでした）"
+        );
+        assert!(search_summary_notices(SearchRunStats {
+            limit_reached: false,
+            skipped_large_files: 1,
+            non_utf8_files: 0,
+            walked_roots: 1,
+        })
+        .contains("1MiB 超の 1 ファイルを除外"));
+        assert!(search_summary_notices(SearchRunStats {
+            limit_reached: false,
+            skipped_large_files: 0,
+            non_utf8_files: 1,
+            walked_roots: 1,
+        })
+        .contains("非 UTF-8 のため 1 件を正確に検索できませんでした"));
+    }
+
+    #[test]
+    fn search_scope_label_counts_walked_roots_not_active_roots() {
+        use gfe_core::search::SearchScope;
+
+        let stats = SearchRunStats {
+            walked_roots: 2,
+            ..SearchRunStats::default()
+        };
+        assert_eq!(walked_root_count(stats, 3), 2);
+        let label = format!(
+            "・{}（{} 箇所）",
+            SearchScope::OpenTabs.label(),
+            walked_root_count(stats, 3)
+        );
+        assert_eq!(label, "・開いているタブ（2 箇所）");
+        assert_eq!(walked_root_count(SearchRunStats::default(), 3), 3);
+        assert_eq!(walked_root_count(SearchRunStats::default(), 0), 0);
+    }
+}
