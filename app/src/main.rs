@@ -12,6 +12,7 @@ mod bars;
 mod bookmark_ops;
 mod cli;
 mod column_prefs;
+mod context_menu;
 mod debug_hooks;
 mod dialog_controllers;
 mod dialogs;
@@ -72,10 +73,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, Theme, ThemeMode};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
+use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -116,7 +116,7 @@ use crate::settings_status::{
     settings_restoring_preview_fields, settings_restoring_recent_search,
     settings_with_live_save_error,
 };
-use crate::status_format::{format_open_path_error, join_status_notices};
+use crate::status_format::join_status_notices;
 pub(crate) use crate::status_format::{load_error_overlay_text, tab_label};
 #[cfg(test)]
 use crate::status_format::{redo_exists_status, redo_missing_status, undo_exists_status};
@@ -135,7 +135,6 @@ use crate::undo::UndoAction;
 use crate::undo::UndoStack;
 #[cfg(test)]
 use crate::view_routing::clear_rescan_failure_after_successful_read;
-use crate::view_routing::context_menu_anchor;
 #[cfg(test)]
 use crate::view_routing::{
     focus_search_name_key_reaches_dispatch, search_view_key_reaches_keymap, undo_history_key_closes,
@@ -154,7 +153,8 @@ use gfe_core::search::{SearchKind, SearchMode, SearchScope};
 
 use layout::*;
 use palette::*;
-use terminal::*;
+#[cfg(test)]
+use terminal::terminal_dir_for;
 use thumbnails::*;
 
 const SELF_OP_SUPPRESS: Duration = Duration::from_millis(1500);
@@ -210,17 +210,13 @@ impl RowDragPaths {
     }
 }
 
-use crate::strings::{
-    EMPTY_AREA_MENU_NEW_FOLDER, EMPTY_AREA_MENU_RELOAD, STATUS_CANNOT_OPEN_SUFFIX,
-    STATUS_ERROR_PREFIX, STATUS_INVALID_CLI_DIR, STATUS_REVEALED_PREFIX,
-    STATUS_TRASH_NO_TERMINAL_PREFIX,
-};
 #[cfg(test)]
 use crate::strings::{
     ERR_FOLDER_CREATE, KEYMAP_FORMAT_HINT, STATUS_FOLDER_CREATING, STATUS_KEYMAP_INVALID_PREFIX,
     STATUS_REDO_FAILED, STATUS_RESCAN_FAILED, STATUS_SETTINGS_SAVE_CHANGED_ON_DISK,
     STATUS_TERMINAL_COMMAND_INVALID, STATUS_UNDO_FAILED,
 };
+use crate::strings::{STATUS_ERROR_PREFIX, STATUS_INVALID_CLI_DIR};
 
 use modals::*;
 
@@ -647,213 +643,6 @@ impl Explorer {
         this.spawn_reconcile_loop(cx);
         this.reload(cx);
         this
-    }
-
-    // ---------------------------------------------------------------- terminal
-
-    /// Launch the configured terminal emulator with `dir` as its working
-    /// directory. A disabled command or a failed spawn is reported on the
-    /// status bar instead of failing silently (F6-50).
-    fn open_terminal(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        let Some(argv) = self.settings.terminal_command_argv() else {
-            self.status = terminal_disabled_status();
-            cx.notify();
-            return;
-        };
-        let Some(mut command) = terminal_process(&argv, &dir) else {
-            self.status = terminal_disabled_status();
-            cx.notify();
-            return;
-        };
-        match command.spawn() {
-            Ok(mut child) => {
-                // Reap in a detached thread: dropping `Child` on Unix leaves a
-                // zombie until the app exits (finding 3 of the feature review).
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                self.status = terminal_started_status(&argv, &dir);
-            }
-            Err(error) => self.status = terminal_failed_status(&error, &dir),
-        }
-        cx.notify();
-    }
-
-    /// F4 entry point: use the focused row, or the current directory when the
-    /// listing is empty. Trash rows have no filesystem directory to reuse.
-    fn open_terminal_for_selection(&mut self, cx: &mut Context<Self>) {
-        if self.view == ViewSource::Trash {
-            self.status = format!("{STATUS_TRASH_NO_TERMINAL_PREFIX}{STATUS_CANNOT_OPEN_SUFFIX}");
-            cx.notify();
-            return;
-        }
-        let dir = terminal_target_dir(self.selected_entry(), &self.cwd);
-        self.open_terminal(dir, cx);
-    }
-
-    /// Ask the next render to return keyboard focus to the list. The dialog's
-    /// input entity is gone after a successful rename, so focus would
-    /// otherwise be lost; scheduling from `render` is the only place where a
-    /// `Window` is available on the completion path.
-    fn restore_focus_next_frame(&mut self) {
-        self.focus_list_on_next_render = true;
-    }
-
-    fn reveal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if let Err(error) = std::fs::symlink_metadata(&path) {
-            self.status = format_open_path_error(&path, &error);
-            if error.kind() == std::io::ErrorKind::NotFound {
-                self.reload(cx);
-            } else {
-                cx.notify();
-            }
-            return;
-        }
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            if let Err(error) = std::fs::metadata(parent) {
-                self.status = format_open_path_error(parent, &error);
-                cx.notify();
-                return;
-            }
-        }
-        // Note: GPUI's `App::reveal_path` returns `()` (fire-and-forget);
-        // pre-flight target and parent metadata errors above are caught and surfaced.
-        cx.reveal_path(&path);
-        self.status = format!("{STATUS_REVEALED_PREFIX}{}", display_path(&path));
-        cx.notify();
-    }
-
-    // ------------------------------------------------------------- context menu
-
-    /// Shift+F10 / Menu: open the selected row's context menu without a mouse.
-    ///
-    /// GPUI Component's `ContextMenu` element keeps its open state private and
-    /// only exposes right-click / long-press triggers; there is no public
-    /// "open menu" method to call. Re-dispatching a right mouse-down on the
-    /// selected row therefore reuses the *exact* menu, focus handling and
-    /// dismiss behaviour of a real right-click, with no duplicated builder.
-    /// The event is deferred by one frame so it is matched against the
-    /// hitboxes of an already painted frame instead of re-entering key
-    /// handling. The anchor is derived from the list viewport and scroll
-    /// offset (see [`context_menu_anchor`]); when the list has not been laid
-    /// out yet the viewport centre is used as a sensible default.
-    fn open_context_menu_for_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.entries.is_empty() || self.selected >= self.entries.len() {
-            return;
-        }
-        let grid = self.settings.view == ViewLayout::Icons;
-        let columns = self.grid_column_count.max(1);
-        let row = if grid {
-            self.selected / columns
-        } else {
-            self.selected
-        };
-        let item_count = if grid {
-            grid_row_count(self.entries.len(), columns)
-        } else {
-            self.entries.len()
-        };
-        let anchor = {
-            let handle = self.scroll_handle.0.borrow();
-            let row_height = handle
-                .last_item_size
-                .map(|size| size.contents.height.to_f64() / item_count.max(1) as f64)
-                .unwrap_or(ROW_HEIGHT_PX);
-            context_menu_anchor(
-                handle.base_handle.bounds(),
-                handle.base_handle.offset().y,
-                row_height,
-                row,
-                grid.then(|| (self.selected % columns, columns)),
-            )
-        };
-        window.defer(cx, move |window, cx| {
-            window.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Right,
-                    position: anchor,
-                    modifiers: Default::default(),
-                    click_count: 1,
-                    first_mouse: false,
-                }),
-                cx,
-            );
-        });
-    }
-
-    /// BM01 / DESIGN §3.2 / AC-12: context menu for the empty list background.
-    ///
-    /// Deliberately smaller than [`Self::entry_menu`]: there is no row target,
-    /// so only the directory-wide actions (new folder / reload) are offered.
-    /// The new-folder item follows the toolbar's Directory-view guard (BN02),
-    /// and reload shares F5's path (BN06).
-    /// Rows install their own `ContextMenu` inside this element; GPUI dispatches
-    /// the innermost trigger first and it stops propagation, so a right-click
-    /// on a row still shows the row menu (regression-tested below).
-    fn empty_area_menu(
-        entity: Entity<Self>,
-        view: ViewSource,
-    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-        let weak = entity.downgrade();
-        let new_folder_weak = weak.clone();
-        let reload_weak = weak;
-        move |menu, _window, _menu_cx| {
-            let mut menu = menu;
-            // BN02: Trash/Search have no cwd to create into. Match the toolbar
-            // (and the row menu) by hiding the item outside Directory.
-            if view == ViewSource::Directory {
-                let new_folder_weak = new_folder_weak.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(EMPTY_AREA_MENU_NEW_FOLDER)
-                        .icon(Icon::new(IconName::FolderPlus))
-                        .on_click(move |_, _window, cx| {
-                            let _ = new_folder_weak.update(cx, |this, cx| this.new_folder(cx));
-                        }),
-                );
-            }
-            // BN06: share F5's reload path so the item re-runs a search instead
-            // of being a no-op in the Search view.
-            let reload_weak = reload_weak.clone();
-            menu.item(
-                PopupMenuItem::new(EMPTY_AREA_MENU_RELOAD)
-                    .icon(Icon::new(IconName::RefreshCw))
-                    .on_click(move |_, _window, cx| {
-                        let _ = reload_weak.update(cx, |this, cx| this.reload_for_view(cx));
-                    }),
-            )
-        }
-    }
-
-    /// Context menu for trash rows: restore only (no permanent deletion).
-    fn trash_entry_menu(
-        entity: Entity<Self>,
-        path: PathBuf,
-    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-        let weak = entity.downgrade();
-        // #45: resolve the batch when the menu is built (see `entry_menu`).
-        move |menu, _window, menu_cx| {
-            let batch_paths = weak
-                .update(menu_cx, |this, _cx| this.batch_paths_for_row(&path))
-                .unwrap_or_else(|_| vec![path.clone()]);
-            let count = batch_paths.len();
-            let suffix = if count > 1 {
-                format!("（{count} 件）")
-            } else {
-                String::new()
-            };
-            let restore_weak = weak.clone();
-            let targets = batch_paths.clone();
-            menu.item(
-                PopupMenuItem::new(format!("元の場所へ復元{suffix}"))
-                    .icon(Icon::new(IconName::ArchiveRestore))
-                    .on_click(move |_, _window, cx| {
-                        let targets = targets.clone();
-                        let _ = restore_weak.update(cx, |this, cx| {
-                            this.restore_paths(targets, cx);
-                        });
-                    }),
-            )
-        }
     }
 }
 
@@ -4425,7 +4214,6 @@ mod tests {
 
     #[test]
     fn bn02_and_bn06_context_menus_share_the_action_guards() {
-        let source = include_str!("main.rs");
         let actions_source = include_str!("actions_controller.rs");
         let new_folder = source_region(
             actions_source,
@@ -4447,8 +4235,8 @@ mod tests {
             "    pub(super) fn sort_header_cell(",
         );
         let empty_menu = source_region(
-            source,
-            "    fn empty_area_menu(",
+            include_str!("context_menu.rs"),
+            "    pub(super) fn empty_area_menu(",
             "    /// Context menu for trash rows",
         );
         for menu in [row_menu, empty_menu] {
