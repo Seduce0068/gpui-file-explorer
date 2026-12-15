@@ -3472,12 +3472,14 @@ mod tests {
         assert!(!STATUS_SETTINGS_SAVED.contains("破棄"));
         assert!(!STATUS_SETTINGS_SAVED.contains('（'));
         let main_source = include_str!("main.rs");
+        let settings_source = include_str!("settings_controller.rs");
         assert!(
-            main_source.contains("STATUS_SETTINGS_SAVED"),
+            settings_source.contains("STATUS_SETTINGS_SAVED"),
             "settings overlay Save must route through STATUS_SETTINGS_SAVED"
         );
         assert!(
-            !main_source.contains("\"設定を保存しました\""),
+            !main_source.contains("\"設定を保存しました\"")
+                && !settings_source.contains("\"設定を保存しました\""),
             "settings save success must not inline the literal"
         );
     }
