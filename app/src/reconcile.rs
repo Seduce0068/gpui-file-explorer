@@ -346,3 +346,289 @@ pub(crate) fn should_force_reapply_after_suppressed_watch(
 ) -> bool {
     flag && !changed && !clear_error
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    #[test]
+    fn reconcile_is_not_dispatched_while_a_read_is_in_flight() {
+        use super::{should_start_reconcile, ViewSource};
+
+        // Normal directory tick: dispatch allowed.
+        assert!(should_start_reconcile(false, false, ViewSource::Directory));
+        // The reported bug: a slow `read_entries` outlives the 10s timer; the
+        // overlapping tick must be skipped so snapshots/tasks do not pile up.
+        assert!(!should_start_reconcile(true, false, ViewSource::Directory));
+        // Pre-existing guards remain in force.
+        assert!(!should_start_reconcile(false, true, ViewSource::Directory));
+        assert!(!should_start_reconcile(false, false, ViewSource::Search));
+        assert!(!should_start_reconcile(false, false, ViewSource::Trash));
+        assert!(!should_start_reconcile(true, true, ViewSource::Directory));
+    }
+
+    #[test]
+    fn dir_name_filter_action_debounces_typing_and_applies_clear_or_enter_immediately() {
+        use super::{dir_name_filter_action, DirNameFilterAction, DIR_NAME_FILTER_DEBOUNCE};
+
+        // Rapid typing schedules a debounce timer.
+        assert_eq!(
+            dir_name_filter_action("", "r", false, false),
+            DirNameFilterAction::Debounce(DIR_NAME_FILTER_DEBOUNCE)
+        );
+        assert_eq!(
+            dir_name_filter_action("", "rs", false, true),
+            DirNameFilterAction::Debounce(DIR_NAME_FILTER_DEBOUNCE)
+        );
+        // Pressing Enter commits immediately even for non-empty text.
+        assert_eq!(
+            dir_name_filter_action("", "rs", true, true),
+            DirNameFilterAction::ApplyNow
+        );
+        // Clearing (empty or whitespace-only) applies immediately without debounce.
+        assert_eq!(
+            dir_name_filter_action("rs", "", false, false),
+            DirNameFilterAction::ApplyNow
+        );
+        assert_eq!(
+            dir_name_filter_action("rs", "   ", false, true),
+            DirNameFilterAction::ApplyNow
+        );
+        // Returning to the already-applied value cancels a pending debounce timer.
+        assert_eq!(
+            dir_name_filter_action("", "", false, true),
+            DirNameFilterAction::CancelPending
+        );
+        // Identical text with no pending timer is a no-op.
+        assert_eq!(
+            dir_name_filter_action("rs", "rs", false, false),
+            DirNameFilterAction::Noop
+        );
+        assert_eq!(
+            dir_name_filter_action("rs", "rs", true, false),
+            DirNameFilterAction::Noop
+        );
+    }
+
+    #[test]
+    fn reconcile_poll_decision_backs_off_when_inactive_and_pauses_after_limit() {
+        use super::{
+            reconcile_poll_decision, should_resume_reconcile_on_activation, ReconcilePollDecision,
+            RECONCILE_INACTIVE_BACKOFF_BASE, RECONCILE_INACTIVE_MAX_INTERVAL,
+            RECONCILE_INACTIVE_PAUSE_AFTER, RECONCILE_INTERVAL,
+        };
+
+        // Active window polls on the steady 10s interval and resets streak.
+        assert_eq!(
+            reconcile_poll_decision(true, 0),
+            ReconcilePollDecision::PollAfter {
+                delay: RECONCILE_INTERVAL,
+                next_streak: 0,
+            }
+        );
+        assert_eq!(
+            reconcile_poll_decision(true, 5),
+            ReconcilePollDecision::PollAfter {
+                delay: RECONCILE_INTERVAL,
+                next_streak: 0,
+            }
+        );
+
+        // Inactive window backs off exponentially: 30s -> 60s -> 120s (capped), then pauses.
+        assert_eq!(
+            reconcile_poll_decision(false, 0),
+            ReconcilePollDecision::PollAfter {
+                delay: RECONCILE_INACTIVE_BACKOFF_BASE,
+                next_streak: 1,
+            }
+        );
+        assert_eq!(
+            reconcile_poll_decision(false, 1),
+            ReconcilePollDecision::PollAfter {
+                delay: RECONCILE_INACTIVE_BACKOFF_BASE * 2,
+                next_streak: 2,
+            }
+        );
+        assert_eq!(
+            reconcile_poll_decision(false, 2),
+            ReconcilePollDecision::PollAfter {
+                delay: RECONCILE_INACTIVE_MAX_INTERVAL,
+                next_streak: 3,
+            }
+        );
+        assert_eq!(
+            reconcile_poll_decision(false, RECONCILE_INACTIVE_PAUSE_AFTER),
+            ReconcilePollDecision::Pause
+        );
+        assert_eq!(
+            reconcile_poll_decision(false, u32::MAX),
+            ReconcilePollDecision::Pause
+        );
+
+        // Regaining focus resumes with a catch-up reconcile only if we were
+        // previously inactive and either backed off or paused.
+        assert!(should_resume_reconcile_on_activation(false, true, true, 3));
+        assert!(should_resume_reconcile_on_activation(false, true, false, 1));
+        assert!(!should_resume_reconcile_on_activation(
+            false, true, false, 0
+        ));
+        assert!(!should_resume_reconcile_on_activation(true, true, false, 0));
+        assert!(!should_resume_reconcile_on_activation(
+            true, false, false, 0
+        ));
+        assert!(!should_resume_reconcile_on_activation(
+            false, false, true, 3
+        ));
+    }
+
+    #[test]
+    fn reconcile_loop_state_machine_enforces_backoff_pause_resume_and_task_replacement() {
+        use super::{
+            ReconcileActivationAction, ReconcileLoopState, ReconcileTickAction,
+            RECONCILE_INACTIVE_BACKOFF_BASE, RECONCILE_INACTIVE_MAX_INTERVAL, RECONCILE_INTERVAL,
+        };
+
+        let mut state = ReconcileLoopState::default();
+        let gen1 = state.begin_task();
+        assert!(state.is_current_task(gen1));
+        assert!(!state.paused);
+
+        // Steady active polling keeps streak at 0.
+        assert_eq!(
+            state.on_tick(gen1, true),
+            ReconcileTickAction::SleepAndReconcile {
+                delay: RECONCILE_INTERVAL,
+                inactive_streak: 0,
+            }
+        );
+
+        // Inactive ticks back off 30s -> 60s -> 120s, then pause and clear ownership.
+        assert_eq!(
+            state.on_tick(gen1, false),
+            ReconcileTickAction::SleepAndReconcile {
+                delay: RECONCILE_INACTIVE_BACKOFF_BASE,
+                inactive_streak: 1,
+            }
+        );
+        assert_eq!(
+            state.on_tick(gen1, false),
+            ReconcileTickAction::SleepAndReconcile {
+                delay: RECONCILE_INACTIVE_BACKOFF_BASE * 2,
+                inactive_streak: 2,
+            }
+        );
+        assert_eq!(
+            state.on_tick(gen1, false),
+            ReconcileTickAction::SleepAndReconcile {
+                delay: RECONCILE_INACTIVE_MAX_INTERVAL,
+                inactive_streak: 3,
+            }
+        );
+        assert_eq!(state.on_tick(gen1, false), ReconcileTickAction::Pause);
+        assert!(state.paused);
+        assert!(!state.is_current_task(gen1));
+
+        // Reactivating from paused triggers catch-up + replacement task.
+        assert_eq!(
+            state.on_activation_changed(false, true),
+            ReconcileActivationAction::ResumeAndReplaceTask
+        );
+        assert_eq!(state.inactive_streak, 0);
+        let gen2 = state.begin_task();
+        assert_ne!(gen1, gen2);
+        assert!(!state.paused);
+        assert!(state.is_current_task(gen2));
+
+        // Back off once, then reactivate mid-sleep: gen2 is replaced by gen3.
+        assert_eq!(
+            state.on_tick(gen2, false),
+            ReconcileTickAction::SleepAndReconcile {
+                delay: RECONCILE_INACTIVE_BACKOFF_BASE,
+                inactive_streak: 1,
+            }
+        );
+        assert_eq!(
+            state.on_activation_changed(false, true),
+            ReconcileActivationAction::ResumeAndReplaceTask
+        );
+        let gen3 = state.begin_task();
+        assert!(state.is_current_task(gen3));
+
+        // Stale gen2 ticking late must exit cleanly without pausing or mutating gen3.
+        assert_eq!(state.on_tick(gen2, false), ReconcileTickAction::ExitStale);
+        assert!(state.is_current_task(gen3));
+        assert!(!state.paused);
+        assert_eq!(state.inactive_streak, 0);
+
+        // Quick focus flicker before any inactive tick does not churn the task.
+        assert_eq!(
+            state.on_activation_changed(true, false),
+            ReconcileActivationAction::Noop
+        );
+        assert_eq!(
+            state.on_activation_changed(false, true),
+            ReconcileActivationAction::Noop
+        );
+        assert!(state.is_current_task(gen3));
+    }
+
+    #[test]
+    fn coalesce_watch_batch_deduplicates_events_and_respects_order_and_cwd() {
+        use super::coalesce_watch_batch;
+        use crate::model::Entry;
+        use crate::watcher::FsEvent;
+        use std::path::Path;
+
+        let cwd = Path::new("/tmp/watch-dir");
+        let a = cwd.join("a.txt");
+        let b = cwd.join("b.txt");
+        let c = cwd.join("c.txt");
+        let d = cwd.join("d.txt");
+        let outside = PathBuf::from("/tmp/other/z.txt");
+
+        let batch = vec![
+            // Repeated Created + Modified for `a` should only load `a` once.
+            FsEvent::Created(vec![a.clone(), outside.clone()]),
+            FsEvent::Modified(vec![a.clone()]),
+            // Created then Removed for `b` -> net removal.
+            FsEvent::Created(vec![b.clone()]),
+            FsEvent::Removed(vec![b.clone()]),
+            // Removed then Created for `c` -> net upsert.
+            FsEvent::Removed(vec![c.clone()]),
+            FsEvent::Created(vec![c.clone()]),
+            // Modified for `d` that vanished on disk -> folded into removal.
+            FsEvent::Modified(vec![d.clone()]),
+        ];
+
+        let mut loads = 0usize;
+        let diff = coalesce_watch_batch(cwd, batch, |path| {
+            loads += 1;
+            if path == d.as_path() {
+                return None;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            Some(Entry {
+                name: name.clone().into(),
+                name_text: name.clone(),
+                sort_key: name.to_lowercase(),
+                path: path.to_path_buf(),
+                is_dir: false,
+                is_file: true,
+                is_symlink: false,
+                size: 42,
+                modified: None,
+            })
+        });
+
+        // Only `a`, `c`, and `d` should be probed (not `b` or `outside`, and `a` only once).
+        assert_eq!(loads, 3);
+        assert!(diff.upserts.contains_key(&a));
+        assert!(diff.upserts.contains_key(&c));
+        assert!(!diff.upserts.contains_key(&b));
+        assert!(!diff.upserts.contains_key(&outside));
+        assert!(diff.removed.contains(&b));
+        assert!(diff.removed.contains(&d));
+        assert!(!diff.removed.contains(&a));
+        assert!(!diff.removed.contains(&c));
+    }
+}

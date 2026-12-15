@@ -253,3 +253,358 @@ pub(crate) fn init_logging() {
         .with_target(false)
         .try_init();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// Normalize Windows verbatim paths (`\\?\C:\...`) for cross-platform
+    /// comparisons in tests. No-op on Unix.
+    fn canonical_for_compare(path: &std::path::Path) -> std::path::PathBuf {
+        let text = path.to_string_lossy();
+        let stripped = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        std::path::PathBuf::from(stripped)
+    }
+
+    #[test]
+    fn cli_classification_prefers_version_then_help() {
+        let args = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(classify_cli(&args(&[])), CliAction::Run);
+        assert_eq!(classify_cli(&args(&["/tmp/dir"])), CliAction::Run);
+        assert_eq!(classify_cli(&args(&["-h"])), CliAction::Help);
+        assert_eq!(classify_cli(&args(&["--help"])), CliAction::Help);
+        assert_eq!(classify_cli(&args(&["-V"])), CliAction::Version);
+        assert_eq!(classify_cli(&args(&["--version"])), CliAction::Version);
+        assert_eq!(
+            classify_cli(&args(&["--help", "--version"])),
+            CliAction::Version
+        );
+    }
+
+    #[test]
+    fn cli_double_dash_terminates_option_scanning() {
+        let args = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let os_args = |values: &[&str]| values.iter().map(OsString::from).collect::<Vec<_>>();
+
+        // Anything after `--` is a path, never a flag: `-- --help` is Run.
+        assert_eq!(classify_cli(&args(&["--", "--help"])), CliAction::Run);
+        assert_eq!(classify_cli(&args(&["--", "--version"])), CliAction::Run);
+        assert_eq!(classify_cli(&args(&["--", "-h", "-V"])), CliAction::Run);
+        // Flags before `--` still classify normally (precedence unchanged).
+        assert_eq!(classify_cli(&args(&["--help", "--"])), CliAction::Help);
+        assert_eq!(
+            classify_cli(&args(&["--version", "--"])),
+            CliAction::Version
+        );
+
+        // `--` itself is skipped and a following `-dir` is accepted as a path.
+        assert_eq!(
+            startup_dir_from(os_args(&["--", "-dir"])),
+            Some(PathBuf::from("-dir"))
+        );
+        // A flag-like token after `--` is a path too.
+        assert_eq!(
+            startup_dir_from(os_args(&["--", "--help"])),
+            Some(PathBuf::from("--help"))
+        );
+        // Before `--`, a leading `-` argument is still ignored as a flag.
+        assert_eq!(
+            startup_dir_from(os_args(&["--flag", "normal-dir"])),
+            Some(PathBuf::from("normal-dir"))
+        );
+        // With no `--`, the first non-flag argument still wins.
+        assert_eq!(
+            startup_dir_from(os_args(&["-h", "/tmp/dir"])),
+            Some(PathBuf::from("/tmp/dir"))
+        );
+        assert_eq!(startup_dir_from(os_args(&["-h", "-V"])), None);
+    }
+
+    #[test]
+    fn invalid_cli_dir_is_reported_instead_of_silently_ignored() {
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-cli-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a-file.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let missing = dir.join("missing");
+
+        // A real directory is accepted; a file and a missing path are rejected
+        // with the original argument so the caller can print it in a warning.
+        assert!(validate_cli_dir(dir.clone()).is_ok());
+        assert_eq!(validate_cli_dir(file.clone()), Err(file));
+        assert_eq!(validate_cli_dir(missing.clone()), Err(missing));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_session_prefers_saved_tabs_then_cli_then_last_then_home() {
+        use super::restore_session;
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-session-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let saved = vec![dir.join("gone"), dir.clone()];
+        let (tabs, start, index) = restore_session(&saved, 99, None, None, None);
+        assert_eq!(
+            tabs, saved,
+            "temporarily missing tabs are kept so persist_tabs cannot drop them (finding 4)"
+        );
+        assert_eq!(
+            start, dir,
+            "out-of-range active index is clamped to the last tab"
+        );
+        assert_eq!(index, 1);
+
+        let (_, start, _) = restore_session(&[], 0, None, Some(dir.clone()), None);
+        // On Windows canonicalize() adds a `\\?\` verbatim prefix; compare via
+        // file_name-based identity rather than raw path bytes.
+        assert_eq!(
+            canonical_for_compare(&start),
+            canonical_for_compare(&dir),
+            "CLI argument wins when no tabs are saved"
+        );
+
+        // F6-12: an explicit CLI argument must beat persisted tabs.
+        let cli = dir.join("cli-target");
+        std::fs::create_dir_all(&cli).unwrap();
+        let (tabs, start, index) =
+            restore_session(std::slice::from_ref(&dir), 0, None, Some(cli.clone()), None);
+        assert_eq!(canonical_for_compare(&start), canonical_for_compare(&cli));
+        assert_eq!(index, tabs.len() - 1, "CLI tab must be active");
+        assert!(tabs
+            .iter()
+            .any(|p| canonical_for_compare(p) == canonical_for_compare(&cli)));
+
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let (_, start, _) = restore_session(&[], 0, Some(&home), None, Some(dir.clone()));
+        assert_eq!(start, home, "last_dir wins over home");
+
+        let (_, start, _) = restore_session(&[], 0, None, None, Some(dir.clone()));
+        assert_eq!(start, dir, "home is the final fallback");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_session_resolves_active_by_path_when_earlier_tab_vanishes() {
+        use super::restore_session;
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-active-path-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let missing = dir.join("A-missing");
+        let b = dir.join("B");
+        let c = dir.join("C");
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::create_dir_all(&c).unwrap();
+
+        // saved = [A(missing), B, C], active = 1 (B). A numeric clamp applied
+        // after A vanished would open C (index 1 of the shrunken list); the
+        // path-based resolution must keep B active instead (finding 1).
+        let saved = vec![missing, b.clone(), c];
+        let (tabs, start, index) = restore_session(&saved, 1, None, None, None);
+        assert_eq!(tabs, saved, "all saved tabs are retained (finding 4)");
+        assert_eq!(index, 1, "active index must still point at B");
+        assert_eq!(start, b, "B must be the tab opened after restore");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_tab_sessions_reattaches_history_and_keeps_active_index() {
+        use super::restore_tab_sessions;
+        use crate::settings::{Settings, TabSession};
+
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-tab-session-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut settings = Settings::default();
+        settings.primary_window_mut().tabs = vec![
+            TabSession {
+                cwd: dir.clone(),
+                back: vec![PathBuf::from("/alpha-parent")],
+                forward: vec![],
+            },
+            TabSession {
+                cwd: PathBuf::from("/beta"),
+                back: vec![PathBuf::from("/beta-parent")],
+                forward: vec![],
+            },
+        ];
+        let saved_tabs = vec![dir.clone(), PathBuf::from("/beta")];
+        let tabs = restore_tab_sessions(&settings, &saved_tabs, 1, &dir);
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs.active_index(), 1, "saved active tab must be restored");
+        let mut first = tabs.tabs()[0].history.clone();
+        assert_eq!(
+            first.go_back(PathBuf::from("/probe")),
+            Some(PathBuf::from("/alpha-parent")),
+            "per-tab back history must survive restart"
+        );
+        let mut second = tabs.tabs()[1].history.clone();
+        assert_eq!(
+            second.go_back(PathBuf::from("/probe")),
+            Some(PathBuf::from("/beta-parent"))
+        );
+
+        // A tab added by a CLI argument has no saved history and stays empty.
+        let tabs = restore_tab_sessions(
+            &settings,
+            &[dir.clone(), PathBuf::from("/cli-only")],
+            1,
+            &dir,
+        );
+        assert!(!tabs.tabs()[1].history.can_go_back());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_tab_sessions_keeps_distinct_histories_for_duplicate_cwd() {
+        use super::restore_tab_sessions;
+        use crate::settings::{Settings, TabSession};
+
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-dup-cwd-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Two tabs share the exact same cwd but own different histories. A
+        // single `find()` would hand both tabs session[0]'s history; matching
+        // by the saved cwd string through a per-path queue fixes that
+        // (finding 2). The queue also preserves order for duplicate paths.
+        let mut settings = Settings::default();
+        settings.primary_window_mut().tabs = vec![
+            TabSession {
+                cwd: dir.clone(),
+                back: vec![PathBuf::from("/first-parent")],
+                forward: vec![PathBuf::from("/first-forward")],
+            },
+            TabSession {
+                cwd: dir.clone(),
+                back: vec![PathBuf::from("/second-parent")],
+                forward: vec![PathBuf::from("/second-forward")],
+            },
+        ];
+        let saved_tabs = vec![dir.clone(), dir.clone()];
+        let tabs = restore_tab_sessions(&settings, &saved_tabs, 1, &dir);
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs.active_index(), 1);
+
+        // `go_back` pushes `current` onto the forward stack, so assert the
+        // forward entry on a fresh clone of the restored history.
+        let mut first = tabs.tabs()[0].history.clone();
+        assert_eq!(
+            first.go_back(PathBuf::from("/probe")),
+            Some(PathBuf::from("/first-parent"))
+        );
+        let mut first_forward = tabs.tabs()[0].history.clone();
+        assert_eq!(
+            first_forward.go_forward(PathBuf::from("/probe")),
+            Some(PathBuf::from("/first-forward"))
+        );
+        let mut second = tabs.tabs()[1].history.clone();
+        assert_eq!(
+            second.go_back(PathBuf::from("/probe")),
+            Some(PathBuf::from("/second-parent"))
+        );
+        let mut second_forward = tabs.tabs()[1].history.clone();
+        assert_eq!(
+            second_forward.go_forward(PathBuf::from("/probe")),
+            Some(PathBuf::from("/second-forward"))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_session_keeps_numeric_active_with_duplicate_cwd_and_history() {
+        use super::{restore_session, restore_tab_sessions};
+        use crate::settings::{Settings, TabSession};
+
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-active-dup-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let a = dir.join("a");
+        std::fs::create_dir_all(&a).unwrap();
+
+        // Both saved tabs have the same cwd but distinct histories; the saved
+        // active tab is the *second* one. A path-based `position()` resolves to
+        // the first tab and would silently activate the wrong history.
+        let mut settings = Settings::default();
+        settings.primary_window_mut().tabs = vec![
+            TabSession {
+                cwd: a.clone(),
+                back: vec![PathBuf::from("/first-parent")],
+                forward: vec![PathBuf::from("/first-forward")],
+            },
+            TabSession {
+                cwd: a.clone(),
+                back: vec![PathBuf::from("/second-parent")],
+                forward: vec![PathBuf::from("/second-forward")],
+            },
+        ];
+        let saved_tabs = vec![a.clone(), a.clone()];
+
+        let (tabs, start, active) = restore_session(&saved_tabs, 1, None, None, None);
+        assert_eq!(tabs, saved_tabs, "duplicate-cwd tabs are preserved");
+        assert_eq!(start, a);
+        assert_eq!(active, 1, "numeric active index must win over first match");
+
+        let tabs = restore_tab_sessions(&settings, &tabs, active, &start);
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs.active_index(), 1);
+        let mut active_history = tabs.tabs()[tabs.active_index()].history.clone();
+        assert_eq!(
+            active_history.go_back(PathBuf::from("/probe")),
+            Some(PathBuf::from("/second-parent")),
+            "the restored active tab must own the second tab's history"
+        );
+        let mut active_forward = tabs.tabs()[tabs.active_index()].history.clone();
+        assert_eq!(
+            active_forward.go_forward(PathBuf::from("/probe")),
+            Some(PathBuf::from("/second-forward"))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

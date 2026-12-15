@@ -79,3 +79,117 @@ pub(crate) fn terminal_failed_status(error: &std::io::Error, dir: &Path) -> Stri
         display_path(dir)
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palette::{status_color, C_RED};
+    use crate::strings::STATUS_TERMINAL_START_PREFIX;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[test]
+    fn terminal_target_dir_prefers_focused_row_then_cwd() {
+        let cwd = PathBuf::from("/work/project");
+        let base = Entry {
+            name: OsString::from("item"),
+            name_text: "item".to_string(),
+            sort_key: "item".to_string(),
+            path: PathBuf::from("/work/project/item"),
+            is_dir: false,
+            is_file: false,
+            is_symlink: false,
+            size: 0,
+            modified: None,
+        };
+        assert_eq!(terminal_target_dir(None, &cwd), cwd);
+        assert_eq!(
+            terminal_target_dir(Some(&base), &cwd),
+            PathBuf::from("/work/project")
+        );
+        let directory = Entry {
+            is_dir: true,
+            is_file: false,
+            ..base
+        };
+        assert_eq!(
+            terminal_target_dir(Some(&directory), &cwd),
+            PathBuf::from("/work/project/item")
+        );
+    }
+
+    #[test]
+    fn terminal_process_passes_path_only_as_current_dir() {
+        use std::ffi::OsStr;
+        // A hostile-looking directory must never be spliced into argv.
+        let dir = PathBuf::from("/work/project/x'; touch /tmp/pwned #");
+        let argv = vec![
+            "konsole".to_string(),
+            "--title".to_string(),
+            "build".to_string(),
+        ];
+        let command = terminal_process(&argv, &dir).expect("non-empty argv builds a Command");
+        assert_eq!(command.get_program(), "konsole");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            vec![OsStr::new("--title"), OsStr::new("build")]
+        );
+        assert_eq!(command.get_current_dir(), Some(dir.as_path()));
+        let args: String = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(!args.contains("touch"), "path leaked into argv: {args}");
+        // Empty argv is rejected instead of panicking on argv[0].
+        assert!(terminal_process(&[], &dir).is_none());
+    }
+
+    #[test]
+    fn terminal_statuses_report_reason_and_target() {
+        let argv = vec!["konsole".to_string(), "--title".to_string()];
+        let dir = PathBuf::from("/work/project");
+        let disabled = terminal_disabled_status();
+        assert!(disabled.contains("未設定"), "{disabled}");
+        assert!(disabled.contains("terminal_command"), "{disabled}");
+        let started = terminal_started_status(&argv, &dir);
+        assert!(started.contains("konsole --title"), "{started}");
+        assert!(started.contains("/work/project"), "{started}");
+        let error = std::io::Error::new(std::io::ErrorKind::NotFound, "no emulator");
+        let failed = terminal_failed_status(&error, &dir);
+        assert!(failed.contains("no emulator"), "{failed}");
+        assert!(failed.contains("/work/project"), "{failed}");
+        // R03: 文言は strings.rs の定数から組み立てられ、赤に分類される。
+        assert_eq!(
+            failed,
+            format!(
+                "{STATUS_TERMINAL_START_PREFIX}{STATUS_OP_FAILED_SUFFIX}: {error}（/work/project）"
+            ),
+            "{failed}"
+        );
+        assert_eq!(
+            failed,
+            format!("ターミナルを起動できません: {error}（/work/project）")
+        );
+        assert_eq!(status_color(&failed), C_RED, "{failed}");
+    }
+
+    #[test]
+    fn normalize_terminal_command_trims_and_maps_blank_to_none() {
+        assert_eq!(
+            normalize_terminal_command("  konsole --title build  ").as_deref(),
+            Some("konsole --title build")
+        );
+        assert_eq!(
+            normalize_terminal_command("\t konsole \n").as_deref(),
+            Some("konsole")
+        );
+        assert_eq!(normalize_terminal_command(""), None);
+        assert_eq!(normalize_terminal_command("   \t\n "), None);
+        // Non-ASCII commands survive trimming unchanged.
+        assert_eq!(
+            normalize_terminal_command("  端末 --x  ").as_deref(),
+            Some("端末 --x")
+        );
+    }
+}
