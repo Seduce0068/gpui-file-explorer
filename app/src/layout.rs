@@ -87,3 +87,173 @@ pub(crate) fn grid_columns_for_width(content_width: f32) -> usize {
         GRID_CELL_WIDTH_PX + GRID_GAP_PX,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_width_is_shared_by_rendering_and_grid_layout() {
+        // The sidebar is rendered with `px(SIDEBAR_WIDTH_PX)` and the icon grid
+        // is laid out in `viewport - SIDEBAR_WIDTH_PX`. Lock the shared value so
+        // the two sites cannot drift apart again (regression: 214 vs 190).
+        assert_eq!(SIDEBAR_WIDTH_PX, 190.0);
+        let viewport_width = 1000.0f32;
+        let content_width = viewport_width - SIDEBAR_WIDTH_PX;
+        assert_eq!(content_width, 810.0);
+        assert_eq!(grid_columns_for_width(content_width), 6);
+    }
+
+    #[test]
+    fn effective_sidebar_width_is_unchanged_on_wide_viewports() {
+        // NW04: >= 900px must stay byte-identical to the old fixed sidebar.
+        for viewport in [900.0, 1000.0, 1280.0, 1920.0] {
+            assert_eq!(
+                effective_sidebar_width(viewport),
+                SIDEBAR_WIDTH_PX,
+                "viewport {viewport} must keep the full sidebar"
+            );
+        }
+    }
+
+    #[test]
+    fn effective_sidebar_width_collapses_on_narrow_viewports() {
+        // NW04: phone-sized viewports hide the sidebar entirely.
+        for viewport in [0.0, 320.0, 390.0, 519.0, 520.0] {
+            assert_eq!(
+                effective_sidebar_width(viewport),
+                0.0,
+                "viewport {viewport} must collapse the sidebar"
+            );
+        }
+    }
+
+    #[test]
+    fn effective_sidebar_width_interpolates_on_medium_viewports() {
+        // The 520..900 range ramps smoothly from 0 to 190 without snapping.
+        assert!((effective_sidebar_width(800.0) - 140.0).abs() < 0.001);
+        assert!((effective_sidebar_width(710.0) - 95.0).abs() < 0.001);
+        let mut previous = 0.0;
+        for viewport in [520.0, 600.0, 700.0, 800.0, 900.0] {
+            let width = effective_sidebar_width(viewport);
+            assert!(
+                width >= previous,
+                "sidebar width must not shrink as viewport grows"
+            );
+            previous = width;
+        }
+        assert_eq!(previous, SIDEBAR_WIDTH_PX);
+    }
+
+    #[test]
+    fn resolved_sidebar_width_forces_full_width_only_when_toggled() {
+        // AK01: the Ctrl+B override must not change any existing width.
+        for viewport in [320.0, 390.0, 519.0, 520.0, 700.0, 900.0, 1280.0] {
+            assert_eq!(
+                resolved_sidebar_width(viewport, false),
+                effective_sidebar_width(viewport),
+                "viewport {viewport} without the toggle must be unchanged"
+            );
+        }
+        // Narrow viewports are the regression: collapsed by default, full 190px
+        // when forced open so sidebar rows stay legible.
+        assert_eq!(resolved_sidebar_width(390.0, false), 0.0);
+        assert_eq!(resolved_sidebar_width(390.0, true), SIDEBAR_WIDTH_PX);
+        assert_eq!(resolved_sidebar_width(390.0, true), 190.0);
+        // Wide viewports are already full width, with or without the toggle.
+        assert_eq!(resolved_sidebar_width(1280.0, false), SIDEBAR_WIDTH_PX);
+        assert_eq!(resolved_sidebar_width(1280.0, true), SIDEBAR_WIDTH_PX);
+        // A medium viewport also snaps to the full width when forced open.
+        assert_eq!(resolved_sidebar_width(710.0, true), SIDEBAR_WIDTH_PX);
+    }
+
+    #[test]
+    fn resolved_sidebar_width_keeps_grid_and_sidebar_in_agreement() {
+        // The same resolved value feeds both the sidebar render and the icon
+        // grid; on a forced-open phone viewport the grid must lose the sidebar
+        // width instead of drawing behind it.
+        let viewport = 390.0;
+        assert_eq!(effective_sidebar_width(viewport), 0.0);
+        assert_eq!(resolved_sidebar_width(viewport, true), SIDEBAR_WIDTH_PX);
+        assert_eq!(
+            grid_columns_for_viewport(viewport, resolved_sidebar_width(viewport, true)),
+            grid_columns_for_width(viewport - SIDEBAR_WIDTH_PX)
+        );
+    }
+
+    #[test]
+    fn effective_dialog_width_stays_within_viewport_and_above_minimum() {
+        // NW04: every dialog width must fit its viewport with margin and never
+        // fall below the 280px usability floor.
+        for viewport in [390.0, 800.0, 1280.0] {
+            for requested in [480.0, 560.0, 720.0, 760.0, 820.0] {
+                let width = effective_dialog_width(requested, viewport);
+                assert!(
+                    width <= viewport,
+                    "requested {requested} @ {viewport} overflows"
+                );
+                assert!(
+                    width >= 280.0,
+                    "requested {requested} @ {viewport} is too small"
+                );
+            }
+        }
+        // Wide viewports keep the requested width exactly (old behaviour).
+        assert_eq!(effective_dialog_width(820.0, 1280.0), 820.0);
+        // Narrow viewports clamp to viewport - 32px and respect the floor.
+        assert_eq!(effective_dialog_width(820.0, 390.0), 358.0);
+        assert_eq!(effective_dialog_width(480.0, 300.0), 280.0);
+    }
+
+    #[test]
+    fn grid_columns_for_viewport_subtracts_the_effective_sidebar() {
+        // Wide: identical to the previous `viewport - SIDEBAR_WIDTH_PX` path.
+        for viewport in [900.0, 1280.0] {
+            let sidebar = effective_sidebar_width(viewport);
+            assert_eq!(
+                grid_columns_for_viewport(viewport, sidebar),
+                grid_columns_for_width(viewport - SIDEBAR_WIDTH_PX)
+            );
+        }
+        // Medium: the interpolated sidebar is the one actually subtracted.
+        assert_eq!(
+            grid_columns_for_viewport(800.0, effective_sidebar_width(800.0)),
+            grid_columns_for_width(800.0 - 140.0)
+        );
+        // Narrow: with the sidebar collapsed the full viewport feeds the grid.
+        assert_eq!(
+            grid_columns_for_viewport(390.0, effective_sidebar_width(390.0)),
+            grid_columns_for_width(390.0)
+        );
+        assert!(
+            grid_columns_for_viewport(1280.0, effective_sidebar_width(1280.0))
+                >= grid_columns_for_viewport(390.0, effective_sidebar_width(390.0))
+        );
+    }
+
+    #[test]
+    fn grid_columns_budget_padding_and_gaps_within_viewport() {
+        // U-17: each `grid_row` costs `.px_3()` (24px horizontal) plus
+        // `.gap_2()` (8px × (n-1)) on top of the 108px cells. The computed
+        // column count must fit the entire row inside the content area.
+        for viewport_width in [800.0, 1000.0, 1100.0, 1280.0, 1920.0] {
+            let content_width = viewport_width - SIDEBAR_WIDTH_PX;
+            let columns = grid_columns_for_width(content_width);
+            let required = GRID_ROW_PADDING_PX
+                + columns as f32 * GRID_CELL_WIDTH_PX
+                + columns.saturating_sub(1) as f32 * GRID_GAP_PX;
+            assert!(
+                required <= content_width,
+                "viewport {viewport_width}: {columns} columns need {required}px > {content_width}px"
+            );
+        }
+        // Default 1100x728 window: plain division gave 8 columns (944px needed
+        // for 910px of content); the padded calculation must drop to 7.
+        let content_width = 1100.0 - SIDEBAR_WIDTH_PX;
+        assert_eq!(grid_columns_for_width(content_width), 7);
+        assert_eq!(
+            GRID_ROW_PADDING_PX + 7.0 * GRID_CELL_WIDTH_PX + 6.0 * GRID_GAP_PX,
+            828.0
+        );
+    }
+}

@@ -204,6 +204,7 @@ mod tests {
         STATUS_CANCEL_HINT, STATUS_SKIP_REASON_MISSING, STATUS_SKIP_REASON_SAME_DIRECTORY,
         STATUS_SKIP_REASON_SPECIAL, STATUS_TRANSFER_VERIFY_SUFFIX,
     };
+    use crate::tests::f618_temp_dir;
 
     #[test]
     fn summarize_op_reports_files_dirs_and_skips() {
@@ -347,5 +348,102 @@ mod tests {
         assert!(should_forward_progress(true, 100, 0, PROGRESS_THROTTLE));
         assert!(!should_forward_progress(true, 100, 100, PROGRESS_THROTTLE));
         assert!(!should_forward_progress(true, 50, 100, PROGRESS_THROTTLE));
+    }
+
+    #[test]
+    fn source_presence_only_treats_not_found_as_missing() {
+        let missing: std::io::Result<std::fs::Metadata> =
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let denied: std::io::Result<std::fs::Metadata> =
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        let other: std::io::Result<std::fs::Metadata> = Err(std::io::Error::other("broken"));
+        assert_eq!(source_presence(&missing), SourcePresence::Missing);
+        assert_eq!(source_presence(&denied), SourcePresence::Unreadable);
+        assert_eq!(source_presence(&other), SourcePresence::Unreadable);
+
+        let dir = f618_temp_dir("presence");
+        assert_eq!(
+            source_presence(&std::fs::metadata(&dir)),
+            SourcePresence::Present
+        );
+        assert_eq!(
+            classify_source_path(&dir.join("does-not-exist")),
+            SourcePresence::Missing
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drop_destination_rejection_accepts_unreadable_paths() {
+        let missing: std::io::Result<std::fs::Metadata> =
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let denied: std::io::Result<std::fs::Metadata> =
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(reject_drop_destination(missing));
+        assert!(!reject_drop_destination(denied));
+
+        let dir = f618_temp_dir("drop-dest");
+        let file = dir.join("file.txt");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(!reject_drop_destination(std::fs::metadata(&dir)));
+        assert!(reject_drop_destination(std::fs::metadata(&file)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permission_denied_source_is_not_misclassified_as_missing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = f618_temp_dir("eacces");
+        let locked = dir.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        let hidden = locked.join("file.txt");
+        std::fs::write(&hidden, b"x").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let presence = classify_source_path(&hidden);
+        let destination_rejected = reject_drop_destination(std::fs::metadata(&hidden));
+        // Restore permissions before asserting so a failure does not leave an
+        // undeletable temporary directory behind.
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        if presence == SourcePresence::Present {
+            // A privileged test runner can stat through mode 000; the guard is
+            // not observable there, so only verify the pure classification.
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert_eq!(presence, SourcePresence::Unreadable);
+        assert!(
+            !destination_rejected,
+            "EACCES must not be reported as a missing drop destination"
+        );
+        assert!(!clipboard_all_sources_missing(0, 1, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_present_sees_broken_symlinks() {
+        use super::path_present;
+
+        let dir = f618_temp_dir("present");
+        let missing = dir.join("missing");
+        assert!(!missing.exists());
+        assert!(!path_present(&missing));
+
+        let file = dir.join("file.txt");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(path_present(&file));
+
+        let link = dir.join("broken-link");
+        std::os::unix::fs::symlink(dir.join("no-such-target"), &link).unwrap();
+        assert!(!link.exists(), "a dangling link fails Path::exists");
+        assert!(
+            path_present(&link),
+            "the link entry itself still exists and must be undoable/revealable"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

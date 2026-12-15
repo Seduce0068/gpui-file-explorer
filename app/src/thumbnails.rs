@@ -170,3 +170,237 @@ pub(crate) fn thumbnail_eligible(show_thumbnails: bool, view: ViewSource, entry:
         && entry.size <= preview::MAX_IMAGE_BYTES
         && preview::is_thumbnailable(&entry.name_text, entry.is_symlink, entry.is_file)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Entry;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[test]
+    fn thumbnail_eligible_applies_every_guard_consistently() {
+        // AK05: one table drives both row renderers through the shared helper.
+        use super::ViewSource;
+
+        // BC02/#45: `is_file` is cached on the entry at construction, so the
+        // helper passes the flag the scan would have recorded for each path
+        // (true for the real regular file, false for the socket).
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-thumbnail-guard-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("photo.png");
+        std::fs::write(&real, b"png").unwrap();
+        let entry = |name: &str,
+                     path: PathBuf,
+                     is_dir: bool,
+                     is_symlink: bool,
+                     is_file: bool,
+                     size: u64| Entry {
+            name: OsString::from(name),
+            name_text: name.to_string(),
+            sort_key: name.to_lowercase(),
+            path,
+            is_dir,
+            is_file,
+            is_symlink,
+            size,
+            modified: None,
+        };
+        let normal = entry("photo.png", real.clone(), false, false, true, 1024);
+        let directory = entry("photo.png", dir.clone(), true, false, false, 1024);
+        let oversize = entry(
+            "photo.png",
+            real.clone(),
+            false,
+            false,
+            true,
+            crate::preview::MAX_IMAGE_BYTES + 1,
+        );
+        let symlink = entry("photo.png", real.clone(), false, true, true, 1024);
+        let unknown_ext = entry("notes.txt", real.clone(), false, false, true, 1024);
+
+        let cases = [
+            ("settings off", false, ViewSource::Directory, &normal, false),
+            ("trash view", true, ViewSource::Trash, &normal, false),
+            ("directory", true, ViewSource::Directory, &directory, false),
+            ("oversize", true, ViewSource::Directory, &oversize, false),
+            ("symlink", true, ViewSource::Directory, &symlink, false),
+            (
+                "non-image name",
+                true,
+                ViewSource::Directory,
+                &unknown_ext,
+                false,
+            ),
+            ("normal image", true, ViewSource::Directory, &normal, true),
+            ("search view image", true, ViewSource::Search, &normal, true),
+        ];
+        for (label, show_thumbnails, view, item, expected) in cases {
+            assert_eq!(
+                thumbnail_eligible(show_thumbnails, view, item),
+                expected,
+                "case: {label}"
+            );
+        }
+        // Exactly at the limit is still eligible; the guard is `<=`.
+        let at_limit = entry(
+            "photo.png",
+            real.clone(),
+            false,
+            false,
+            true,
+            crate::preview::MAX_IMAGE_BYTES,
+        );
+        assert!(thumbnail_eligible(true, ViewSource::Directory, &at_limit));
+
+        #[cfg(unix)]
+        {
+            // BC02: a zero-byte socket with an image extension must not pass.
+            let socket_path = dir.join("socket.png");
+            let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+            let socket_entry = entry("socket.png", socket_path, false, false, false, 0);
+            assert!(!thumbnail_eligible(
+                true,
+                ViewSource::Directory,
+                &socket_entry
+            ));
+            drop(listener);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thumbnail_key_tracks_the_cached_file_version() {
+        use super::thumbnail_key;
+        let make = |size: u64| Entry {
+            name: OsString::from("photo.png"),
+            name_text: "photo.png".to_owned(),
+            sort_key: "photo.png".to_owned(),
+            path: PathBuf::from("/tmp/photo.png"),
+            is_dir: false,
+            is_file: true,
+            is_symlink: false,
+            size,
+            modified: Some(SystemTime::UNIX_EPOCH),
+        };
+        let mut a = make(1024);
+        let b = make(1024);
+        assert_eq!(thumbnail_key(&a), thumbnail_key(&b));
+        a.size += 1;
+        assert_ne!(thumbnail_key(&a), thumbnail_key(&b));
+    }
+
+    #[test]
+    fn thumbnail_cache_evicts_only_the_least_recently_used_entry() {
+        use super::{
+            thumbnail_cache_insert_bounded, thumbnail_failed_insert_bounded, thumbnail_order_touch,
+            ThumbnailKey, MAX_THUMBNAIL_FAILED_ENTRIES,
+        };
+        let key = |name: &str| ThumbnailKey {
+            path: PathBuf::from(format!("/tmp/{name}.png")),
+            size: 1,
+            modified: None,
+        };
+        let mut cache: std::collections::HashMap<ThumbnailKey, u32> =
+            std::collections::HashMap::new();
+        let mut order: std::collections::VecDeque<ThumbnailKey> = std::collections::VecDeque::new();
+        assert!(thumbnail_cache_insert_bounded(&mut cache, &mut order, key("a"), 1, 2).is_empty());
+        assert!(thumbnail_cache_insert_bounded(&mut cache, &mut order, key("b"), 2, 2).is_empty());
+        // A hit promotes `a`, so inserting `c` evicts only `b` (no full drain).
+        thumbnail_order_touch(&mut order, &key("a"));
+        let displaced = thumbnail_cache_insert_bounded(&mut cache, &mut order, key("c"), 3, 2);
+        assert_eq!(displaced, vec![2]);
+        assert_eq!(cache.len(), 2);
+        assert!(cache.contains_key(&key("a")) && cache.contains_key(&key("c")));
+        assert!(!cache.contains_key(&key("b")));
+        // Replacing a key reports the superseded value for asset release.
+        let displaced = thumbnail_cache_insert_bounded(&mut cache, &mut order, key("a"), 10, 2);
+        assert_eq!(displaced, vec![1]);
+
+        let mut failed: std::collections::HashSet<ThumbnailKey> = std::collections::HashSet::new();
+        let mut failed_order: std::collections::VecDeque<ThumbnailKey> =
+            std::collections::VecDeque::new();
+        for index in 0..MAX_THUMBNAIL_FAILED_ENTRIES + 1 {
+            thumbnail_failed_insert_bounded(
+                &mut failed,
+                &mut failed_order,
+                ThumbnailKey {
+                    path: PathBuf::from(format!("/tmp/f{index}.png")),
+                    size: 1,
+                    modified: None,
+                },
+                MAX_THUMBNAIL_FAILED_ENTRIES,
+            );
+        }
+        assert_eq!(failed.len(), MAX_THUMBNAIL_FAILED_ENTRIES);
+        assert!(!failed.contains(&ThumbnailKey {
+            path: PathBuf::from("/tmp/f0.png"),
+            size: 1,
+            modified: None,
+        }));
+    }
+
+    #[test]
+    fn thumbnail_slot_cap_limits_concurrent_loads_and_releases_on_drop() {
+        let inflight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut guards = Vec::new();
+        for _ in 0..MAX_CONCURRENT_THUMBNAIL_LOADS {
+            assert!(try_acquire_thumbnail_slot(
+                &inflight,
+                MAX_CONCURRENT_THUMBNAIL_LOADS
+            ));
+            guards.push(ThumbnailSlotGuard(inflight.clone()));
+        }
+        // Further loads are rejected while all slots are busy.
+        assert!(!try_acquire_thumbnail_slot(
+            &inflight,
+            MAX_CONCURRENT_THUMBNAIL_LOADS
+        ));
+        assert_eq!(
+            inflight.load(std::sync::atomic::Ordering::Acquire),
+            MAX_CONCURRENT_THUMBNAIL_LOADS
+        );
+        // Dropping one guard frees one slot.
+        guards.pop();
+        assert_eq!(
+            inflight.load(std::sync::atomic::Ordering::Acquire),
+            MAX_CONCURRENT_THUMBNAIL_LOADS - 1
+        );
+        assert!(try_acquire_thumbnail_slot(
+            &inflight,
+            MAX_CONCURRENT_THUMBNAIL_LOADS
+        ));
+        guards.push(ThumbnailSlotGuard(inflight.clone()));
+        drop(guards);
+        assert_eq!(inflight.load(std::sync::atomic::Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn thumbnail_completion_action_notifies_on_generation_mismatch_when_enabled() {
+        use super::{thumbnail_completion_action, ThumbnailCompletionAction};
+        assert_eq!(
+            thumbnail_completion_action(5, 5, true),
+            ThumbnailCompletionAction::ApplyAndNotify
+        );
+        // After a directory switch (generation bumped) with thumbnails still
+        // enabled, releasing a worker slot must still schedule a redraw so
+        // waiting new-directory rows can acquire the freed slot.
+        assert_eq!(
+            thumbnail_completion_action(5, 6, true),
+            ThumbnailCompletionAction::DiscardAndNotify
+        );
+        // When thumbnails were disabled, stale tasks discard silently.
+        assert_eq!(
+            thumbnail_completion_action(5, 6, false),
+            ThumbnailCompletionAction::DiscardSilent
+        );
+    }
+}
