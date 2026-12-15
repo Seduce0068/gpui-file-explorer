@@ -3504,14 +3504,18 @@ mod tests {
 
         // The undo/redo/rename "…しています" statuses in main.rs must build on
         // that constant, not repeat the literal inline.
-        let source = include_str!("main.rs");
+        let sources = [
+            include_str!("main.rs"),
+            include_str!("dialog_controllers.rs"),
+        ];
         for (phrase, expected_sites) in [
             ("元に戻しています", 2),
             ("やり直しています", 2),
             ("名前を変更しています", 1),
         ] {
-            let sites: Vec<&str> = source
-                .lines()
+            let sites: Vec<&str> = sources
+                .iter()
+                .flat_map(|source| source.lines())
                 .filter(|line| line.contains(phrase) && line.contains("self.status"))
                 .collect();
             assert_eq!(sites.len(), expected_sites, "sites for {phrase}");
@@ -4067,11 +4071,14 @@ mod tests {
             "the literal must appear only in its constant definition"
         );
         let main_source = include_str!("main.rs");
-        assert!(
-            !main_source.contains(&format!("\"{literal}\"")),
-            "main.rs must route through STATUS_TERMINAL_COMMAND_DISABLED"
-        );
-        assert!(main_source.contains("STATUS_TERMINAL_COMMAND_DISABLED"));
+        let dialog_controllers_source = include_str!("dialog_controllers.rs");
+        for src in [main_source, dialog_controllers_source] {
+            assert!(
+                !src.contains(&format!("\"{literal}\"")),
+                "terminal command paths must route through STATUS_TERMINAL_COMMAND_DISABLED"
+            );
+        }
+        assert!(dialog_controllers_source.contains("STATUS_TERMINAL_COMMAND_DISABLED"));
     }
 
     #[test]
@@ -4096,6 +4103,7 @@ mod tests {
             );
         }
         let main_source = include_str!("main.rs");
+        let dialog_controllers_source = include_str!("dialog_controllers.rs");
         let settings_status_source = include_str!("settings_status.rs");
         for name in [
             "STATUS_KEYMAP_FORMAT_INVALID",
@@ -4104,11 +4112,17 @@ mod tests {
             "STATUS_KEYMAP_INVALID_PREFIX",
         ] {
             assert!(
-                main_source.contains(name) || settings_status_source.contains(name),
-                "{name} must be used in main.rs or settings_status.rs"
+                main_source.contains(name)
+                    || dialog_controllers_source.contains(name)
+                    || settings_status_source.contains(name),
+                "{name} must be used in main.rs, dialog_controllers.rs, or settings_status.rs"
             );
         }
-        for src in [main_source, settings_status_source] {
+        for src in [
+            main_source,
+            dialog_controllers_source,
+            settings_status_source,
+        ] {
             for literal in [
                 STATUS_KEYMAP_FORMAT_INVALID,
                 STATUS_KEYMAP_LIMIT_PREFIX,
@@ -4158,17 +4172,17 @@ mod tests {
         assert_eq!(new_tab, "このファイルは新しいタブで開けません");
         // 回帰防止: main.rs にインライン字面が戻っていないことを確認する。
         let source = include_str!("main.rs");
-        for literal in [
-            STATUS_TRASH_NO_TERMINAL_PREFIX,
-            STATUS_FILE_NO_NEW_TAB_PREFIX,
-        ] {
-            assert!(
-                !source.contains(literal),
-                "inline refusal prefix: {literal}"
-            );
+        let dialog_controllers_source = include_str!("dialog_controllers.rs");
+        for src in [source, dialog_controllers_source] {
+            for literal in [
+                STATUS_TRASH_NO_TERMINAL_PREFIX,
+                STATUS_FILE_NO_NEW_TAB_PREFIX,
+            ] {
+                assert!(!src.contains(literal), "inline refusal prefix: {literal}");
+            }
         }
         assert!(source.contains("STATUS_TRASH_NO_TERMINAL_PREFIX"));
-        assert!(source.contains("STATUS_FILE_NO_NEW_TAB_PREFIX"));
+        assert!(dialog_controllers_source.contains("STATUS_FILE_NO_NEW_TAB_PREFIX"));
     }
 
     #[test]
@@ -4278,6 +4292,7 @@ mod tests {
         // AQ06: 残っていた 3 箇所のインライン文言を定数へ集約したので、
         // 呼び出し側のソースにリテラルが戻っていないことを include_str! で固定する。
         let main_source = include_str!("main.rs");
+        let dialog_controllers_source = include_str!("dialog_controllers.rs");
         for (name, literal) in [
             ("STATUS_RENAME_SAVED_PREFIX", STATUS_RENAME_SAVED_PREFIX),
             (
@@ -4285,15 +4300,20 @@ mod tests {
                 STATUS_FOLDER_CREATED_ELSEWHERE_HINT,
             ),
         ] {
-            assert!(main_source.contains(name), "{name} must be used in main.rs");
             assert!(
-                !main_source.contains(literal),
-                "inline literal for {name} must not reappear in main.rs"
+                main_source.contains(name) || dialog_controllers_source.contains(name),
+                "{name} must be used in main.rs or dialog_controllers.rs"
             );
-            assert!(
-                !main_source.contains(&format!("const {name}")),
-                "{name} must not be redefined locally in main.rs"
-            );
+            for src in [main_source, dialog_controllers_source] {
+                assert!(
+                    !src.contains(literal),
+                    "inline literal for {name} must not reappear"
+                );
+                assert!(
+                    !src.contains(&format!("const {name}")),
+                    "{name} must not be redefined locally"
+                );
+            }
         }
         let settings_ui = include_str!("settings_ui.rs");
         assert!(
@@ -4527,6 +4547,7 @@ mod preview_safety_source_guard_tests {
     #[test]
     fn preview_image_assets_are_released_on_every_replacement_path() {
         let main_source = include_str!("main.rs");
+        let dialog_controllers_source = include_str!("dialog_controllers.rs");
         let modals_source = include_str!("modals.rs");
         let definition_and_calls = main_source.matches("release_preview_image_asset(").count()
             + modals_source
@@ -4548,22 +4569,22 @@ mod preview_safety_source_guard_tests {
                 && set_modal.contains("release_preview_image_asset("),
             "set_active_modal must release preview image assets when replacing or closing a preview"
         );
-        let open_preview = main_source
+        let open_preview = dialog_controllers_source
             .split("fn open_preview(")
             .nth(1)
-            .expect("main.rs must define open_preview")
-            .split("\n    fn ")
+            .expect("dialog_controllers.rs must define open_preview")
+            .split("\n    pub(super) fn ")
             .next()
             .expect("open_preview must terminate");
         assert!(
             open_preview.contains("self.set_active_modal("),
             "open_preview must route through set_active_modal to release the previous preview"
         );
-        let close_preview = main_source
+        let close_preview = dialog_controllers_source
             .split("fn close_preview(")
             .nth(1)
-            .expect("main.rs must define close_preview")
-            .split("\n    fn ")
+            .expect("dialog_controllers.rs must define close_preview")
+            .split("\n    pub(super) fn ")
             .next()
             .expect("close_preview must terminate");
         assert!(
@@ -4571,11 +4592,15 @@ mod preview_safety_source_guard_tests {
             "close_preview must route through close_modal_if/set_active_modal to release assets"
         );
         assert!(
-            main_source.contains("preview.image_asset = new_asset;"),
+            dialog_controllers_source.contains("preview.image_asset = new_asset;"),
             "a new image must replace the previously held Arc<Image>"
         );
         assert!(
-            main_source.matches("remove_asset(cx)").count() >= 2,
+            main_source.matches("remove_asset(cx)").count()
+                + dialog_controllers_source
+                    .matches("remove_asset(cx)")
+                    .count()
+                >= 2,
             "GPUI assets must be removed on replacement and on close"
         );
         assert!(
