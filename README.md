@@ -106,14 +106,14 @@ fmt / clippy は同ワークフローが `rustfmt` / `clippy` コンポーネン
 | [pwa/](pwa/) | iOS / Android 共通の 1 画面 PWA。core wasm API 経由の一覧・検索は受入達成（実ファイル走査は Phase 2） |
 | [android/](android/) | Compose 1 画面ビューアの scaffold。SDK/JDK 不在のためビルド未検証 |
 | [DESIGN.md](DESIGN.md) | 設計書。機能マトリクス P0〜P3、ASCII ワイヤーフレーム、型契約、watch→debounce→reconcile 状態機械、trash-first 安全則、AGPL 運用、受入条件 AC-1〜AC-13、ADR 12 件（変更履歴は DESIGN.md 末尾を参照） |
-| [docs/adr/](docs/adr/) | [ADR 索引](docs/adr/index.md): 新要件の個別 ADR 5 件。モバイルのみ **approved（2026-11-23 承認）**、他4件は **draft・未承認**。DESIGN.md の ADR-001〜012 とは別系列 |
+| [docs/adr/](docs/adr/) | [ADR 索引](docs/adr/index.md): 新要件の個別 ADR 5 件。モバイルと Windows ネイティブ API 戦略の2件が **approved**、他3件は **draft・未承認**。DESIGN.md の ADR-001〜012 とは別系列 |
 | [RESEARCH.md](RESEARCH.md) | 調査レポート。要点 12 項目 / 推奨スタック / クロスプラットフォームの罠 / MVP 計画 / PoC 検証結果 |
 | [poc/](poc/) | スタック検証用の最小 PoC（`gpui-kit` のみ、実機でビルド・起動確認済み） |
 | [notes/](notes/) | 一次調査ノート（GPUI API 棚卸し・エコシステム・OS/FS 差分）と独立検証レポート |
 | [scripts/dev-setup.sh](scripts/dev-setup.sh) | `libxkbcommon-x11` 開発ファイル欠如時のローカル symlink 作成（システム変更なし） |
 | [scripts/setup-e2e-input.sh](scripts/setup-e2e-input.sh) | E2E 入力ツール（`wtype` / `xdotool` / `ydotool`）を sudo なしでユーザー空間へ導入 |
 | [packaging/linux/](packaging/linux/) | Linux DEB ビルド（`build-deb.sh`、`.desktop`、hicolor アイコン）。root 不要・ホストへインストールしない |
-| [.github/workflows/ci.yml](.github/workflows/ci.yml) | 個人リポジトリ共通の Rust ゲート（`Seduce0068/workflows@v1`）へ委譲。`app/` に加え `extra_gates` で workspace member の `core/` / `win32/` / `poc/` とクロスターゲット（wasm32 / windows-gnu）の `cargo check` を検証 |
+| [.github/workflows/ci.yml](.github/workflows/ci.yml) | 個人リポジトリ共通の Rust ゲート（`Seduce0068/workflows` の rust-gates をコミット SHA で pin）へ委譲。`app/` に加え `extra_gates` で release build/test、core の check と wasm32 check、win32 の check/test/clippy、poc の fmt/check/test/clippy、`gfe-win32` の `-D clippy::undocumented_unsafe_blocks` clippy を含む |
 
 > `notes/` は元の開発ワークスペース（`work/gpui-file-explorer/`）で作成した調査記録です。
 > 一部に `work/gpui-file-explorer/...` や `security-review/Argus`（リポジトリ外）への参照が残っています。
@@ -371,7 +371,7 @@ bash scripts/check.sh --poc        # poc/ に加え、workspace member の core 
 ### OFFLINE / headless 検証
 
 headless 環境では `scripts/check.sh --fast` で cargo audit / vet と deny の
-advisories（RustSec DB 依存）を省略可能。GUI 検証は
+advisories（RustSec DB 依存）に加え、`--no-release` を暗黙に含むため release build/test も省略可能。GUI 検証は
 `DISPLAY=:1 WAYLAND_DISPLAY=wayland-0` + spectacle + kdotool で
 スクリーンショット取得可（実キー入力は KWin ポータル制約で未検証）。
 
