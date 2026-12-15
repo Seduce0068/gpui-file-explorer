@@ -40,6 +40,7 @@ mod search;
 mod search_controller;
 mod search_summary;
 mod settings;
+mod settings_controller;
 mod settings_nav;
 mod settings_status;
 mod settings_ui;
@@ -105,11 +106,10 @@ use crate::search_summary::SEARCH_GLOBAL_CAP;
 use crate::settings::{resolve_theme, Settings, ViewLayout, WindowBoundsState};
 #[cfg(test)]
 use crate::settings_nav::settings_sort_next;
-use crate::settings_nav::{clear_dialog_error, settings_tab_step};
+#[cfg(test)]
+use crate::settings_status::{keymap_limit_status, settings_validation_status};
 use crate::settings_status::{
-    keymap_limit_status, settings_change_affects_list, settings_discard_status,
-    settings_read_only_status, settings_validation_status, settings_write_needs_rollback,
-    settings_write_status, startup_save_failure_status, theme_choice_label,
+    settings_read_only_status, settings_write_status, startup_save_failure_status,
 };
 #[cfg(test)]
 use crate::settings_status::{
@@ -145,7 +145,7 @@ use crate::view_routing::{search_view_action_allowed, search_view_key_allowed};
 use crate::watcher::{DirWatcher, FsEvent};
 use gfe_core::model::{
     clamp_index, display_path, fingerprint, grid_row_count, parent_dir, read_entries, Entry,
-    Selection, SortKey,
+    Selection,
 };
 use gfe_core::ops::CancelFlag;
 use gfe_core::search::{SearchKind, SearchMode, SearchScope};
@@ -214,16 +214,16 @@ impl RowDragPaths {
 }
 
 use crate::strings::{
-    EMPTY_AREA_MENU_NEW_FOLDER, EMPTY_AREA_MENU_RELOAD, KEYMAP_FORMAT_HINT, PARENT_FOLDER_LABEL,
+    EMPTY_AREA_MENU_NEW_FOLDER, EMPTY_AREA_MENU_RELOAD, PARENT_FOLDER_LABEL,
     STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_CANNOT_OPEN_SUFFIX, STATUS_ERROR_PREFIX,
-    STATUS_INVALID_CLI_DIR, STATUS_KEYMAP_INVALID_PREFIX, STATUS_REVEALED_PREFIX,
-    STATUS_SETTINGS_SAVED, STATUS_TERMINAL_COMMAND_INVALID, STATUS_THEME_CHANGED_PREFIX,
-    STATUS_TRASH_LOADING, STATUS_TRASH_NO_TERMINAL_PREFIX,
+    STATUS_INVALID_CLI_DIR, STATUS_REVEALED_PREFIX, STATUS_TRASH_LOADING,
+    STATUS_TRASH_NO_TERMINAL_PREFIX,
 };
 #[cfg(test)]
 use crate::strings::{
-    ERR_FOLDER_CREATE, STATUS_FOLDER_CREATING, STATUS_REDO_FAILED, STATUS_RESCAN_FAILED,
-    STATUS_SETTINGS_SAVE_CHANGED_ON_DISK, STATUS_UNDO_FAILED,
+    ERR_FOLDER_CREATE, KEYMAP_FORMAT_HINT, STATUS_FOLDER_CREATING, STATUS_KEYMAP_INVALID_PREFIX,
+    STATUS_REDO_FAILED, STATUS_RESCAN_FAILED, STATUS_SETTINGS_SAVE_CHANGED_ON_DISK,
+    STATUS_TERMINAL_COMMAND_INVALID, STATUS_UNDO_FAILED,
 };
 
 use modals::*;
@@ -2060,394 +2060,7 @@ impl Render for Explorer {
     }
 }
 
-// ---------------------------------------------------------- settings overlay
-
-use crate::settings_ui::{SettingsUiAction, SettingsUiHost, SettingsUiState};
-
-impl Explorer {
-    /// Step the settings overlay's active page by `delta`, wrapping around.
-    ///
-    /// Delegates to the same `SettingsUiAction::Tab` handler as the `TabBar`
-    /// click, so `select_tab`, stale-error clearing and `cx.notify()` all stay
-    /// in one place and the segmented control follows the rendered page (G08).
-    fn cycle_settings_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(tab) = self.settings_ui().map(|state| state.tab) else {
-            return;
-        };
-        self.on_settings_action(SettingsUiAction::Tab(settings_tab_step(tab, delta)), cx);
-    }
-
-    /// Dismiss the preferences overlay with Esc or a backdrop click.
-    ///
-    /// Both routes bypass the footer's explicit `保存せず閉じる` label, so an
-    /// edited form must say out loud that its changes were dropped (H03). The
-    /// footer Cancel button keeps its own warning and still calls the plain
-    /// `SettingsUiAction::Cancel` handler.
-    fn dismiss_settings_ui(&mut self, cx: &mut Context<Self>) {
-        if let Some(status) =
-            settings_discard_status(self.settings_ui().is_some_and(|state| state.dirty))
-        {
-            self.status = status.to_string();
-        }
-        self.on_settings_action(SettingsUiAction::Cancel, cx);
-    }
-
-    /// Ctrl+,: build the preferences overlay from the persisted settings and
-    /// subscribe to its search box so typing re-renders the filtered rows.
-    fn open_settings_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_ui().is_some() {
-            return;
-        }
-        // A restore queued by a dialog that just closed must not fire later and
-        // pull focus off the settings search box (F03). Closing this overlay
-        // queues a fresh restore via `SettingsUiAction::Cancel`.
-        self.focus_list_on_next_render = false;
-        let keymap = self
-            .settings
-            .keymap
-            .iter()
-            .map(|(action, chord)| format!("{action}={chord};"))
-            .collect::<String>();
-        let mut state = SettingsUiState::with_initial_values(
-            window,
-            cx,
-            &self.settings.terminal_command,
-            &keymap,
-        );
-        // AJ07/AJ09: let the dialog show its read-only footer and disable Save
-        // instead of silently accepting edits that `Settings::save` will no-op.
-        state.set_read_only(self.settings.ui_is_read_only());
-        let theme_choice = match self.settings.theme_choice {
-            crate::settings::ThemeChoice::Dark => "dark",
-            crate::settings::ThemeChoice::Light => "light",
-            crate::settings::ThemeChoice::System => "system",
-        };
-        state.set_theme_choice(theme_choice);
-        state.set_view_choice(if self.settings.view == ViewLayout::Icons {
-            "icons"
-        } else {
-            "details"
-        });
-        let sort_choice = match self.settings.sort.key {
-            SortKey::Name => "name",
-            SortKey::Kind => "kind",
-            SortKey::Size => "size",
-            SortKey::Modified => "modified",
-        };
-        state.set_sort_choice(sort_choice);
-        state.set_column_prefs(self.settings.column_prefs.clone());
-        state.set_show_hidden(self.settings.show_hidden);
-        state.set_show_thumbnails(self.settings.show_thumbnails);
-        state.observe_inputs(cx);
-        // `observe_inputs` only watches the search box. The text editors never
-        // emit `SetTerminal`/`SetKeymap`, so watch their `Change` events here to
-        // keep the dirty flag (and the footer text) honest.
-        for input in [state.terminal_input.clone(), state.keymap_input.clone()] {
-            let subscription = cx.subscribe(&input, |this, _input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let mut had_error = false;
-                    if let Some(state) = this.settings_ui_mut() {
-                        state.dirty = true;
-                        had_error = clear_dialog_error(&mut state.error);
-                    }
-                    if had_error {
-                        // Save mirrors the validation error into the status bar;
-                        // drop that stale message once the input is corrected.
-                        this.status.clear();
-                    }
-                    cx.notify();
-                }
-            });
-            state.subscriptions.push(subscription);
-        }
-        // The global key guard swallows keys while the overlay is open, so the
-        // card must own focus. The search box is present on every tab and has
-        // no default value, making it the safest representative input.
-        let focus = state.search_input.read(cx).focus_handle(cx).clone();
-        focus.focus(window, cx);
-        self.set_active_modal(Some(ActiveModal::SettingsUi(Box::new(state))), cx);
-        cx.notify();
-    }
-}
-
-impl SettingsUiHost for Explorer {
-    fn on_settings_action(&mut self, action: SettingsUiAction, cx: &mut Context<Self>) {
-        match action {
-            SettingsUiAction::None => {}
-            SettingsUiAction::Tab(tab) => {
-                let had_error = if let Some(state) = self.settings_ui_mut() {
-                    state.select_tab(tab);
-                    Some(clear_dialog_error(&mut state.error))
-                } else {
-                    None
-                };
-                if let Some(had_error) = had_error {
-                    if had_error {
-                        // An error raised on another tab no longer applies to
-                        // the newly selected page (or its status-bar copy).
-                        self.status.clear();
-                    }
-                    cx.notify();
-                }
-            }
-            SettingsUiAction::SetTheme(value) => {
-                if let Some(state) = self.settings_ui_mut() {
-                    state.set_theme_choice(value);
-                    state.dirty = true;
-                    cx.notify();
-                }
-            }
-            SettingsUiAction::SetView(value) => {
-                if let Some(state) = self.settings_ui_mut() {
-                    state.set_view_choice(value);
-                    state.dirty = true;
-                    cx.notify();
-                }
-            }
-            SettingsUiAction::SetSort(value) => {
-                if let Some(state) = self.settings_ui_mut() {
-                    state.set_sort_choice(value);
-                    state.dirty = true;
-                    cx.notify();
-                }
-            }
-            SettingsUiAction::ToggleHidden(value) => {
-                if let Some(state) = self.settings_ui_mut() {
-                    state.set_show_hidden(value);
-                    state.dirty = true;
-                    cx.notify();
-                }
-            }
-            SettingsUiAction::ToggleThumbnails(value) => {
-                if let Some(state) = self.settings_ui_mut() {
-                    state.set_show_thumbnails(value);
-                    state.dirty = true;
-                    cx.notify();
-                }
-            }
-            SettingsUiAction::SetColumnVisible { key, visible } => {
-                if let Some(state) = self.settings_ui_mut() {
-                    let next = crate::settings_ui::column_visibility(
-                        &state.column_prefs.visible,
-                        &key,
-                        visible,
-                    );
-                    if let Some(visible) = next {
-                        state.column_prefs.visible = visible;
-                        state.dirty = true;
-                        cx.notify();
-                    }
-                }
-            }
-            SettingsUiAction::MoveColumn { key, delta } => {
-                if let Some(state) = self.settings_ui_mut() {
-                    let next = crate::settings_ui::column_reordered(
-                        &state.column_prefs.visible,
-                        &key,
-                        delta,
-                    );
-                    if let Some(visible) = next {
-                        state.column_prefs.visible = visible;
-                        state.dirty = true;
-                        cx.notify();
-                    }
-                }
-            }
-            // The GPUI text inputs own their value; only the dirty flag is ours.
-            SettingsUiAction::SetTerminal(_) | SettingsUiAction::SetKeymap(_) => {
-                if let Some(state) = self.settings_ui_mut() {
-                    state.dirty = true;
-                    cx.notify();
-                }
-            }
-            SettingsUiAction::Cancel => {
-                self.close_modal_if(ModalKind::SettingsUi, cx);
-                self.focus_list_on_next_render = true;
-                cx.notify();
-            }
-            SettingsUiAction::Save => {
-                // Snapshot before any preview mutation. A failed write leaves
-                // disk at the old values, so the UI must be put back to match
-                // what the next launch will load (D13).
-                let snapshot = self.settings.clone();
-                // Copy the form values out of the card before mutating settings.
-                let (
-                    terminal_raw,
-                    keymap_raw,
-                    theme_choice,
-                    view_choice,
-                    sort_choice,
-                    column_prefs,
-                    show_hidden,
-                    show_thumbnails,
-                ) = {
-                    let Some(state) = self.settings_ui() else {
-                        return;
-                    };
-                    (
-                        state.terminal_value(cx),
-                        state.keymap_value(cx),
-                        state.theme_choice.clone(),
-                        state.view_choice.clone(),
-                        state.sort_choice.clone(),
-                        state.column_prefs.clone(),
-                        state.show_hidden,
-                        state.show_thumbnails,
-                    )
-                };
-
-                // `action=chord;` entries go through the same validator as the
-                // Alt+K dialog, then through the same upsert with eviction.
-                let mut overrides: Vec<(String, String)> = Vec::new();
-                let mut error: Option<String> = None;
-                for entry in keymap_raw
-                    .split(';')
-                    .map(str::trim)
-                    .filter(|entry| !entry.is_empty())
-                {
-                    let normalized = entry.replacen('=', " ", 1);
-                    match parse_keymap_input(&normalized) {
-                        Some(KeymapInput::Bind { action, chord }) => {
-                            if !upsert_keymap_override(&mut overrides, &action, &chord) {
-                                error = Some(keymap_limit_status());
-                                break;
-                            }
-                        }
-                        Some(KeymapInput::Unbind { action }) => {
-                            // Same semantics as the Alt+K dialog: removing an
-                            // override that does not exist is a harmless no-op.
-                            remove_keymap_override(&mut overrides, &action);
-                        }
-                        None => {
-                            // AC08: the card's footer mirrors the Alt+K dialog
-                            // error, so append the same canonical format hint.
-                            error = Some(format!(
-                                "{STATUS_KEYMAP_INVALID_PREFIX}{entry}（{KEYMAP_FORMAT_HINT}）"
-                            ));
-                            break;
-                        }
-                    }
-                }
-                if let Some(message) = error {
-                    if let Some(state) = self.settings_ui_mut() {
-                        state.error = Some(message.clone());
-                    }
-                    // The card now renders `state.error` in a shared footer
-                    // visible on every tab, so the failure is no longer hidden
-                    // on Shortcuts. Mirror it into the status bar too (outside
-                    // the scrollable card), and prefix it so `status_color`
-                    // paints it red instead of default success green. Keep the
-                    // dialog open for editing.
-                    self.status = settings_validation_status(&message);
-                    cx.notify();
-                    return;
-                }
-
-                let command = normalize_terminal_command(&terminal_raw).unwrap_or_default();
-                if !self.settings.set_terminal_command(&command) {
-                    let message = STATUS_TERMINAL_COMMAND_INVALID.to_string();
-                    if let Some(state) = self.settings_ui_mut() {
-                        state.error = Some(message.clone());
-                    }
-                    self.status = settings_validation_status(&message);
-                    cx.notify();
-                    return;
-                }
-
-                let theme = match theme_choice.as_str() {
-                    "light" => crate::settings::ThemeChoice::Light,
-                    "system" => crate::settings::ThemeChoice::System,
-                    _ => crate::settings::ThemeChoice::Dark,
-                };
-                // Compare against the pre-edit snapshot, not the resolved mode:
-                // changing the persisted preference is worth reporting even
-                // when the effective theme stays the same (e.g. System→Dark on
-                // a dark desktop). Mirrors the Alt+Shift+T notice (G07).
-                let theme_changed = snapshot.theme_choice != theme;
-                // Resolve against the appearance GPUI observes for this window,
-                // not the previously persisted mode, then push the result through
-                // the single entry point that keeps `settings.theme`, the palette
-                // and GPUI Component's Theme in sync for all three choices.
-                self.apply_theme_choice(theme, cx);
-                self.settings.view = if view_choice == "icons" {
-                    ViewLayout::Icons
-                } else {
-                    ViewLayout::Details
-                };
-                self.settings.show_hidden = show_hidden;
-                self.settings.show_thumbnails = show_thumbnails;
-                let sort_key = match sort_choice.as_str() {
-                    "kind" => SortKey::Kind,
-                    "size" => SortKey::Size,
-                    "modified" => SortKey::Modified,
-                    _ => SortKey::Name,
-                };
-                // The form only edits the key. Keep the persisted direction
-                // (and `dirs_first`) untouched instead of deriving a default
-                // from the chosen key.
-                self.settings.sort.key = sort_key;
-                // Re-run the persisted-value validation before writing: the UI
-                // only emits known keys and valid widths, but a defensive pass
-                // keeps the on-disk file canonical even for future callers.
-                let mut column_prefs = column_prefs;
-                column_prefs.validate();
-                self.settings.column_prefs = column_prefs;
-                self.settings.keymap = overrides;
-                self.keymap = KeyMap::from_settings(&self.settings);
-
-                // Persist before refreshing the list: on failure the rollback
-                // must also leave the visible entries untouched, otherwise the
-                // list would keep the previewed show_hidden/sort values (D13).
-                let saved = self.save_settings();
-                if settings_write_needs_rollback(saved) {
-                    self.rollback_settings(snapshot, cx);
-                    // AX09: keep the form open and show the concrete reason in
-                    // the same `state.error` slot validation errors use, so the
-                    // user can correct a value and press Save again. Closing the
-                    // dialog here used to make retry impossible.
-                    let reason = settings_write_status(
-                        &self.settings,
-                        saved,
-                        true,
-                        STATUS_SETTINGS_SAVED.to_string(),
-                    );
-                    if let Some(state) = self.settings_ui_mut() {
-                        state.error = Some(reason.clone());
-                    }
-                    self.status = reason;
-                    cx.notify();
-                    return;
-                }
-                if !self.settings.show_thumbnails {
-                    self.clear_thumbnail_caches(cx);
-                }
-                let keep = self.selected_entry().map(|entry| entry.path.clone());
-                if self.view == ViewSource::Search {
-                    // AX19: a theme-only save does not change the result set or
-                    // its order. Re-running the query would also trigger a
-                    // second settings write whose failure was silently ignored.
-                    if settings_change_affects_list(&snapshot, &self.settings) {
-                        self.run_search(cx);
-                    }
-                } else {
-                    self.rebuild_view(keep);
-                }
-                self.close_modal_if(ModalKind::SettingsUi, cx);
-                self.focus_list_on_next_render = true;
-                let success = if theme_changed {
-                    format!("{STATUS_THEME_CHANGED_PREFIX}{}", theme_choice_label(theme))
-                } else {
-                    STATUS_SETTINGS_SAVED.to_string()
-                };
-                // One write-status path for every settings write: skipped
-                // (read-only / ephemeral) and failed writes must not be masked
-                // by the success caption (F04/J01).
-                self.status = settings_write_status(&self.settings, saved, true, success);
-                cx.notify();
-            }
-        }
-    }
-}
+use crate::settings_ui::SettingsUiState;
 
 use cli::*;
 
@@ -2898,10 +2511,13 @@ mod tests {
                     .count()
                 + include_str!("tabs_nav.rs")
                     .matches(concat!("self", ".rollback_settings("))
+                    .count()
+                + include_str!("settings_controller.rs")
+                    .matches(concat!("self", ".rollback_settings("))
                     .count(),
             // BM09 adds one legitimate rollback call in `flush_column_widths`;
             // 2 calls moved to `dialog_controllers.rs`, 3 to `actions_controller.rs`,
-            // and 2 to `tabs_nav.rs` (#46).
+            // 2 to `tabs_nav.rs`, and 1 to `settings_controller.rs` (#46).
             8,
             "small test blocks must not add rollback literals"
         );
@@ -3161,8 +2777,14 @@ mod tests {
         // canonical format hint as the Alt+K dialog. The Save handler needs a
         // live GPUI context, so pin its wiring in source and check that the
         // composed message still classifies as red when mirrored.
-        let source = include_str!("main.rs");
-        let handler = source_region(source, "    fn on_settings_action(", "fn bounds_visible(");
+        let source = include_str!("settings_controller.rs");
+        let handler = source_region(
+            source,
+            "    fn on_settings_action(",
+            "
+}
+",
+        );
         assert!(handler.contains("STATUS_KEYMAP_INVALID_PREFIX"));
         assert!(
             handler.contains("KEYMAP_FORMAT_HINT"),
@@ -3237,7 +2859,7 @@ mod tests {
     fn all_theme_choices_share_one_application_path() {
         // AX08: Dark / Light / System の別ルートを無くし、3 選択子すべてが
         // settings.theme / palette / icon resolver / GPUI Theme を同じ順で更新する。
-        let source = include_str!("main.rs");
+        let settings_source = include_str!("settings_controller.rs");
         let actions_source = include_str!("actions_controller.rs");
         let apply = source_region(
             actions_source,
@@ -3276,9 +2898,11 @@ mod tests {
                 "self.apply_theme_choice(choice, cx);",
             ),
             (
-                source,
+                settings_source,
                 "    fn on_settings_action(",
-                "fn bounds_visible(",
+                "
+}
+",
                 "self.apply_theme_choice(theme, cx);",
             ),
         ] {
@@ -4277,11 +3901,13 @@ mod tests {
     // re-run only if the list-affecting settings actually changed.
     #[test]
     fn settings_save_failure_keeps_the_form_open() {
-        let source = include_str!("main.rs");
+        let source = include_str!("settings_controller.rs");
         let save = source_region(
             source,
             "            SettingsUiAction::Save => {",
-            "fn bounds_visible(",
+            "
+}
+",
         );
         let failure = save
             .find("if settings_write_needs_rollback(saved) {")
@@ -4793,6 +4419,7 @@ mod tests {
         let dialog_controllers_source = include_str!("dialog_controllers.rs");
         let actions_source = include_str!("actions_controller.rs");
         let tabs_nav_source = include_str!("tabs_nav.rs");
+        let settings_source = include_str!("settings_controller.rs");
         let needle = concat!("self", ".rollback_settings(");
         let rollback_call = concat!("self", ".rollback_settings(snapshot, cx);");
         // Count only production sites: a test may quote the call as a literal
@@ -4802,7 +4429,8 @@ mod tests {
         let call_sites = production.matches(needle).count()
             + dialog_controllers_source.matches(needle).count()
             + actions_source.matches(needle).count()
-            + tabs_nav_source.matches(needle).count();
+            + tabs_nav_source.matches(needle).count()
+            + settings_source.matches(needle).count();
         // BA17: the exact count is a maintenance trap (a legitimate helper
         // extraction changes it). The per-region structural checks below are
         // the real contract; keep only a floor here.
@@ -4895,9 +4523,11 @@ mod tests {
             Some("self.apply_search_filter(cx)"),
         );
         check(
-            source,
+            settings_source,
             "                // Persist before refreshing the list: on failure the rollback",
-            "/// What the command line asks the process to do before starting GPUI.",
+            "
+}
+",
             "self.status = settings_write_status(&self.settings, saved, true, success);",
             None,
         );
