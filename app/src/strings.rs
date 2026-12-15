@@ -3752,6 +3752,7 @@ mod tests {
         // inline 文言が戻らないことを、定数名の使用とリテラルの不在で固定する。
         let main_source = include_str!("main.rs");
         let actions_source = include_str!("actions_controller.rs");
+        let tabs_nav_source = include_str!("tabs_nav.rs");
         for name in [
             "STATUS_SKIP_REASON_MISSING",
             "STATUS_SKIP_REASON_SPECIAL",
@@ -3759,11 +3760,13 @@ mod tests {
             "STATUS_MAX_TABS_SUFFIX",
         ] {
             assert!(
-                main_source.contains(name) || actions_source.contains(name),
-                "{name} must be used in main.rs or actions_controller.rs"
+                main_source.contains(name)
+                    || actions_source.contains(name)
+                    || tabs_nav_source.contains(name),
+                "{name} must be used in main.rs, actions_controller.rs, or tabs_nav.rs"
             );
         }
-        for src in [main_source, actions_source] {
+        for src in [main_source, actions_source, tabs_nav_source] {
             for literal in [
                 STATUS_SKIP_REASON_MISSING,
                 STATUS_SKIP_REASON_SPECIAL,
