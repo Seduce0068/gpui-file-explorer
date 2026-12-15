@@ -257,7 +257,7 @@ sudo dpkg -r gpui-file-explorer
 
 `.github/workflows/ci.yml` は
 `Seduce0068/workflows/.github/workflows/rust-gates.yml@v1` に委譲し、`app/` で
-fmt → check → test → clippy → `cargo audit` を実行する。リポジトリは
+fmt → check → test → clippy を実行する（監査は `supply-chain` ジョブでルート `Cargo.lock` を対象に行う）。リポジトリは
 `core` / `app` / `poc` / `win32` を member とする virtual workspace であり、
 共有ワークフローの固定ゲートは `app/` のみなので、残りは `extra_gates` で
 明示的に回す。
@@ -274,8 +274,8 @@ fmt → check → test → clippy → `cargo audit` を実行する。リポジ�
 - `poc/` の fmt / check(`--locked`) / test(`--locked`) / clippy(`-D warnings`)。
 
 サプライチェーン監査は別ジョブ `supply-chain` で実行する（共有ワークフローに
-`cargo deny` / `cargo vet` の入力が無いため）。`app/` と `poc/` の両方に
-`cargo deny check`（全チェック）を実行する。`poc/` も Cargo.toml に license を
+`cargo deny` / `cargo vet` の入力が無いため）。ルート `Cargo.lock` を対象に
+`cargo audit` と `cargo deny check`（全チェック）を各1回実行する。`poc/` も Cargo.toml に license を
 宣言済みであり、licenses を除外する前提は解消された。`cargo vet check` は
 `app/supply-chain/config.toml` が存在する場合のみ実行する。
 
@@ -328,7 +328,7 @@ CI と同じ範囲を手元で回すスクリプトを用意しています（�
   scaffold が見つからない場合は `SKIPPED` です。
 
 いずれの `SKIPPED` も `--strict` ではハード失敗になります（後述）。
-CI は Rust 系ゲートのみで、PWA / DEB / Android は対象外です。
+CI は Rust 系ゲートに加え、PWA の構文・単体テストと `.desktop` 検証（`pwa-desktop` ジョブ）を含む。DEB と Android は対象外です。
 
 ```bash
 bash scripts/check.sh              # app/poc: fmt/check/test/clippy +
