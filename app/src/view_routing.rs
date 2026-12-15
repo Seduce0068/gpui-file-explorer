@@ -248,3 +248,360 @@ pub(crate) fn context_menu_anchor(
     };
     point(px(x as f32), px(y as f32))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keymap::{KeyAction, KeyMap};
+    use crate::strings::{SEARCH_IN_PROGRESS_LABEL, STATUS_RESCAN_FAILED, STATUS_SEARCH_STALE};
+
+    #[test]
+    fn successful_reconcile_clears_the_held_rescan_failure() {
+        let failed = format!("{STATUS_RESCAN_FAILED}: permission denied");
+        assert_eq!(
+            clear_rescan_failure_status(&failed),
+            Some(String::new()),
+            "a fresh successful read clears the stale failure"
+        );
+        assert_eq!(
+            clear_rescan_failure_status(STATUS_CHANGED),
+            None,
+            "unrelated statuses must be left untouched"
+        );
+        assert_eq!(clear_rescan_failure_status(""), None);
+    }
+
+    #[test]
+    fn search_view_key_routing_is_limited_to_navigation_and_copy() {
+        use super::{search_view_key_allowed, search_view_key_reaches_keymap};
+
+        for key in ["up", "down", "pageup", "pagedown", "home", "end", "enter"] {
+            assert!(
+                search_view_key_allowed(key, false, false, false),
+                "blocked {key}"
+            );
+            assert!(
+                !search_view_key_allowed(key, false, false, true),
+                "Alt+{key} must keep its old behaviour"
+            );
+        }
+        assert!(search_view_key_allowed("c", true, false, false));
+        // F4 (terminal) and Ctrl+Q (quit) are global actions: they must reach
+        // normal dispatch while browsing results, but stay blocked in the input.
+        // The input-focus guard lives in `on_key_down`, not in this pure helper.
+        assert!(search_view_key_allowed("f4", false, false, false));
+        assert!(!search_view_key_allowed("f4", false, false, true));
+        assert!(search_view_key_allowed("q", true, false, false));
+        assert!(!search_view_key_allowed("q", false, false, false));
+        assert!(!search_view_key_allowed("q", true, true, false));
+        for (key, ctrl) in [
+            ("c", false),
+            ("a", true),
+            ("escape", false),
+            ("f2", false),
+            ("delete", false),
+        ] {
+            assert!(
+                !search_view_key_allowed(key, ctrl, false, false),
+                "unexpectedly forwarded {key} (ctrl={ctrl})"
+            );
+        }
+
+        // AC02: the hardcoded Ctrl+C / Ctrl+Q shortcuts must be unshifted.
+        // Ctrl+Shift+C resolves to `CopyPath`, which is not an allowed Search
+        // action, so the old shift-blind hardcoded OR leaked it to the keymap.
+        assert!(!search_view_key_allowed("c", true, true, false));
+        assert!(search_view_key_allowed("c", true, false, false));
+        assert!(!search_view_key_allowed("q", true, true, false));
+        let default = KeyMap::default_keymap();
+        assert_eq!(default.resolve("c", true, true, false), KeyAction::CopyPath);
+        assert!(!search_view_key_reaches_keymap(
+            &default, "c", true, true, false
+        ));
+        // Contrast: plain Ctrl+C still reaches normal dispatch.
+        assert!(search_view_key_reaches_keymap(
+            &default, "c", true, false, false
+        ));
+        // Ctrl+Shift+Q resolves to Quit (its binding is shift-agnostic), which
+        // is allowed in Search just like in the normal view; only the
+        // hardcoded shortcut is now shift-sensitive.
+        assert_eq!(default.resolve("q", true, true, false), KeyAction::Quit);
+    }
+
+    #[test]
+    fn search_view_key_reaches_keymap_honours_allowed_action_rebinds() {
+        use super::{search_view_key_allowed, search_view_key_reaches_keymap};
+
+        let default = KeyMap::default_keymap();
+        // The shipped keystrokes still work.
+        assert!(search_view_key_reaches_keymap(
+            &default, "up", false, false, false
+        ));
+        assert!(search_view_key_reaches_keymap(
+            &default, "c", true, false, false
+        ));
+        // A destructive action is never forwarded, even if bound to a new key.
+        assert!(!search_view_key_reaches_keymap(
+            &default, "delete", false, false, false
+        ));
+
+        // Rebinding an allowed action to an otherwise unlisted key must make
+        // that key reach normal dispatch in the Search view (finding 4).
+        let mut rebound = KeyMap::default_keymap();
+        assert!(rebound.rebind(KeyAction::Copy, "y", true, false, false));
+        assert!(!search_view_key_allowed("y", true, false, false));
+        assert!(search_view_key_reaches_keymap(
+            &rebound, "y", true, false, false
+        ));
+        // The action's old keystroke is gone, but the hardcoded allowlist still
+        // forwards it (harmless no-op), matching the pre-rebind behaviour.
+        assert!(search_view_key_reaches_keymap(
+            &rebound, "c", true, false, false
+        ));
+
+        // Rebinding a disallowed action stays blocked.
+        let mut rebound = KeyMap::default_keymap();
+        assert!(rebound.rebind(KeyAction::TrashSelected, "y", true, false, false));
+        assert!(!search_view_key_reaches_keymap(
+            &rebound, "y", true, false, false
+        ));
+    }
+
+    #[test]
+    fn search_view_every_allowed_action_reaches_keymap_when_rebound() {
+        use super::{
+            search_view_action_allowed, search_view_key_allowed, search_view_key_reaches_keymap,
+        };
+
+        // Unlisted single-letter chords. `rebind` refuses OpenSettings, so that
+        // allowed action is verified via its shipped Ctrl+, below. AC03 adds
+        // Reload (F5) to the set; its default chord is checked separately.
+        let cases: &[(KeyAction, &str)] = &[
+            (KeyAction::MoveUp, "y"),
+            (KeyAction::MoveDown, "u"),
+            (KeyAction::PageUp, "i"),
+            (KeyAction::PageDown, "o"),
+            (KeyAction::SelectFirst, "p"),
+            (KeyAction::SelectLast, "n"),
+            (KeyAction::OpenSelected, "m"),
+            (KeyAction::OpenTerminal, "j"),
+            (KeyAction::Copy, "k"),
+            (KeyAction::Quit, "l"),
+            (KeyAction::Reload, "b"),
+            // BF10: history actions are reachable while browsing results too.
+            (KeyAction::Undo, "h"),
+            (KeyAction::Redo, "g"),
+            (KeyAction::ToggleUndoHistory, "t"),
+        ];
+        assert_eq!(cases.len() + 1, 15, "all allowed actions must be covered");
+        for &(action, key) in cases {
+            assert!(
+                search_view_action_allowed(action),
+                "test table must only contain allowed actions: {action:?}"
+            );
+            let mut keymap = KeyMap::default_keymap();
+            assert!(
+                keymap.rebind(action, key, false, false, false),
+                "rebind {action:?} to {key} failed"
+            );
+            assert!(
+                !search_view_key_allowed(key, false, false, false),
+                "{key} must be unlisted so only the action path can forward it"
+            );
+            assert_eq!(keymap.resolve(key, false, false, false), action);
+            assert!(
+                search_view_key_reaches_keymap(&keymap, key, false, false, false),
+                "rebinding {action:?} to {key} must reach normal dispatch"
+            );
+        }
+
+        // OpenSettings is deliberately not rebindable; its shipped chord must
+        // still reach normal dispatch (L04).
+        assert!(search_view_action_allowed(KeyAction::OpenSettings));
+        let mut settings_keymap = KeyMap::default_keymap();
+        assert!(!settings_keymap.rebind(KeyAction::OpenSettings, "y", false, false, false));
+        assert!(search_view_key_reaches_keymap(
+            &settings_keymap,
+            ",",
+            true,
+            false,
+            false
+        ));
+
+        // Contrast: a destructive action stays blocked even when rebound to
+        // the same unlisted key.
+        let mut rejected = KeyMap::default_keymap();
+        assert!(rejected.rebind(KeyAction::TrashSelected, "y", false, false, false));
+        assert!(!search_view_action_allowed(KeyAction::TrashSelected));
+        assert!(!search_view_key_reaches_keymap(
+            &rejected, "y", false, false, false
+        ));
+
+        // AB01: an Alt chord stays blocked even when an allowed action is
+        // rebound to it. The keymap side alone would return `Copy` for the
+        // ctrl+alt chord, so `reaches_keymap` must reject Alt before consulting
+        // the keymap (matching the "Alt variants keep their prior blocked
+        // behaviour" contract).
+        let mut alt_rebound = KeyMap::default_keymap();
+        assert!(alt_rebound.rebind(KeyAction::Copy, "y", true, false, true));
+        assert_eq!(alt_rebound.resolve("y", true, false, true), KeyAction::Copy);
+        assert!(!search_view_key_reaches_keymap(
+            &alt_rebound,
+            "y",
+            true,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn search_view_advertised_f5_reload_key_reaches_keymap() {
+        use super::{
+            search_view_action_allowed, search_view_key_allowed, search_view_key_reaches_keymap,
+        };
+
+        let default = KeyMap::default_keymap();
+        assert!(search_view_action_allowed(KeyAction::Reload));
+        assert!(!search_view_key_allowed("f5", false, false, false));
+        assert_eq!(
+            default.resolve("f5", false, false, false),
+            KeyAction::Reload
+        );
+        assert!(search_view_key_reaches_keymap(
+            &default, "f5", false, false, false
+        ));
+        // AC10: reaching the keymap must have an effect — Search re-runs the
+        // query instead of calling reload(), which early-returns in that view.
+        assert!(reload_reruns_search(ViewSource::Search));
+        assert!(!reload_reruns_search(ViewSource::Directory));
+        assert!(!reload_reruns_search(ViewSource::Trash));
+    }
+
+    #[test]
+    fn search_close_reports_cancellation_only_when_running() {
+        // BB17: cancelling an in-flight search shares the transfer pipeline's
+        // completion notice; closing an idle bar must stay silent so it cannot
+        // bury an earlier status message.
+        assert_eq!(search_close_status(true), STATUS_CANCELLED);
+        assert_eq!(search_close_status(false), "");
+    }
+
+    #[test]
+    fn search_view_forwards_ctrl_comma_to_open_settings() {
+        use super::{search_view_key_allowed, search_view_key_reaches_keymap};
+
+        // L04: while browsing results, Ctrl+, must reach the normal keymap so
+        // the preferences overlay can be opened without leaving the Search view.
+        let keymap = KeyMap::default_keymap();
+        assert!(!search_view_key_allowed(",", true, false, false));
+        assert_eq!(
+            keymap.resolve(",", true, false, false),
+            KeyAction::OpenSettings
+        );
+        assert!(search_view_key_reaches_keymap(
+            &keymap, ",", true, false, false
+        ));
+        // Unshifted comma and Ctrl+Shift+, stay harmless no-ops, as in the
+        // normal view.
+        assert!(!search_view_key_reaches_keymap(
+            &keymap, ",", false, false, false
+        ));
+        assert!(!search_view_key_reaches_keymap(
+            &keymap, ",", true, true, false
+        ));
+    }
+
+    #[test]
+    fn search_filter_status_keeps_freshness_warning() {
+        let summary = "検索: 「rs」 3 件".to_string();
+
+        // A freshness warning must survive a filter tweak and stay first.
+        // AE08: build on the shared constant so its F5 recovery hint cannot
+        // drift from the assertion.
+        let stale = search_filter_status(STATUS_SEARCH_STALE, summary.clone());
+        assert!(stale.starts_with(STATUS_SEARCH_STALE));
+        assert!(stale.contains("3 件"));
+        // Repeated tweaks must not duplicate the warning.
+        let twice = search_filter_status(&stale, summary.clone());
+        assert_eq!(twice.matches(STATUS_SEARCH_STALE).count(), 1);
+        assert_eq!(twice.matches("F5 で再検索").count(), 1);
+
+        // Ordinary statuses still get replaced by the fresh result count.
+        // AL01: build the in-progress status from the shared label.
+        assert_eq!(
+            search_filter_status(
+                &format!("{SEARCH_IN_PROGRESS_LABEL}「rs」"),
+                summary.clone()
+            ),
+            summary
+        );
+    }
+
+    #[test]
+    fn search_filter_status_keeps_rescan_failure() {
+        // AR01: `apply_search_filter` now composes the rescan-failure guard
+        // with `search_filter_status` in the same order as the watch sites.
+        // A filter tweak (kind/extension/name/sort) is not a successful read
+        // and must not bury a held RESCAN_FAILED under the result count.
+        let failed = format!("{STATUS_RESCAN_FAILED}: permission denied");
+        let summary = "検索: 「rs」 3 件".to_string();
+        let composed = |current: &str| {
+            search_filter_status(current, reconcile_aware_status(current, &summary))
+        };
+        assert_eq!(composed(&failed), failed);
+        assert_eq!(composed(STATUS_RESCAN_FAILED), STATUS_RESCAN_FAILED);
+
+        // Ordinary statuses still get replaced by the fresh result count.
+        assert_eq!(
+            composed(&format!("{SEARCH_IN_PROGRESS_LABEL}「rs」")),
+            summary
+        );
+        // A stale warning still prefixes the summary when no failure is held.
+        let stale = composed(STATUS_SEARCH_STALE);
+        assert!(stale.starts_with(STATUS_SEARCH_STALE));
+        assert!(stale.contains("3 件"));
+    }
+
+    #[test]
+    fn search_view_removed_status_keeps_rescan_failure_and_stale_warning() {
+        // AB02: the Search-view removed-entry watch site must compose
+        // `reconcile_aware_status` with `search_filter_status` in that order:
+        // the reconciled status becomes the summary, so a held RESCAN_FAILED
+        // survives and a SEARCH_STALE warning still prefixes the summary (the
+        // same expression the production watch site now uses).
+        let compose = |current: &str| {
+            let reconciled = reconcile_aware_status(current, STATUS_CHANGED);
+            search_filter_status(current, reconciled)
+        };
+
+        assert_eq!(compose(STATUS_RESCAN_FAILED), STATUS_RESCAN_FAILED);
+
+        let stale = compose(STATUS_SEARCH_STALE);
+        assert!(stale.starts_with(STATUS_SEARCH_STALE));
+        assert!(stale.contains(STATUS_CHANGED));
+        assert_eq!(stale.matches(STATUS_SEARCH_STALE).count(), 1);
+
+        assert_eq!(
+            compose(&format!("{SEARCH_IN_PROGRESS_LABEL}「rs」")),
+            STATUS_CHANGED
+        );
+
+        // AC01: the Rescan/Renamed branch uses the same composition with the
+        // Search-view stale notice as `next`. A held RESCAN_FAILED must survive
+        // it too (the old code assigned STATUS_SEARCH_STALE directly), and a
+        // repeated stale notice must not be duplicated.
+        let compose_rescan = |current: &str| {
+            let reconciled = reconcile_aware_status(current, STATUS_SEARCH_STALE);
+            search_filter_status(current, reconciled)
+        };
+
+        let failed_with_reason = format!("{STATUS_RESCAN_FAILED}: permission denied");
+        assert_eq!(compose_rescan(&failed_with_reason), failed_with_reason);
+        assert_eq!(compose_rescan(STATUS_RESCAN_FAILED), STATUS_RESCAN_FAILED);
+        assert_eq!(compose_rescan(STATUS_SEARCH_STALE), STATUS_SEARCH_STALE);
+        assert_eq!(
+            compose_rescan(&format!("{SEARCH_IN_PROGRESS_LABEL}「rs」")),
+            STATUS_SEARCH_STALE
+        );
+    }
+}
