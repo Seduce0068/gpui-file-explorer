@@ -3507,6 +3507,7 @@ mod tests {
         let sources = [
             include_str!("main.rs"),
             include_str!("dialog_controllers.rs"),
+            include_str!("undo_controller.rs"),
         ];
         for (phrase, expected_sites) in [
             ("元に戻しています", 2),
@@ -3791,17 +3792,20 @@ mod tests {
             "フォルダがありません（F5 で再確認）"
         );
         let source = include_str!("main.rs");
+        let undo_source = include_str!("undo_controller.rs");
+        for src in [source, undo_source] {
+            assert!(
+                !src.contains("\"元に戻せる操作はありません（名前変更とゴミ箱のみ記録します）\""),
+                "the undo history hint must be composed from constants"
+            );
+            assert!(
+                !src.contains("\"やり直せる操作がありません（名前変更とゴミ箱のみ記録します）\""),
+                "the redo history hint must be composed from constants"
+            );
+        }
         assert!(
-            !source.contains("\"元に戻せる操作はありません（名前変更とゴミ箱のみ記録します）\""),
-            "the undo history hint must be composed from constants"
-        );
-        assert!(
-            source.contains("{STATUS_REDO_EMPTY}{STATUS_UNDO_HISTORY_HINT}"),
+            undo_source.contains("{STATUS_REDO_EMPTY}{STATUS_UNDO_HISTORY_HINT}"),
             "redo-empty status must append the shared history hint"
-        );
-        assert!(
-            !source.contains("\"やり直せる操作がありません（名前変更とゴミ箱のみ記録します）\""),
-            "the redo history hint must be composed from constants"
         );
         assert!(
             !source.contains("Tooltip::new(\"フォルダがありません（F5 で再確認）\")"),
