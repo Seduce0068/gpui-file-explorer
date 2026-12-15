@@ -125,3 +125,113 @@ pub(crate) fn listing_revision_is_current(current: u64, captured: u64) -> bool {
 pub(crate) fn should_reload_after_load(flag: Option<u64>, generation: u64) -> bool {
     flag == Some(generation)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_state_is_exclusive_and_tracks_generation() {
+        use LoadState;
+
+        let loading = LoadState::Loading { generation: 7 };
+        assert!(loading.is_loading());
+        assert_eq!(loading.error_message(), None);
+        assert_eq!(loading.generation(), Some(7));
+
+        let error = LoadState::Error {
+            generation: 8,
+            error: "読み込み失敗".to_string(),
+        };
+        assert!(!error.is_loading());
+        assert_eq!(error.error_message(), Some("読み込み失敗"));
+        assert_eq!(error.generation(), Some(8));
+
+        let ready = LoadState::Ready;
+        assert!(!ready.is_loading());
+        assert_eq!(ready.error_message(), None);
+        assert_eq!(ready.generation(), None);
+    }
+
+    #[test]
+    fn load_error_invalidates_in_flight_reload_generation() {
+        use error_state_with_fresh_generation;
+
+        // Regression (finding 1): an error raised outside a reload callback
+        // must carry a *new* generation. Otherwise an in-flight callback whose
+        // captured generation still matches `load.generation()` passes its
+        // guard and overwrites the error with `Ready` + stale entries.
+        let mut generation = 5u64;
+        let in_flight_generation = generation;
+        let error = error_state_with_fresh_generation(&mut generation, "移動失敗".to_string());
+        assert_eq!(generation, in_flight_generation.wrapping_add(1));
+        assert_eq!(error.generation(), Some(generation));
+        assert_ne!(error.generation(), Some(in_flight_generation));
+        assert_eq!(error.error_message(), Some("移動失敗"));
+
+        // The generation check is the exact guard used by the reload callback.
+        let callback_generation = Some(in_flight_generation);
+        let stale = callback_generation != error.generation();
+        assert!(stale, "古いリロードはエラーを上書きできないこと");
+
+        // Wrapping at the u64 boundary must not panic (release build) or
+        // accidentally reuse the previous generation.
+        let mut generation = u64::MAX;
+        let error = error_state_with_fresh_generation(&mut generation, "迂回".to_string());
+        assert_eq!(generation, 0);
+        assert_eq!(error.generation(), Some(0));
+    }
+
+    #[test]
+    fn reconcile_success_clears_only_error_load_state() {
+        use super::{should_clear_error_on_reconcile, LoadState};
+
+        assert!(should_clear_error_on_reconcile(&LoadState::Error {
+            generation: 3,
+            error: "読み込み失敗".to_string(),
+        }));
+        // An explicit reload may be in flight: its Loading state must win.
+        assert!(!should_clear_error_on_reconcile(&LoadState::Loading {
+            generation: 4
+        }));
+        assert!(!should_clear_error_on_reconcile(&LoadState::Ready));
+    }
+
+    #[test]
+    fn reconcile_error_recovery_restores_entries() {
+        use should_apply_loaded_on_reconcile;
+
+        // Regression: after an error cleared `entries`, the fingerprint still
+        // matched the last successful read (`changed == false`). A stale Error
+        // overlay must nonetheless re-apply the fresh listing so the list is
+        // repopulated when the overlay is cleared.
+        assert!(should_apply_loaded_on_reconcile(false, true));
+        // Normal change and the combined case must still re-apply exactly once.
+        assert!(should_apply_loaded_on_reconcile(true, false));
+        assert!(should_apply_loaded_on_reconcile(true, true));
+        // No change and no error: skip rebuild/notify.
+        assert!(!should_apply_loaded_on_reconcile(false, false));
+
+        // A full state-machine test would need a live GPUI `Context<Explorer>`
+        // plus the 10s timer to drive `cx.spawn`; `reconcile` cannot be invoked
+        // from a unit test. The decision that caused the regression is captured
+        // in the pure predicate above instead.
+    }
+
+    #[test]
+    fn reconcile_result_is_applied_only_in_directory_view() {
+        use super::{should_apply_reconcile, ViewSource};
+
+        // The reported bug: search was opened while a reconcile was in flight,
+        // generation still matched and no load was in progress, yet applying
+        // the directory entries would overwrite the search results.
+        assert!(should_apply_reconcile(ViewSource::Directory, true, false));
+        assert!(!should_apply_reconcile(ViewSource::Search, true, false));
+        // Trash owns its own listing too, so it must be rejected as well.
+        assert!(!should_apply_reconcile(ViewSource::Trash, true, false));
+        // The pre-existing generation/loading guards remain in force.
+        assert!(!should_apply_reconcile(ViewSource::Directory, false, false));
+        assert!(!should_apply_reconcile(ViewSource::Directory, true, true));
+        assert!(!should_apply_reconcile(ViewSource::Directory, false, true));
+    }
+}

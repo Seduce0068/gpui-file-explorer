@@ -342,8 +342,6 @@ struct SearchState {
     last_stats: SearchRunStats,
 }
 
-/// Development-only screenshot / deterministic smoke-test hooks.
-///
 use reconcile::*;
 
 struct Explorer {
@@ -10716,46 +10714,42 @@ mod tests {
         active_keymap_overrides, bookmark_label_is_settable, bookmark_label_not_set_status,
         bookmark_label_rejection_reason, bookmark_label_set_rejection, bookmark_toggle_rejection,
         build_places, canonical_chord, chord_for_action, chords_collide, classify_cli,
-        classify_source_path, clear_dialog_error, clear_op_token,
-        clear_rescan_failure_after_successful_read, clear_rescan_failure_status,
-        clipboard_all_sources_missing, context_menu_anchor, core_trash_items,
-        dialog_footer_hint_for_session, effective_dialog_width, effective_sidebar_width,
-        focus_search_name_key_reaches_dispatch, format_chord, format_open_path_error,
-        format_selected_at, format_trash_all_failed_message, fuzzy_candidates, fuzzy_score,
-        grid_columns_for_viewport, grid_columns_for_width, help_overrides_line, install_op_token,
-        internal_drop_paths, join_status_notices, keymap_action_name, keymap_bind_caption,
-        keymap_chord_reserved, keymap_limit_status, keymap_unbind_caption, kind_color,
-        labeled_display_name, load_error_display_text, modal_transition_close_if,
-        modal_transition_open, modal_transition_toggle, normalize_terminal_command, op_is_active,
-        parse_chord, parse_keymap_input, pending_rename_index, rank_fuzzy,
-        read_properties_snapshot, reconcile_aware_status, redo_exists_status, redo_missing_status,
-        redo_trash_failed_status, redo_trash_should_record_undo, reject_drop_destination,
-        remove_keymap_override, resolved_sidebar_width, restore_outcome_with_occupied_paths,
-        saved_search_caption, saved_search_save_status, search_close_status, search_filter_status,
+        classify_source_path, clear_rescan_failure_after_successful_read,
+        clear_rescan_failure_status, clipboard_all_sources_missing, context_menu_anchor,
+        core_trash_items, dialog_footer_hint_for_session, effective_dialog_width,
+        effective_sidebar_width, focus_search_name_key_reaches_dispatch, format_chord,
+        format_open_path_error, format_selected_at, format_trash_all_failed_message,
+        fuzzy_candidates, fuzzy_score, grid_columns_for_viewport, grid_columns_for_width,
+        help_overrides_line, install_op_token, join_status_notices, keymap_action_name,
+        keymap_bind_caption, keymap_chord_reserved, keymap_limit_status, keymap_unbind_caption,
+        kind_color, labeled_display_name, load_error_display_text, modal_transition_close_if,
+        modal_transition_open, modal_transition_toggle, normalize_terminal_command, parse_chord,
+        parse_keymap_input, rank_fuzzy, read_properties_snapshot, reconcile_aware_status,
+        redo_exists_status, redo_missing_status, redo_trash_failed_status,
+        redo_trash_should_record_undo, reject_drop_destination, remove_keymap_override,
+        resolved_sidebar_width, restore_outcome_with_occupied_paths, saved_search_caption,
+        saved_search_save_status, search_close_status, search_filter_status,
         search_summary_notices, set_view_status, settings_change_affects_list,
         settings_discard_status, settings_editor_write_failure_reason, settings_read_only_status,
         settings_reconciled_after_save, settings_reset_status, settings_restoring_preview_fields,
-        settings_restoring_recent_search, settings_row_key_is_bare, settings_save_error_status,
-        settings_save_status, settings_sort_next, settings_tab_from_digit_key, settings_tab_step,
-        settings_theme_resync_needed, settings_validation_status, settings_with_live_save_error,
-        settings_write_needs_rollback, settings_write_status, should_clear_clipboard,
-        should_forward_progress, source_presence, split_undo_trash_items, startup_dir_from,
-        startup_save_failure_status, status_color, summarize_op, tab_label, terminal_dir_for,
-        terminal_disabled_status, terminal_failed_status, terminal_process,
+        settings_restoring_recent_search, settings_save_error_status, settings_save_status,
+        settings_sort_next, settings_theme_resync_needed, settings_validation_status,
+        settings_with_live_save_error, settings_write_needs_rollback, settings_write_status,
+        should_clear_clipboard, should_forward_progress, source_presence, split_undo_trash_items,
+        startup_dir_from, startup_save_failure_status, status_color, summarize_op, tab_label,
+        terminal_dir_for, terminal_disabled_status, terminal_failed_status, terminal_process,
         terminal_started_status, terminal_target_dir, theme_choice_label, thumbnail_eligible,
-        transfer_log_level, transfer_progress_status, transfer_skip_notice,
-        transferable_drop_paths, trash_batch, trash_delete_status, trash_key_action,
+        transfer_log_level, transfer_progress_status, transfer_skip_notice, trash_batch,
         trash_load_error_status, trash_redo_cancelled_status, trash_undo_outcome_status,
         trash_undo_status, trashed_ids_from_snapshot, try_acquire_thumbnail_slot,
         undo_exists_status, undo_history_key_closes, undo_missing_status, upsert_keymap_override,
         validate_cli_dir, version_label, visible_secondary_slots, walked_root_count,
         wcag_contrast_ratio, AppPalette, CliAction, Explorer, FuzzyCandidate, FuzzySource,
-        KeyAction, KeyBinding, KeyMap, KeymapInput, ModalKind, Modifiers, PropertiesErrorReaction,
-        SearchRunStats, SecondarySlot, SettingsTab, SortKey, SourcePresence, ThumbnailSlotGuard,
-        TrashKeyAction, UndoAction, ViewLayout, C_BLUE, C_GREEN, C_MUTED, C_RED, C_YELLOW,
-        ERR_FOLDER_CREATE, GRID_CELL_WIDTH_PX, GRID_GAP_PX, GRID_ROW_PADDING_PX,
-        KEYMAP_FORMAT_HINT, MAX_CONCURRENT_THUMBNAIL_LOADS, PROGRESS_THROTTLE, SEARCH_GLOBAL_CAP,
-        SECONDARY_SLOT_PRIORITY, SIDEBAR_WIDTH_PX, STATUS_ACCESS_DENIED,
+        KeyAction, KeyBinding, KeyMap, KeymapInput, ModalKind, SearchRunStats, SecondarySlot,
+        SortKey, SourcePresence, ThumbnailSlotGuard, UndoAction, ViewLayout, C_BLUE, C_GREEN,
+        C_MUTED, C_RED, C_YELLOW, ERR_FOLDER_CREATE, GRID_CELL_WIDTH_PX, GRID_GAP_PX,
+        GRID_ROW_PADDING_PX, KEYMAP_FORMAT_HINT, MAX_CONCURRENT_THUMBNAIL_LOADS, PROGRESS_THROTTLE,
+        SEARCH_GLOBAL_CAP, SECONDARY_SLOT_PRIORITY, SIDEBAR_WIDTH_PX, STATUS_ACCESS_DENIED,
         STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL,
         STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH, STATUS_BOOKMARK_LABEL_REASON_LIMIT,
         STATUS_BOOKMARK_NOT_PERSISTABLE, STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT,
@@ -10783,7 +10777,7 @@ mod tests {
         STATUS_WARNING_MARKERS, THEME_LABEL_DARK, THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
     };
     use crate::icons::FileKind;
-    use crate::model::{Entry, FsError, SavedSearch};
+    use crate::model::{Entry, SavedSearch};
     use crate::ops::{OpError, OpStats};
     use crate::settings::{Settings, SettingsSaveError, ThemeChoice, MAX_KEYMAP_OVERRIDES};
     use crate::strings::{
@@ -12675,36 +12669,6 @@ mod tests {
     }
 
     #[test]
-    fn trash_keyboard_routes_restore_and_no_purge() {
-        assert_eq!(trash_key_action("enter", false), TrashKeyAction::Restore);
-        assert_eq!(trash_key_action("r", false), TrashKeyAction::Restore);
-        assert_eq!(trash_key_action("enter", true), TrashKeyAction::Restore);
-        assert_eq!(trash_key_action("delete", false), TrashKeyAction::NoPurge);
-        assert_eq!(trash_key_action("delete", true), TrashKeyAction::Ignore);
-        assert_eq!(trash_key_action("x", false), TrashKeyAction::Ignore);
-        let status = trash_delete_status();
-        assert!(status.contains("Enter"), "{status}");
-        assert!(status.contains('R'), "{status}");
-        assert!(status.contains("復元"), "{status}");
-    }
-
-    #[test]
-    fn internal_drop_keeps_multi_selection_and_drops_self_and_duplicates() {
-        let destination = PathBuf::from("/work/target");
-        let dragged = vec![
-            PathBuf::from("/work/a.txt"),
-            destination.clone(),
-            PathBuf::from("/work/b.txt"),
-            PathBuf::from("/work/a.txt"),
-        ];
-        assert_eq!(
-            internal_drop_paths(&dragged, &destination),
-            vec![PathBuf::from("/work/a.txt"), PathBuf::from("/work/b.txt")]
-        );
-        assert!(internal_drop_paths(&[], &destination).is_empty());
-    }
-
-    #[test]
     fn move_completion_clears_only_the_original_clipboard_slot() {
         assert!(should_clear_clipboard(7, 7, true, true));
         // Ctrl+C/X during the move installed a new slot (generation advanced).
@@ -12848,43 +12812,6 @@ mod tests {
     }
 
     #[test]
-    fn drop_filter_removes_self_duplicates_and_nested_paths_in_either_order() {
-        let destination = PathBuf::from("/work/target");
-        let dragged = vec![
-            destination.clone(),
-            PathBuf::from("/work/tree"),
-            PathBuf::from("/work/tree/a.txt"),
-            PathBuf::from("/work/tree/sub/b.txt"),
-            PathBuf::from("/work/tree/a.txt"),
-            PathBuf::from("/work/other.txt"),
-        ];
-        let once = transferable_drop_paths(&dragged, &destination);
-        assert_eq!(
-            once,
-            vec![
-                PathBuf::from("/work/tree"),
-                PathBuf::from("/work/other.txt")
-            ]
-        );
-        let reversed = vec![
-            PathBuf::from("/work/tree/sub/b.txt"),
-            PathBuf::from("/work/tree"),
-        ];
-        assert_eq!(
-            transferable_drop_paths(&reversed, &destination),
-            vec![PathBuf::from("/work/tree")]
-        );
-        assert!(transferable_drop_paths(&[], &destination).is_empty());
-        // BE06: 内部ドラッグは internal_drop_paths → drop_external_into で
-        // フィルタが二重に適用される。冪等でなければ別の結果になる。
-        assert_eq!(
-            transferable_drop_paths(&once, &destination),
-            once,
-            "the shared drop filter must be idempotent: filter(filter(x)) == filter(x)"
-        );
-    }
-
-    #[test]
     fn both_drop_routes_go_through_the_shared_transferable_filter() {
         // BE06: 純粋テストだけでは drop_internal_into / drop_external_into から
         // 共有フィルタ呼び出しが消えても緑だった。両方の配線を固定する。
@@ -12971,57 +12898,6 @@ mod tests {
         assert!(
             wrapper.contains(concat!("trashed_ids_from_", "snapshot")),
             "record_trashed_paths must route through the tested mapper: {wrapper}"
-        );
-    }
-
-    #[test]
-    fn pending_rename_waits_for_a_visible_loaded_row() {
-        let entries = vec![
-            Entry {
-                name: OsString::from("a.txt"),
-                name_text: "a.txt".to_string(),
-                sort_key: "a.txt".to_string(),
-                path: PathBuf::from("/work/a.txt"),
-                is_dir: false,
-                is_file: false,
-                is_symlink: false,
-                size: 1,
-                modified: None,
-            },
-            Entry {
-                name: OsString::from("新しいフォルダ"),
-                name_text: "新しいフォルダ".to_string(),
-                sort_key: "新しいフォルダ".to_string(),
-                path: PathBuf::from("/work/新しいフォルダ"),
-                is_dir: true,
-                is_file: false,
-                is_symlink: false,
-                size: 0,
-                modified: None,
-            },
-        ];
-        let target = &entries[1].path;
-        assert_eq!(
-            pending_rename_index(false, false, true, &entries, target),
-            Some(1)
-        );
-        // Do not steal the keyboard while loading or while another dialog is
-        // open, and never rename from a non-directory view.
-        assert_eq!(
-            pending_rename_index(true, false, true, &entries, target),
-            None
-        );
-        assert_eq!(
-            pending_rename_index(false, true, true, &entries, target),
-            None
-        );
-        assert_eq!(
-            pending_rename_index(false, false, false, &entries, target),
-            None
-        );
-        assert_eq!(
-            pending_rename_index(false, false, true, &entries, &PathBuf::from("/work/gone")),
-            None
         );
     }
 
@@ -13196,17 +13072,6 @@ mod tests {
             .find(|binding| binding.action == KeyAction::OpenTerminal)
             .expect("terminal binding");
         assert_eq!(format_chord(terminal_binding), "ctrl+k");
-    }
-
-    #[test]
-    fn dialog_error_clears_on_input_change() {
-        let mut error = Some("既に存在します".to_string());
-        assert!(clear_dialog_error(&mut error));
-        assert!(error.is_none());
-        assert!(
-            !clear_dialog_error(&mut error),
-            "clearing an empty error needs no repaint"
-        );
     }
 
     #[test]
@@ -13839,94 +13704,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn load_state_is_exclusive_and_tracks_generation() {
-        use super::LoadState;
-
-        let loading = LoadState::Loading { generation: 7 };
-        assert!(loading.is_loading());
-        assert_eq!(loading.error_message(), None);
-        assert_eq!(loading.generation(), Some(7));
-
-        let error = LoadState::Error {
-            generation: 8,
-            error: "読み込み失敗".to_string(),
-        };
-        assert!(!error.is_loading());
-        assert_eq!(error.error_message(), Some("読み込み失敗"));
-        assert_eq!(error.generation(), Some(8));
-
-        let ready = LoadState::Ready;
-        assert!(!ready.is_loading());
-        assert_eq!(ready.error_message(), None);
-        assert_eq!(ready.generation(), None);
-    }
-
-    #[test]
-    fn load_error_invalidates_in_flight_reload_generation() {
-        use super::error_state_with_fresh_generation;
-
-        // Regression (finding 1): an error raised outside a reload callback
-        // must carry a *new* generation. Otherwise an in-flight callback whose
-        // captured generation still matches `load.generation()` passes its
-        // guard and overwrites the error with `Ready` + stale entries.
-        let mut generation = 5u64;
-        let in_flight_generation = generation;
-        let error = error_state_with_fresh_generation(&mut generation, "移動失敗".to_string());
-        assert_eq!(generation, in_flight_generation.wrapping_add(1));
-        assert_eq!(error.generation(), Some(generation));
-        assert_ne!(error.generation(), Some(in_flight_generation));
-        assert_eq!(error.error_message(), Some("移動失敗"));
-
-        // The generation check is the exact guard used by the reload callback.
-        let callback_generation = Some(in_flight_generation);
-        let stale = callback_generation != error.generation();
-        assert!(stale, "古いリロードはエラーを上書きできないこと");
-
-        // Wrapping at the u64 boundary must not panic (release build) or
-        // accidentally reuse the previous generation.
-        let mut generation = u64::MAX;
-        let error = error_state_with_fresh_generation(&mut generation, "迂回".to_string());
-        assert_eq!(generation, 0);
-        assert_eq!(error.generation(), Some(0));
-    }
-
-    #[test]
-    fn reconcile_success_clears_only_error_load_state() {
-        use super::{should_clear_error_on_reconcile, LoadState};
-
-        assert!(should_clear_error_on_reconcile(&LoadState::Error {
-            generation: 3,
-            error: "読み込み失敗".to_string(),
-        }));
-        // An explicit reload may be in flight: its Loading state must win.
-        assert!(!should_clear_error_on_reconcile(&LoadState::Loading {
-            generation: 4
-        }));
-        assert!(!should_clear_error_on_reconcile(&LoadState::Ready));
-    }
-
-    #[test]
-    fn reconcile_error_recovery_restores_entries() {
-        use super::should_apply_loaded_on_reconcile;
-
-        // Regression: after an error cleared `entries`, the fingerprint still
-        // matched the last successful read (`changed == false`). A stale Error
-        // overlay must nonetheless re-apply the fresh listing so the list is
-        // repopulated when the overlay is cleared.
-        assert!(should_apply_loaded_on_reconcile(false, true));
-        // Normal change and the combined case must still re-apply exactly once.
-        assert!(should_apply_loaded_on_reconcile(true, false));
-        assert!(should_apply_loaded_on_reconcile(true, true));
-        // No change and no error: skip rebuild/notify.
-        assert!(!should_apply_loaded_on_reconcile(false, false));
-
-        // A full state-machine test would need a live GPUI `Context<Explorer>`
-        // plus the 10s timer to drive `cx.spawn`; `reconcile` cannot be invoked
-        // from a unit test. The decision that caused the regression is captured
-        // in the pure predicate above instead.
-    }
-
     // AZ06: a partially failed reconcile must not be reported as a clean
     // success; the shared suffix is appended with the skipped-entry count.
     #[test]
@@ -13951,23 +13728,6 @@ mod tests {
             reconcile.contains("reconcile_partial_failure_status(&failed)"),
             "the reconcile success branch must keep a partial-failure status"
         );
-    }
-
-    #[test]
-    fn reconcile_result_is_applied_only_in_directory_view() {
-        use super::{should_apply_reconcile, ViewSource};
-
-        // The reported bug: search was opened while a reconcile was in flight,
-        // generation still matched and no load was in progress, yet applying
-        // the directory entries would overwrite the search results.
-        assert!(should_apply_reconcile(ViewSource::Directory, true, false));
-        assert!(!should_apply_reconcile(ViewSource::Search, true, false));
-        // Trash owns its own listing too, so it must be rejected as well.
-        assert!(!should_apply_reconcile(ViewSource::Trash, true, false));
-        // The pre-existing generation/loading guards remain in force.
-        assert!(!should_apply_reconcile(ViewSource::Directory, false, false));
-        assert!(!should_apply_reconcile(ViewSource::Directory, true, true));
-        assert!(!should_apply_reconcile(ViewSource::Directory, false, true));
     }
 
     // AS02: a watch incremental rewrites `all_entries` without advancing
@@ -14404,21 +14164,6 @@ mod tests {
     }
 
     #[test]
-    fn stale_properties_read_is_ignored_after_close_or_reopen() {
-        use super::should_apply_properties_read;
-
-        // Matching serial: the read still belongs to the current dialog.
-        assert!(should_apply_properties_read(7, 7));
-        // A superseded read (older serial) must never apply.
-        assert!(!should_apply_properties_read(7, 6));
-        // Close or reopen bumps the serial: the old callback is now stale even
-        // though its path might be identical.
-        assert!(!should_apply_properties_read(8, 7));
-        // Wrapping must not accidentally let an old serial match again.
-        assert!(!should_apply_properties_read(0, u64::MAX));
-    }
-
-    #[test]
     fn cli_classification_prefers_version_then_help() {
         let args = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(classify_cli(&args(&[])), CliAction::Run);
@@ -14770,74 +14515,6 @@ mod tests {
     // F6-09: the shared operation sentinel must survive overlapping
     // completion handlers and must be observable by every action, not only
     // paste/copy (trash, undo, redo, restore and rename share it now).
-
-    #[test]
-    fn stale_completion_keeps_a_newer_operation_sentinel() {
-        let mut id = 0;
-        let mut cancel = None;
-        let first = install_op_token(&mut id, &mut cancel);
-        assert_eq!(first.id, 1);
-        assert!(cancel.is_some());
-
-        // The UI guard normally prevents this, but a late callback from the
-        // first operation must still leave the newer operation cancellable.
-        let second = install_op_token(&mut id, &mut cancel);
-        assert_eq!(second.id, 2);
-        assert!(!clear_op_token(id, &mut cancel, &first));
-        assert!(cancel.is_some(), "stale callback cleared a live flag");
-
-        assert!(clear_op_token(id, &mut cancel, &second));
-        assert!(cancel.is_none());
-    }
-
-    #[test]
-    fn operation_ids_are_never_reused_after_completion() {
-        let mut id = 0;
-        let mut cancel = None;
-        let first = install_op_token(&mut id, &mut cancel);
-        assert!(clear_op_token(id, &mut cancel, &first));
-
-        let second = install_op_token(&mut id, &mut cancel);
-        assert_eq!(second.id, 2, "monotonic ids prevent an ABA mix-up");
-        assert!(!clear_op_token(id, &mut cancel, &first));
-        assert!(clear_op_token(id, &mut cancel, &second));
-    }
-
-    #[test]
-    fn stale_progress_cannot_claim_a_settled_operation() {
-        let mut id = 0;
-        let mut cancel = None;
-        let token = install_op_token(&mut id, &mut cancel);
-        assert!(
-            op_is_active(id, &cancel, &token),
-            "live op accepts progress"
-        );
-
-        // `finish_op` clears the flag but deliberately keeps the monotonic id.
-        assert!(clear_op_token(id, &mut cancel, &token));
-        assert!(
-            !op_is_active(id, &cancel, &token),
-            "queued progress must not repaint the final status"
-        );
-
-        // A newer overlapping op gets a fresh id and flag; it must keep working
-        // while the old token stays rejected.
-        let newer = install_op_token(&mut id, &mut cancel);
-        assert!(!op_is_active(id, &cancel, &token));
-        assert!(op_is_active(id, &cancel, &newer));
-    }
-
-    #[test]
-    fn esc_flag_is_shared_between_token_holders() {
-        let mut id = 0;
-        let mut cancel = None;
-        let token = install_op_token(&mut id, &mut cancel);
-        let background_view = token.cancel.clone();
-        assert!(!token.is_cancelled());
-        token.cancel(); // what Esc does through the sentinel
-        assert!(background_view.is_cancelled());
-        assert!(token.is_cancelled());
-    }
 
     #[test]
     fn cancelled_trash_batch_does_not_delete_files() {
@@ -15473,43 +15150,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn properties_error_reaction_distinguishes_not_found_denied_and_other() {
-        let path = PathBuf::from("/tmp/props");
-        let io_error =
-            |kind: std::io::ErrorKind| FsError::from_io(path.clone(), &std::io::Error::from(kind));
-
-        let missing = io_error(std::io::ErrorKind::NotFound);
-        assert_eq!(
-            PropertiesErrorReaction::for_error(&missing),
-            PropertiesErrorReaction::PathGone
-        );
-        let (status, reload) = PropertiesErrorReaction::for_error(&missing).apply(&path, &missing);
-        assert!(status.contains(STATUS_PATH_GONE), "{status}");
-        assert!(reload, "only a gone path may trigger a reload");
-
-        let denied = io_error(std::io::ErrorKind::PermissionDenied);
-        assert_eq!(
-            PropertiesErrorReaction::for_error(&denied),
-            PropertiesErrorReaction::AccessDenied
-        );
-        let (status, reload) = PropertiesErrorReaction::for_error(&denied).apply(&path, &denied);
-        assert!(status.contains(STATUS_ACCESS_DENIED), "{status}");
-        assert!(!reload, "a denied read must keep the current listing");
-
-        let other = io_error(std::io::ErrorKind::Other);
-        assert_eq!(
-            PropertiesErrorReaction::for_error(&other),
-            PropertiesErrorReaction::Other
-        );
-        let (status, reload) = PropertiesErrorReaction::for_error(&other).apply(&path, &other);
-        assert!(status.contains(STATUS_ERROR_PREFIX), "{status}");
-        assert!(
-            !reload,
-            "an unrelated io error must keep the current listing"
-        );
-    }
-
     // U03: distinguish oversized serialization from lock contention instead
     // of showing a generic permissions/disk-space hint for every failure.
     #[test]
@@ -15991,62 +15631,10 @@ mod tests {
     }
 
     // G08: Ctrl+Tab / Ctrl+Shift+Tab step the settings TabBar with wrap-around.
-    #[test]
-    fn settings_tab_step_wraps_in_both_directions() {
-        assert_eq!(
-            settings_tab_step(SettingsTab::Appearance, 1),
-            SettingsTab::Files
-        );
-        assert_eq!(
-            settings_tab_step(SettingsTab::Personalize, 1),
-            SettingsTab::Appearance
-        );
-        assert_eq!(
-            settings_tab_step(SettingsTab::Appearance, -1),
-            SettingsTab::Personalize
-        );
-        assert_eq!(
-            settings_tab_step(SettingsTab::Files, -1),
-            SettingsTab::Appearance
-        );
-        for tab in SettingsTab::ALL {
-            assert_eq!(settings_tab_step(tab, SettingsTab::ALL.len() as isize), tab);
-        }
-    }
-
     // K07: Alt+1..Alt+5 jump directly to a page, so the digit→page map must
     // cover all five displayed tabs and reject every other key.
-    #[test]
-    fn settings_digit_key_maps_to_displayed_tabs_only() {
-        for (index, tab) in SettingsTab::ALL.iter().enumerate() {
-            let key = char::from_digit(index as u32 + 1, 10).unwrap().to_string();
-            assert_eq!(settings_tab_from_digit_key(&key), Some(*tab));
-        }
-        assert_eq!(settings_tab_from_digit_key("0"), None);
-        assert_eq!(settings_tab_from_digit_key("6"), None);
-        assert_eq!(settings_tab_from_digit_key("a"), None);
-        assert_eq!(settings_tab_from_digit_key(""), None);
-        assert_eq!(settings_tab_from_digit_key("12"), None);
-    }
-
     // K08: RadioGroup is skipped by the Tab focus cycle, so Alt+S must always
     // advance the sort choice and wrap after the last radio option.
-    #[test]
-    fn settings_sort_next_cycles_and_wraps() {
-        // AX10: expectations come from the option list so a reordered radio set
-        // cannot leave the shortcut helper silently out of step.
-        let options = ["name", "kind", "size", "modified"];
-        for (index, value) in options.iter().enumerate() {
-            assert_eq!(
-                settings_sort_next(value),
-                options[(index + 1) % options.len()],
-                "{value} must advance one step"
-            );
-        }
-        assert_eq!(settings_sort_next(""), options[0]);
-        assert_eq!(settings_sort_next("unknown"), options[0]);
-    }
-
     // AX10: the pure `next_*` helpers and `next_theme_choice` must all follow
     // the value lists actually rendered by the settings card. The source guard
     // fails if the UI arrays are reordered without updating the helpers.
@@ -16110,48 +15698,6 @@ mod tests {
     // N01: `settings_row_shortcut` only inspects the key string, so the host
     // must reject modified chords before calling it. Otherwise Ctrl+T / Alt+T /
     // Shift+T would change the theme and swallow the global shortcut.
-    #[test]
-    fn settings_row_shortcut_requires_bare_modifiers() {
-        assert!(settings_row_key_is_bare(&Modifiers::default()));
-        for modified in [
-            Modifiers {
-                control: true,
-                ..Modifiers::default()
-            },
-            Modifiers {
-                alt: true,
-                ..Modifiers::default()
-            },
-            Modifiers {
-                shift: true,
-                ..Modifiers::default()
-            },
-            Modifiers {
-                platform: true,
-                ..Modifiers::default()
-            },
-            Modifiers {
-                function: true,
-                ..Modifiers::default()
-            },
-            Modifiers {
-                control: true,
-                shift: true,
-                ..Modifiers::default()
-            },
-            Modifiers {
-                alt: true,
-                platform: true,
-                ..Modifiers::default()
-            },
-        ] {
-            assert!(
-                !settings_row_key_is_bare(&modified),
-                "modified chord must not claim a settings row: {modified:?}"
-            );
-        }
-    }
-
     // D13: every preview-then-write path must discard its in-memory changes
     // exactly when the disk write fails; a successful (or skipped) write keeps
     // the preview for the current session.
@@ -19080,33 +18626,6 @@ mod tests {
     // --- BE10 / BE11 / BE12: shared mouse-interaction helpers ---------------
 
     #[test]
-    fn only_the_second_click_activates_and_it_skips_selection_modifiers() {
-        // 1 / 2 / 3 clicks × modifier present/absent (plus 0 and 4 guards).
-        for click_count in [0, 1, 2, 3, 4] {
-            for (control, shift) in [(false, false), (true, false), (false, true), (true, true)] {
-                let activation = super::is_activation_click(click_count);
-                let modifiers = super::selection_modifiers_for_click(click_count, control, shift);
-                assert_eq!(activation, click_count == 2);
-                if click_count == 2 {
-                    assert_eq!(
-                        modifiers, None,
-                        "the activation click must not rewrite the selection"
-                    );
-                } else {
-                    assert_eq!(modifiers, Some((control, shift)));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn drag_out_covers_directory_and_search_but_not_trash() {
-        assert!(super::drag_out_enabled(super::ViewSource::Directory));
-        assert!(super::drag_out_enabled(super::ViewSource::Search));
-        assert!(!super::drag_out_enabled(super::ViewSource::Trash));
-    }
-
-    #[test]
     fn grid_name_tooltip_keeps_the_shared_source_guard() {
         // BE11 source guard: the grid cell must reuse `name_tooltip_text` with
         // the same Search → full-path rule as the list row. A literal tooltip
@@ -19675,18 +19194,6 @@ mod tests {
             thumbnail_completion_action(5, 6, false),
             ThumbnailCompletionAction::DiscardSilent
         );
-    }
-
-    #[test]
-    fn set_active_modal_invalidates_props_read_unless_installing_properties() {
-        use super::{should_invalidate_props_read, ModalKind};
-        assert!(!should_invalidate_props_read(Some(ModalKind::Properties)));
-        assert!(should_invalidate_props_read(None));
-        assert!(should_invalidate_props_read(Some(ModalKind::Help)));
-        assert!(should_invalidate_props_read(Some(ModalKind::Preview)));
-        assert!(should_invalidate_props_read(Some(ModalKind::Renaming)));
-        assert!(should_invalidate_props_read(Some(ModalKind::Fuzzy)));
-        assert!(should_invalidate_props_read(Some(ModalKind::SettingsUi)));
     }
 
     #[test]

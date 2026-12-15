@@ -113,3 +113,158 @@ pub(crate) fn pending_rename_index(
     }
     entries.iter().position(|entry| entry.path == path)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::ViewSource;
+    use gfe_core::model::Entry;
+
+    #[test]
+    fn trash_keyboard_routes_restore_and_no_purge() {
+        assert_eq!(trash_key_action("enter", false), TrashKeyAction::Restore);
+        assert_eq!(trash_key_action("r", false), TrashKeyAction::Restore);
+        assert_eq!(trash_key_action("enter", true), TrashKeyAction::Restore);
+        assert_eq!(trash_key_action("delete", false), TrashKeyAction::NoPurge);
+        assert_eq!(trash_key_action("delete", true), TrashKeyAction::Ignore);
+        assert_eq!(trash_key_action("x", false), TrashKeyAction::Ignore);
+        let status = trash_delete_status();
+        assert!(status.contains("Enter"), "{status}");
+        assert!(status.contains('R'), "{status}");
+        assert!(status.contains("復元"), "{status}");
+    }
+
+    #[test]
+    fn internal_drop_keeps_multi_selection_and_drops_self_and_duplicates() {
+        let destination = PathBuf::from("/work/target");
+        let dragged = vec![
+            PathBuf::from("/work/a.txt"),
+            destination.clone(),
+            PathBuf::from("/work/b.txt"),
+            PathBuf::from("/work/a.txt"),
+        ];
+        assert_eq!(
+            internal_drop_paths(&dragged, &destination),
+            vec![PathBuf::from("/work/a.txt"), PathBuf::from("/work/b.txt")]
+        );
+        assert!(internal_drop_paths(&[], &destination).is_empty());
+    }
+
+    #[test]
+    fn drop_filter_removes_self_duplicates_and_nested_paths_in_either_order() {
+        let destination = PathBuf::from("/work/target");
+        let dragged = vec![
+            destination.clone(),
+            PathBuf::from("/work/tree"),
+            PathBuf::from("/work/tree/a.txt"),
+            PathBuf::from("/work/tree/sub/b.txt"),
+            PathBuf::from("/work/tree/a.txt"),
+            PathBuf::from("/work/other.txt"),
+        ];
+        let once = transferable_drop_paths(&dragged, &destination);
+        assert_eq!(
+            once,
+            vec![
+                PathBuf::from("/work/tree"),
+                PathBuf::from("/work/other.txt")
+            ]
+        );
+        let reversed = vec![
+            PathBuf::from("/work/tree/sub/b.txt"),
+            PathBuf::from("/work/tree"),
+        ];
+        assert_eq!(
+            transferable_drop_paths(&reversed, &destination),
+            vec![PathBuf::from("/work/tree")]
+        );
+        assert!(transferable_drop_paths(&[], &destination).is_empty());
+        // BE06: 内部ドラッグは internal_drop_paths → drop_external_into で
+        // フィルタが二重に適用される。冪等でなければ別の結果になる。
+        assert_eq!(
+            transferable_drop_paths(&once, &destination),
+            once,
+            "the shared drop filter must be idempotent: filter(filter(x)) == filter(x)"
+        );
+    }
+
+    #[test]
+    fn pending_rename_waits_for_a_visible_loaded_row() {
+        let entries = vec![
+            Entry {
+                name: OsString::from("a.txt"),
+                name_text: "a.txt".to_string(),
+                sort_key: "a.txt".to_string(),
+                path: PathBuf::from("/work/a.txt"),
+                is_dir: false,
+                is_file: false,
+                is_symlink: false,
+                size: 1,
+                modified: None,
+            },
+            Entry {
+                name: OsString::from("新しいフォルダ"),
+                name_text: "新しいフォルダ".to_string(),
+                sort_key: "新しいフォルダ".to_string(),
+                path: PathBuf::from("/work/新しいフォルダ"),
+                is_dir: true,
+                is_file: false,
+                is_symlink: false,
+                size: 0,
+                modified: None,
+            },
+        ];
+        let target = &entries[1].path;
+        assert_eq!(
+            pending_rename_index(false, false, true, &entries, target),
+            Some(1)
+        );
+        // Do not steal the keyboard while loading or while another dialog is
+        // open, and never rename from a non-directory view.
+        assert_eq!(
+            pending_rename_index(true, false, true, &entries, target),
+            None
+        );
+        assert_eq!(
+            pending_rename_index(false, true, true, &entries, target),
+            None
+        );
+        assert_eq!(
+            pending_rename_index(false, false, false, &entries, target),
+            None
+        );
+        assert_eq!(
+            pending_rename_index(false, false, true, &entries, &PathBuf::from("/work/gone")),
+            None
+        );
+    }
+
+    #[test]
+    fn only_the_second_click_activates_and_it_skips_selection_modifiers() {
+        // 1 / 2 / 3 clicks × modifier present/absent (plus 0 and 4 guards).
+        for click_count in [0, 1, 2, 3, 4] {
+            for (control, shift) in [(false, false), (true, false), (false, true), (true, true)] {
+                let activation = is_activation_click(click_count);
+                let modifiers = selection_modifiers_for_click(click_count, control, shift);
+                assert_eq!(activation, click_count == 2);
+                if click_count == 2 {
+                    assert_eq!(
+                        modifiers, None,
+                        "the activation click must not rewrite the selection"
+                    );
+                } else {
+                    assert_eq!(modifiers, Some((control, shift)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn drag_out_covers_directory_and_search_but_not_trash() {
+        assert!(drag_out_enabled(ViewSource::Directory));
+        assert!(drag_out_enabled(ViewSource::Search));
+        assert!(!drag_out_enabled(ViewSource::Trash));
+    }
+}
