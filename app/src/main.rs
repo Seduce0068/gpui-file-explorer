@@ -124,23 +124,19 @@ use crate::settings_status::{
     settings_changed_on_disk_status, settings_save_error_status, settings_save_status,
     settings_with_live_save_error,
 };
+#[cfg(test)]
+use crate::status_format::format_selected_at;
 use crate::status_format::{
     display_name_for, format_open_path_error, format_selected, format_trash_all_failed_message,
     join_status_notices, load_error_display_text, redo_exists_status, redo_missing_status,
     selection_status_text, source_label_for, trash_load_error_status, undo_exists_status,
     undo_missing_status, version_label, visible_secondary_slots, SecondarySlot,
 };
-#[cfg(test)]
-use crate::status_format::{
-    format_selected_at, SECONDARY_SLOT_PRIORITY, STATUS_CHAR_BUDGET_PER_TIER,
-};
 pub(crate) use crate::status_format::{load_error_overlay_text, tab_label};
 use crate::system_icons::SystemIconResolver;
 use crate::tabs::{Tab, Tabs};
 use crate::toolbar_buttons::{icon_button, icon_button_active};
 pub(crate) use crate::transfer_ops::path_present;
-#[cfg(test)]
-use crate::transfer_ops::PROGRESS_THROTTLE;
 use crate::transfer_ops::{
     classify_source_path, clipboard_all_sources_missing, reject_drop_destination,
     should_clear_clipboard, should_forward_progress, source_presence, summarize_op,
@@ -247,6 +243,10 @@ impl RowDragPaths {
 }
 
 #[cfg(test)]
+use crate::strings::STATUS_ACCESS_DENIED;
+#[cfg(test)]
+use crate::strings::STATUS_BOOKMARK_NOT_PERSISTABLE;
+#[cfg(test)]
 use crate::strings::STATUS_TRASH_RESTORE_OCCUPIED;
 use crate::strings::{
     DIALOG_FOOTER_DELETE_SUFFIX, DIALOG_FOOTER_HINT, EMPTY_AREA_MENU_NEW_FOLDER,
@@ -284,13 +284,6 @@ use crate::strings::{
     STATUS_UNDO_FAILED, STATUS_UNDO_HISTORY_HINT, STATUS_WATCH_COUNT_SUFFIX, STATUS_WATCH_DISABLED,
     STATUS_WATCH_INIT_FAILED, STATUS_WATCH_PARTIAL, STATUS_WATCH_PREFIX,
     TERMINAL_COMMAND_DESCRIPTION, THEME_LABEL_DARK, THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
-};
-#[cfg(test)]
-use crate::strings::{STATUS_ACCESS_DENIED, STATUS_PRIORITY};
-#[cfg(test)]
-use crate::strings::{
-    STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL, STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH,
-    STATUS_BOOKMARK_LABEL_REASON_LIMIT, STATUS_BOOKMARK_NOT_PERSISTABLE,
 };
 #[cfg(test)]
 use crate::strings::{
@@ -10711,62 +10704,56 @@ mod tests {
     // Explicit imports only: the crate-root `use gpui_kit::*` would shadow the
     // built-in `#[test]` attribute if pulled in via `use super::*`.
     use super::{
-        active_keymap_overrides, bookmark_label_is_settable, bookmark_label_not_set_status,
-        bookmark_label_rejection_reason, bookmark_label_set_rejection, bookmark_toggle_rejection,
-        build_places, canonical_chord, chord_for_action, chords_collide, classify_cli,
-        classify_source_path, clear_rescan_failure_after_successful_read,
-        clear_rescan_failure_status, clipboard_all_sources_missing, context_menu_anchor,
-        core_trash_items, dialog_footer_hint_for_session, effective_dialog_width,
-        effective_sidebar_width, focus_search_name_key_reaches_dispatch, format_chord,
-        format_open_path_error, format_selected_at, format_trash_all_failed_message,
-        fuzzy_candidates, fuzzy_score, grid_columns_for_viewport, grid_columns_for_width,
-        help_overrides_line, install_op_token, join_status_notices, keymap_action_name,
-        keymap_bind_caption, keymap_chord_reserved, keymap_limit_status, keymap_unbind_caption,
-        kind_color, labeled_display_name, load_error_display_text, modal_transition_close_if,
-        modal_transition_open, modal_transition_toggle, normalize_terminal_command, parse_chord,
-        parse_keymap_input, rank_fuzzy, read_properties_snapshot, reconcile_aware_status,
-        redo_exists_status, redo_missing_status, redo_trash_failed_status,
-        redo_trash_should_record_undo, reject_drop_destination, remove_keymap_override,
-        resolved_sidebar_width, restore_outcome_with_occupied_paths, saved_search_caption,
-        saved_search_save_status, search_close_status, search_filter_status,
-        search_summary_notices, set_view_status, settings_change_affects_list,
-        settings_discard_status, settings_editor_write_failure_reason, settings_read_only_status,
+        active_keymap_overrides, bookmark_label_set_rejection, build_places, canonical_chord,
+        chord_for_action, chords_collide, classify_cli, classify_source_path,
+        clear_rescan_failure_after_successful_read, clear_rescan_failure_status,
+        clipboard_all_sources_missing, context_menu_anchor, core_trash_items,
+        dialog_footer_hint_for_session, effective_dialog_width, effective_sidebar_width,
+        focus_search_name_key_reaches_dispatch, format_chord, format_selected_at, fuzzy_candidates,
+        fuzzy_score, grid_columns_for_viewport, grid_columns_for_width, help_overrides_line,
+        install_op_token, join_status_notices, keymap_action_name, keymap_bind_caption,
+        keymap_chord_reserved, keymap_limit_status, keymap_unbind_caption, kind_color,
+        labeled_display_name, modal_transition_close_if, modal_transition_open,
+        modal_transition_toggle, normalize_terminal_command, parse_chord, parse_keymap_input,
+        rank_fuzzy, read_properties_snapshot, reconcile_aware_status, redo_exists_status,
+        redo_missing_status, redo_trash_failed_status, redo_trash_should_record_undo,
+        reject_drop_destination, remove_keymap_override, resolved_sidebar_width,
+        restore_outcome_with_occupied_paths, saved_search_caption, saved_search_save_status,
+        search_close_status, search_filter_status, search_summary_notices, set_view_status,
+        settings_change_affects_list, settings_discard_status,
+        settings_editor_write_failure_reason, settings_read_only_status,
         settings_reconciled_after_save, settings_reset_status, settings_restoring_preview_fields,
         settings_restoring_recent_search, settings_save_error_status, settings_save_status,
         settings_sort_next, settings_theme_resync_needed, settings_validation_status,
         settings_with_live_save_error, settings_write_needs_rollback, settings_write_status,
-        should_clear_clipboard, should_forward_progress, source_presence, split_undo_trash_items,
-        startup_dir_from, startup_save_failure_status, status_color, summarize_op, tab_label,
-        terminal_dir_for, terminal_disabled_status, terminal_failed_status, terminal_process,
-        terminal_started_status, terminal_target_dir, theme_choice_label, thumbnail_eligible,
-        transfer_log_level, transfer_progress_status, transfer_skip_notice, trash_batch,
-        trash_load_error_status, trash_redo_cancelled_status, trash_undo_outcome_status,
-        trash_undo_status, trashed_ids_from_snapshot, try_acquire_thumbnail_slot,
-        undo_exists_status, undo_history_key_closes, undo_missing_status, upsert_keymap_override,
-        validate_cli_dir, version_label, visible_secondary_slots, walked_root_count,
-        wcag_contrast_ratio, AppPalette, CliAction, Explorer, FuzzyCandidate, FuzzySource,
-        KeyAction, KeyBinding, KeyMap, KeymapInput, ModalKind, SearchRunStats, SecondarySlot,
-        SortKey, SourcePresence, ThumbnailSlotGuard, UndoAction, ViewLayout, C_BLUE, C_GREEN,
-        C_MUTED, C_RED, C_YELLOW, ERR_FOLDER_CREATE, GRID_CELL_WIDTH_PX, GRID_GAP_PX,
-        GRID_ROW_PADDING_PX, KEYMAP_FORMAT_HINT, MAX_CONCURRENT_THUMBNAIL_LOADS, PROGRESS_THROTTLE,
-        SEARCH_GLOBAL_CAP, SECONDARY_SLOT_PRIORITY, SIDEBAR_WIDTH_PX, STATUS_ACCESS_DENIED,
-        STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL,
-        STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH, STATUS_BOOKMARK_LABEL_REASON_LIMIT,
-        STATUS_BOOKMARK_NOT_PERSISTABLE, STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT,
-        STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED, STATUS_CHAR_BUDGET_PER_TIER, STATUS_DROP_EMPTY,
-        STATUS_DROP_NOT_FOUND, STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY,
-        STATUS_ERROR_MARKERS, STATUS_ERROR_PREFIX, STATUS_FILE_NO_NEW_TAB_PREFIX,
-        STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW, STATUS_FUZZY_JUMP_ONLY_DIRECTORY,
-        STATUS_KEYMAP_INVALID_PREFIX, STATUS_KEYMAP_NO_UNBIND_HINT, STATUS_KEYMAP_NO_UNBIND_PREFIX,
-        STATUS_LAST_TAB, STATUS_LOCATION_ONLY_DIRECTORY, STATUS_MAX_TABS_PREFIX,
-        STATUS_MISSING_COUNT_SUFFIX, STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY,
-        STATUS_NOT_FOUND_SUFFIX, STATUS_NO_SELECTION, STATUS_OP_FAILED_SUFFIX,
-        STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_PATH_GONE, STATUS_PREVIEW_ONLY_DIRECTORY,
-        STATUS_PRIORITY, STATUS_PROPERTIES_ONLY_DIRECTORY, STATUS_REDO_EMPTY, STATUS_REDO_FAILED,
-        STATUS_REDO_NO_TARGET, STATUS_RESCAN_FAILED, STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED,
-        STATUS_SAME_DIRECTORY_NO_MOVE, STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN,
-        STATUS_SEARCH_ONLY_DIRECTORY, STATUS_SEARCH_STALE, STATUS_SETTINGS_DISCARDED,
-        STATUS_SETTINGS_READ_ONLY, STATUS_SETTINGS_READ_ONLY_HINT, STATUS_SETTINGS_SAVED,
+        source_presence, split_undo_trash_items, startup_dir_from, startup_save_failure_status,
+        status_color, tab_label, terminal_dir_for, terminal_disabled_status,
+        terminal_failed_status, terminal_process, terminal_started_status, terminal_target_dir,
+        theme_choice_label, thumbnail_eligible, trash_batch, trash_redo_cancelled_status,
+        trash_undo_outcome_status, trash_undo_status, trashed_ids_from_snapshot,
+        try_acquire_thumbnail_slot, undo_exists_status, undo_history_key_closes,
+        upsert_keymap_override, validate_cli_dir, walked_root_count, wcag_contrast_ratio,
+        AppPalette, CliAction, Explorer, FuzzyCandidate, FuzzySource, KeyAction, KeyBinding,
+        KeyMap, KeymapInput, ModalKind, SearchRunStats, SortKey, SourcePresence,
+        ThumbnailSlotGuard, UndoAction, ViewLayout, C_BLUE, C_GREEN, C_MUTED, C_RED, C_YELLOW,
+        ERR_FOLDER_CREATE, GRID_CELL_WIDTH_PX, GRID_GAP_PX, GRID_ROW_PADDING_PX,
+        KEYMAP_FORMAT_HINT, MAX_CONCURRENT_THUMBNAIL_LOADS, SEARCH_GLOBAL_CAP, SIDEBAR_WIDTH_PX,
+        STATUS_ACCESS_DENIED, STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_BOOKMARK_NOT_PERSISTABLE,
+        STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED,
+        STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND, STATUS_DROP_ONLY_DIRECTORY,
+        STATUS_DROP_SAME_DIRECTORY, STATUS_ERROR_MARKERS, STATUS_ERROR_PREFIX,
+        STATUS_FILE_NO_NEW_TAB_PREFIX, STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW,
+        STATUS_FUZZY_JUMP_ONLY_DIRECTORY, STATUS_KEYMAP_INVALID_PREFIX,
+        STATUS_KEYMAP_NO_UNBIND_HINT, STATUS_KEYMAP_NO_UNBIND_PREFIX, STATUS_LAST_TAB,
+        STATUS_LOCATION_ONLY_DIRECTORY, STATUS_MAX_TABS_PREFIX, STATUS_MISSING_COUNT_SUFFIX,
+        STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY, STATUS_NOT_FOUND_SUFFIX,
+        STATUS_NO_SELECTION, STATUS_OP_FAILED_SUFFIX, STATUS_PARTIAL_FAILURE_SUFFIX,
+        STATUS_PATH_GONE, STATUS_PREVIEW_ONLY_DIRECTORY, STATUS_PROPERTIES_ONLY_DIRECTORY,
+        STATUS_REDO_EMPTY, STATUS_REDO_FAILED, STATUS_REDO_NO_TARGET, STATUS_RESCAN_FAILED,
+        STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED, STATUS_SAME_DIRECTORY_NO_MOVE,
+        STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN, STATUS_SEARCH_ONLY_DIRECTORY,
+        STATUS_SEARCH_STALE, STATUS_SETTINGS_DISCARDED, STATUS_SETTINGS_READ_ONLY,
+        STATUS_SETTINGS_READ_ONLY_HINT, STATUS_SETTINGS_SAVED,
         STATUS_SETTINGS_SAVE_CHANGED_ON_DISK, STATUS_SETTINGS_SAVE_FAILED,
         STATUS_SETTINGS_SAVE_LOCKED, STATUS_SETTINGS_SAVE_TOO_LARGE, STATUS_SPECIAL_FILE_NO_COPY,
         STATUS_SYMLINK_NO_PREVIEW, STATUS_TABS_ONLY_DIRECTORY, STATUS_TAB_RESTORE_EMPTY,
@@ -10778,7 +10765,6 @@ mod tests {
     };
     use crate::icons::FileKind;
     use crate::model::{Entry, SavedSearch};
-    use crate::ops::{OpError, OpStats};
     use crate::settings::{Settings, SettingsSaveError, ThemeChoice, MAX_KEYMAP_OVERRIDES};
     use crate::strings::{
         DIALOG_FOOTER_HINT, DIALOG_FOOTER_HINT_READ_ONLY, SEARCH_IN_PROGRESS_LABEL,
@@ -10793,9 +10779,7 @@ mod tests {
         STATUS_RENAME_INVALID_RESERVED_PREFIX, STATUS_RENAME_INVALID_SEPARATOR,
         STATUS_RENAME_NO_PARENT, STATUS_SAVED_SEARCH_NAME_REQUIRED,
         STATUS_SAVED_SEARCH_QUERY_REQUIRED, STATUS_SAVED_SEARCH_SAVE_FAILED_PREFIX,
-        STATUS_SETTINGS_RESET_PREFIX, STATUS_SKIP_REASON_MISSING,
-        STATUS_SKIP_REASON_SAME_DIRECTORY, STATUS_SKIP_REASON_SPECIAL,
-        STATUS_TRANSFER_VERIFY_SUFFIX, STATUS_TRASH_ALL_FAILED, STATUS_TRASH_LOAD_FAILED_PREFIX,
+        STATUS_SETTINGS_RESET_PREFIX, STATUS_TRASH_ALL_FAILED, STATUS_TRASH_LOAD_FAILED_PREFIX,
         STATUS_TRASH_NO_CUT, STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE, STATUS_TRASH_NO_PURGE,
         STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT, STATUS_TRASH_PARTIAL_FAILED,
         STATUS_UNDO_EXISTS_SUFFIX, STATUS_UNDO_MISSING_SUFFIX, STATUS_WATCH_DISABLED,
@@ -10804,7 +10788,7 @@ mod tests {
     use crate::trash_view;
     use gpui_kit::component::ThemeMode;
     use std::ffi::OsString;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
@@ -12080,67 +12064,6 @@ mod tests {
     }
 
     #[test]
-    fn status_priority_anchors_secondary_slot_order() {
-        assert_eq!(STATUS_PRIORITY.last(), Some(&"監視状態"));
-        // BP01: len/last only pinned the ends — a swapped middle pair kept the
-        // test green while changing the hide order. Fix the full literal order.
-        assert_eq!(
-            SECONDARY_SLOT_PRIORITY,
-            &[
-                SecondarySlot::HiddenCount,
-                SecondarySlot::UndoCount,
-                SecondarySlot::Version,
-                SecondarySlot::Watch,
-            ]
-        );
-    }
-
-    #[test]
-    fn visible_secondary_slots_hide_lowest_priority_first() {
-        let budget = STATUS_CHAR_BUDGET_PER_TIER * STATUS_PRIORITY.len();
-        assert_eq!(visible_secondary_slots(""), SECONDARY_SLOT_PRIORITY);
-        let short_status = "a".repeat(budget - 1);
-        assert_eq!(
-            visible_secondary_slots(&short_status),
-            SECONDARY_SLOT_PRIORITY
-        );
-
-        // Each extra full tier of status text hides one slot: 96/112/128/144 chars.
-        let at_budget = "a".repeat(budget);
-        assert_eq!(visible_secondary_slots(&at_budget), SECONDARY_SLOT_PRIORITY);
-        let one = "a".repeat(budget + STATUS_CHAR_BUDGET_PER_TIER);
-        assert_eq!(visible_secondary_slots(&one), &SECONDARY_SLOT_PRIORITY[..3]);
-        let two = "a".repeat(budget + STATUS_CHAR_BUDGET_PER_TIER * 2);
-        assert_eq!(visible_secondary_slots(&two), &SECONDARY_SLOT_PRIORITY[..2]);
-        let three = "a".repeat(budget + STATUS_CHAR_BUDGET_PER_TIER * 3);
-        assert_eq!(
-            visible_secondary_slots(&three),
-            &SECONDARY_SLOT_PRIORITY[..1]
-        );
-        let all = "a".repeat(budget + STATUS_CHAR_BUDGET_PER_TIER * 4);
-        assert!(visible_secondary_slots(&all).is_empty());
-        // Never panic or wrap even for a pathologically long status.
-        let huge = "a".repeat(budget + 10_000);
-        assert!(visible_secondary_slots(&huge).is_empty());
-    }
-
-    #[test]
-    fn join_status_notices_keeps_every_startup_message() {
-        let notices = vec![
-            "設定を保存できませんでした".to_string(),
-            "設定を読み取り専用で開きました: 理由".to_string(),
-            "エラー: 起動ディレクトリを開けませんでした".to_string(),
-        ];
-        assert_eq!(
-            join_status_notices(&notices),
-            "設定を保存できませんでした / 設定を読み取り専用で開きました: 理由 / エラー: 起動ディレクトリを開けませんでした"
-        );
-        assert_eq!(join_status_notices(&[]), "");
-        let single = vec!["唯一の通知".to_string()];
-        assert_eq!(join_status_notices(&single), "唯一の通知");
-    }
-
-    #[test]
     fn build_places_always_includes_trash_last() {
         let places = build_places();
         assert!(places.len() >= 2);
@@ -12570,19 +12493,6 @@ mod tests {
     }
 
     #[test]
-    fn tab_label_uses_last_component_or_root() {
-        use std::path::Path;
-        assert_eq!(tab_label(Path::new("/")), "ルート");
-        assert_eq!(tab_label(Path::new("/home/testuser")), "testuser");
-        assert_eq!(tab_label(Path::new("relative/dir")), "dir");
-        // AE06: `.` / `..` have no `file_name()`, so the previously untested
-        // fallback must keep the literal path via `display_path` instead of
-        // yielding an empty tab label.
-        assert_eq!(tab_label(Path::new(".")), ".");
-        assert_eq!(tab_label(Path::new("..")), "..");
-    }
-
-    #[test]
     fn format_selected_covers_dirs_and_files() {
         let base = Entry {
             name: OsString::from("item"),
@@ -12607,85 +12517,6 @@ mod tests {
             ..base
         };
         assert_eq!(format_selected_at(&dir, now), "item（フォルダ）");
-    }
-
-    #[test]
-    fn summarize_op_reports_files_dirs_and_skips() {
-        let stats = OpStats {
-            files: 3,
-            dirs: 1,
-            bytes: 42,
-            skipped: vec![PathBuf::from("/tmp/skip")],
-            created: vec![PathBuf::from("/tmp/dest")],
-        };
-        // BP02: five independent `contains` checks never fixed the " / "
-        // separators, the part order or the ": dest" suffix. Pin the whole
-        // message so a reordering or dropped delimiter fails the test.
-        assert_eq!(
-            summarize_op("コピー", &stats),
-            "コピーしました（3 ファイル / 1 フォルダ / 1 件スキップ）: dest"
-        );
-    }
-
-    #[test]
-    fn transfer_log_level_reflects_outcome() {
-        use tracing::Level;
-        assert_eq!(transfer_log_level(&None, false), Level::INFO);
-        assert_eq!(transfer_log_level(&None, true), Level::DEBUG);
-        assert_eq!(
-            transfer_log_level(&Some(OpError::Cancelled), false),
-            Level::DEBUG
-        );
-        let failure = Some(OpError::InvalidTarget("理由".to_string()));
-        assert_eq!(transfer_log_level(&failure, false), Level::ERROR);
-        assert_eq!(transfer_log_level(&failure, true), Level::DEBUG);
-    }
-
-    #[test]
-    fn transfer_skip_notice_preserves_drop_reasons() {
-        // T02: paste / move / drop now share one wording template, so only the
-        // reason label changes while the "N 件をスキップ" suffix stays common.
-        assert_eq!(transfer_skip_notice(&[]), "");
-        // Y02: 理由ラベルは strings.rs の定数経由で組み立てる。
-        assert_eq!(
-            transfer_skip_notice(&[(STATUS_SKIP_REASON_MISSING, 3)]),
-            "（存在しない項目 3 件をスキップ）"
-        );
-        let notice = transfer_skip_notice(&[
-            (STATUS_SKIP_REASON_MISSING, 2),
-            (STATUS_SKIP_REASON_SPECIAL, 1),
-        ]);
-        assert_eq!(notice, "（存在しない項目 2 / 特殊ファイル 1 件をスキップ）");
-        // Z03: 混在ケースで same_dir / same が消えないことを固定する。
-        let three = transfer_skip_notice(&[
-            (STATUS_SKIP_REASON_MISSING, 2),
-            (STATUS_SKIP_REASON_SPECIAL, 1),
-            (STATUS_SKIP_REASON_SAME_DIRECTORY, 3),
-        ]);
-        assert_eq!(
-            three,
-            "（存在しない項目 2 / 特殊ファイル 1 / 同じフォルダ 3 件をスキップ）"
-        );
-    }
-
-    #[test]
-    fn move_completion_clears_only_the_original_clipboard_slot() {
-        assert!(should_clear_clipboard(7, 7, true, true));
-        // Ctrl+C/X during the move installed a new slot (generation advanced).
-        assert!(!should_clear_clipboard(7, 8, true, true));
-        assert!(!should_clear_clipboard(7, 7, false, true));
-        assert!(!should_clear_clipboard(7, 7, true, false));
-        assert!(!should_clear_clipboard(7, 8, false, false));
-        // BE05: 世代は wrapping_add で進むため u64::MAX → 0 の折り返しでも
-        // 「開始時と同じなら消す / 進んだら残す」判定が維持されること。
-        assert_eq!(u64::MAX.wrapping_add(1), 0);
-        assert!(should_clear_clipboard(u64::MAX, u64::MAX, true, true));
-        assert!(!should_clear_clipboard(
-            u64::MAX,
-            u64::MAX.wrapping_add(1),
-            true,
-            true
-        ));
     }
 
     #[test]
@@ -12726,16 +12557,6 @@ mod tests {
             body.contains("                    start_generation,\n                    this.clipboard_generation,"),
             "the guard must compare the start snapshot with the live generation"
         );
-    }
-
-    #[test]
-    fn clipboard_is_cleared_only_when_every_source_is_confirmed_missing() {
-        assert!(clipboard_all_sources_missing(2, 0, 0));
-        // Unreadable sources stay transferable; a same-directory skip also
-        // leaves a live source behind, so neither may discard the slot.
-        assert!(!clipboard_all_sources_missing(2, 1, 0));
-        assert!(!clipboard_all_sources_missing(2, 0, 1));
-        assert!(!clipboard_all_sources_missing(0, 0, 0));
     }
 
     #[test]
@@ -13072,381 +12893,6 @@ mod tests {
             .find(|binding| binding.action == KeyAction::OpenTerminal)
             .expect("terminal binding");
         assert_eq!(format_chord(terminal_binding), "ctrl+k");
-    }
-
-    #[test]
-    fn empty_state_covers_all_views() {
-        use super::empty_state_message;
-        use super::ViewSource;
-
-        let (title, hint) = empty_state_message(ViewSource::Directory, false, None, 0, 0).unwrap();
-        assert_eq!(title, "このフォルダは空です");
-        assert!(hint.unwrap().contains("ドロップ"));
-
-        let (title, hint) = empty_state_message(ViewSource::Search, false, None, 0, 0).unwrap();
-        assert_eq!(title, "一致する項目がありません");
-        assert!(hint.unwrap().contains("検索語"));
-
-        let (title, hint) = empty_state_message(ViewSource::Search, false, None, 5, 0).unwrap();
-        assert_eq!(title, "絞り込みで全て除外されました");
-        assert!(hint.unwrap().contains("拡張子"));
-
-        let (title, hint) = empty_state_message(ViewSource::Trash, false, None, 0, 0).unwrap();
-        assert_eq!(title, "ゴミ箱は空です");
-        assert!(hint.unwrap().contains("完全削除"));
-
-        let (title, _) = empty_state_message(ViewSource::Directory, false, None, 5, 0).unwrap();
-        assert!(title.contains("隠しファイル 5 件"));
-
-        // V13: Trash rejects Ctrl+H, so it must not suggest the chord
-        // unconditionally; the recovery route is to leave Trash first.
-        let (title, _) = empty_state_message(ViewSource::Trash, false, None, 5, 0).unwrap();
-        assert_eq!(
-            title,
-            "隠しファイル 5 件が非表示です（ゴミ箱を出て Ctrl+H で表示）"
-        );
-        assert!(title.contains("ゴミ箱を出て Ctrl+H"));
-        assert!(!title.contains("（Ctrl+H で表示）"));
-
-        let (title, _) = empty_state_message(ViewSource::Directory, true, None, 0, 0).unwrap();
-        assert_eq!(title, "読み込み中…");
-
-        // AC07: the load-error recovery hint is view-specific. Ctrl+L only
-        // applies to the Directory view; Trash advertises the working exit
-        // chords (Alt+← / Backspace) and Search advertises Esc.
-        let (title, hint) =
-            empty_state_message(ViewSource::Directory, false, Some("読めません"), 0, 0).unwrap();
-        assert_eq!(title, "エラー: 読めません");
-        assert_eq!(
-            hint.as_deref(),
-            Some(crate::strings::LOAD_ERROR_HINT_DIRECTORY)
-        );
-        assert!(hint.unwrap().contains("Ctrl+L"));
-
-        let (_, hint) =
-            empty_state_message(ViewSource::Trash, false, Some("読めません"), 0, 0).unwrap();
-        assert_eq!(hint.as_deref(), Some(crate::strings::LOAD_ERROR_HINT_TRASH));
-        let trash_hint = hint.unwrap();
-        assert!(trash_hint.contains("F5"));
-        // AD02: Esc does not leave Trash, so the hint must advertise the
-        // actual exit chords instead of promising a key that only cancels ops.
-        assert!(trash_hint.contains("Alt+←"), "{trash_hint}");
-        assert!(trash_hint.contains("Backspace"), "{trash_hint}");
-        assert!(!trash_hint.contains("Esc"), "{trash_hint}");
-        assert!(!trash_hint.contains("Ctrl+L"));
-
-        let (_, hint) =
-            empty_state_message(ViewSource::Search, false, Some("読めません"), 0, 0).unwrap();
-        assert_eq!(
-            hint.as_deref(),
-            Some(crate::strings::LOAD_ERROR_HINT_SEARCH)
-        );
-        let search_hint = hint.unwrap();
-        assert!(search_hint.contains("F5"));
-        assert!(search_hint.contains("Esc"));
-        assert!(!search_hint.contains("Ctrl+L"));
-
-        assert!(empty_state_message(ViewSource::Directory, false, None, 3, 2).is_none());
-    }
-
-    #[test]
-    fn empty_state_error_overlay_prefixed_exactly_once() {
-        use super::{empty_state_message, ViewSource};
-
-        // AD01: `reload_trash` stores a status that already carries
-        // STATUS_ERROR_PREFIX, so the overlay must not add a second one.
-        let error = trash_load_error_status("permission denied");
-        let (title, hint) =
-            empty_state_message(ViewSource::Trash, false, Some(&error), 0, 0).unwrap();
-
-        assert_eq!(title, error);
-        assert_eq!(
-            title.matches(STATUS_ERROR_PREFIX).count(),
-            1,
-            "overlay must show the error prefix exactly once: {title}"
-        );
-        let doubled = format!("{STATUS_ERROR_PREFIX}{STATUS_ERROR_PREFIX}");
-        assert!(!title.contains(&doubled), "doubled prefix in: {title}");
-        assert_eq!(hint.as_deref(), Some(crate::strings::LOAD_ERROR_HINT_TRASH));
-
-        // A plain (unprefixed) error still gets exactly one prefix.
-        let (plain_title, _) =
-            empty_state_message(ViewSource::Trash, false, Some("読めません"), 0, 0).unwrap();
-        assert_eq!(plain_title, format!("{STATUS_ERROR_PREFIX}読めません"));
-        assert_eq!(plain_title.matches(STATUS_ERROR_PREFIX).count(), 1);
-    }
-
-    #[test]
-    fn selection_status_text_distinguishes_cursor_from_selection() {
-        use super::selection_status_text;
-
-        // U-11: with no selection the cursor must not be reported as a choice.
-        for implicit in [true, false] {
-            assert_eq!(
-                selection_status_text(0, Some("first.txt（フォルダ）"), implicit),
-                "選択なし"
-            );
-        }
-
-        // A load/reload auto-target is shown as a cursor, not a user pick.
-        assert_eq!(
-            selection_status_text(1, Some("__pycache__（フォルダ）"), true),
-            "カーソル: __pycache__（フォルダ）"
-        );
-        // An explicit click / keyboard selection keeps the "選択" label.
-        assert_eq!(
-            selection_status_text(1, Some("first.txt（フォルダ）"), false),
-            "選択: first.txt（フォルダ）"
-        );
-
-        // Missing or empty detail never claims a selection.
-        assert_eq!(selection_status_text(1, None, true), "選択なし");
-        assert_eq!(selection_status_text(1, None, false), "選択なし");
-        assert_eq!(selection_status_text(1, Some(""), false), "選択なし");
-
-        // Multi-selection count is independent of the implicit flag.
-        for implicit in [true, false] {
-            assert_eq!(
-                selection_status_text(3, Some("first.txt（フォルダ）"), implicit),
-                "3 件選択"
-            );
-        }
-    }
-
-    #[test]
-    fn implicit_selection_only_changes_the_single_entry_label() {
-        use super::selection_status_text;
-
-        // Dogfooding regression: a fresh load auto-selects the first row and
-        // must report it as a cursor, never as a user selection.
-        let detail = Some("__pycache__（フォルダ）");
-        assert_eq!(
-            selection_status_text(1, detail, true),
-            "カーソル: __pycache__（フォルダ）"
-        );
-        assert_eq!(
-            selection_status_text(1, detail, false),
-            "選択: __pycache__（フォルダ）"
-        );
-
-        // Operations still use `selection.len()`; an implicit path remains a
-        // real selection internally, so only the 1-entry text differs.
-        assert_eq!(selection_status_text(2, detail, true), "2 件選択");
-        assert_eq!(selection_status_text(2, detail, false), "2 件選択");
-    }
-
-    #[test]
-    fn summarize_op_handles_empty_stats() {
-        let message = summarize_op("移動", &OpStats::default());
-        assert_eq!(message, "移動しました");
-    }
-
-    #[test]
-    fn display_name_for_search_prefers_matching_roots_then_full_path() {
-        use super::{display_name_for, source_label_for, ViewSource};
-        use crate::model::Entry;
-        use std::ffi::OsString;
-
-        let cwd = PathBuf::from("/work/project");
-        let other_root = PathBuf::from("/data/shared");
-        let roots = vec![cwd.clone(), other_root.clone()];
-
-        let in_cwd = Entry {
-            name: OsString::from("main.rs"),
-            name_text: "main.rs".to_string(),
-            sort_key: "main.rs".to_lowercase(),
-            path: PathBuf::from("/work/project/src/main.rs"),
-            is_dir: false,
-            is_file: false,
-            is_symlink: false,
-            size: 1,
-            modified: None,
-        };
-        assert_eq!(
-            display_name_for(&in_cwd, ViewSource::Search, &cwd, &roots),
-            "src/main.rs"
-        );
-
-        let in_other_root = Entry {
-            name: OsString::from("notes.txt"),
-            name_text: "notes.txt".to_string(),
-            sort_key: "notes.txt".to_lowercase(),
-            path: PathBuf::from("/data/shared/docs/notes.txt"),
-            is_dir: false,
-            is_file: false,
-            is_symlink: false,
-            size: 1,
-            modified: None,
-        };
-        assert_eq!(
-            display_name_for(&in_other_root, ViewSource::Search, &cwd, &roots),
-            "docs/notes.txt"
-        );
-
-        let outside = Entry {
-            name: OsString::from("outside.txt"),
-            name_text: "outside.txt".to_string(),
-            sort_key: "outside.txt".to_lowercase(),
-            path: PathBuf::from("/elsewhere/outside.txt"),
-            is_dir: false,
-            is_file: false,
-            is_symlink: false,
-            size: 1,
-            modified: None,
-        };
-        assert_eq!(
-            display_name_for(&outside, ViewSource::Search, &cwd, &roots),
-            "/elsewhere/outside.txt"
-        );
-
-        let nested_parent = PathBuf::from("/data");
-        let nested_child = PathBuf::from("/data/shared");
-        let nested_roots = vec![cwd.clone(), nested_parent.clone(), nested_child.clone()];
-        assert_eq!(
-            display_name_for(&in_other_root, ViewSource::Search, &cwd, &nested_roots),
-            "docs/notes.txt"
-        );
-
-        // AC05: the "keep current best when a later root is longer" branch.
-        // With roots in short→long order the first relative name is already
-        // the shortest, so the later (longer) relative name must not replace it.
-        let short_first_roots = vec![nested_child, nested_parent];
-        assert_eq!(
-            display_name_for(&in_other_root, ViewSource::Search, &cwd, &short_first_roots),
-            "docs/notes.txt"
-        );
-
-        // R2-UX: two roots holding a file with the same name. The relative
-        // paths can still be identical, so the walked-root badge is what
-        // actually tells the two search results apart.
-        let make_same = |path: PathBuf| Entry {
-            name: OsString::from("README.md"),
-            name_text: "README.md".to_string(),
-            sort_key: "readme.md".to_string(),
-            path,
-            is_dir: false,
-            is_file: false,
-            is_symlink: false,
-            size: 1,
-            modified: None,
-        };
-        let first = make_same(PathBuf::from("/work/project/docs/README.md"));
-        let second = make_same(PathBuf::from("/data/shared/docs/README.md"));
-        assert_eq!(
-            display_name_for(&first, ViewSource::Search, &cwd, &roots),
-            "docs/README.md"
-        );
-        assert_eq!(
-            display_name_for(&second, ViewSource::Search, &cwd, &roots),
-            "docs/README.md"
-        );
-        assert_eq!(
-            source_label_for(&first, &roots),
-            Some("出典: project".to_string())
-        );
-        assert_eq!(
-            source_label_for(&second, &roots),
-            Some("出典: shared".to_string())
-        );
-
-        assert_eq!(
-            display_name_for(&in_other_root, ViewSource::Directory, &cwd, &roots),
-            "notes.txt"
-        );
-    }
-
-    #[test]
-    fn source_label_for_uses_the_most_specific_walked_root() {
-        use super::{source_label_for, walked_search_roots, SearchRunStats};
-        use crate::model::Entry;
-        use std::ffi::OsString;
-
-        let outer = PathBuf::from("/data");
-        let inner = PathBuf::from("/data/shared");
-        let other = PathBuf::from("/work/project");
-        let roots = vec![outer.clone(), inner.clone(), other.clone()];
-        let make = |path: PathBuf| Entry {
-            name: OsString::from("notes.txt"),
-            name_text: "notes.txt".to_string(),
-            sort_key: "notes.txt".to_string(),
-            path,
-            is_dir: false,
-            is_file: false,
-            is_symlink: false,
-            size: 1,
-            modified: None,
-        };
-        let in_inner = make(PathBuf::from("/data/shared/docs/notes.txt"));
-        // The inner root is the actual origin even though the outer one also
-        // matches via strip_prefix.
-        assert_eq!(
-            source_label_for(&in_inner, &roots),
-            Some("出典: shared".to_string())
-        );
-        assert_eq!(
-            source_label_for(&in_inner, &[outer.clone(), other.clone()]),
-            Some("出典: data".to_string())
-        );
-        assert_eq!(
-            source_label_for(&make(PathBuf::from("/elsewhere/notes.txt")), &roots),
-            None
-        );
-        // BH17: only roots the walk entered are eligible as origins.
-        let walked = walked_search_roots(
-            &roots,
-            SearchRunStats {
-                walked_roots: 2,
-                ..Default::default()
-            },
-        );
-        assert_eq!(walked, &roots[..2]);
-        assert_eq!(
-            source_label_for(&make(PathBuf::from("/work/project/notes.txt")), walked),
-            None
-        );
-    }
-
-    #[test]
-    fn display_name_for_root_path_falls_back_to_entry_name() {
-        // BF19: stripping a root from itself yields "", which used to render
-        // a blank label for a directory that matched the query.
-        use super::{display_name_for, ViewSource};
-        use crate::model::Entry;
-        use std::ffi::OsString;
-        use std::path::PathBuf;
-
-        let root = PathBuf::from("/work/project");
-        let other_root = PathBuf::from("/data/other");
-        let make = |path: PathBuf, name: &str| Entry {
-            name: OsString::from(name),
-            name_text: name.to_string(),
-            sort_key: name.to_lowercase(),
-            path,
-            is_dir: true,
-            is_file: false,
-            is_symlink: false,
-            size: 0,
-            modified: None,
-        };
-
-        assert_eq!(
-            display_name_for(
-                &make(root.clone(), "project"),
-                ViewSource::Search,
-                &root,
-                &[root.clone(), other_root.clone()]
-            ),
-            "project"
-        );
-        assert_eq!(
-            display_name_for(
-                &make(other_root.clone(), "other"),
-                ViewSource::Search,
-                &root,
-                &[root.clone(), other_root]
-            ),
-            "other"
-        );
     }
 
     #[test]
@@ -15105,51 +14551,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn bookmark_toggle_rejects_non_utf8_directory() {
-        use std::os::unix::ffi::OsStringExt;
-
-        // A cwd reached through the OS dialog can contain invalid UTF-8; the
-        // Ctrl+D guard must refuse it before `toggle_bookmark` and its assert.
-        let bad = PathBuf::from(OsString::from_vec(vec![b'/', b't', b'm', b'p', b'/', 0xff]));
-        assert_eq!(
-            bookmark_toggle_rejection(&bad),
-            Some(STATUS_BOOKMARK_NOT_PERSISTABLE.to_string())
-        );
-        assert_eq!(
-            bookmark_toggle_rejection(&PathBuf::from("/tmp/valid")),
-            None
-        );
-    }
-
-    #[test]
-    fn bookmark_toggle_rejects_empty_nul_and_oversized_paths() {
-        // `can_persist_path` is `sane_path`: non-empty, byte-bounded, NUL-free
-        // and UTF-8. Every violation must be rejected before the toggle touches
-        // bookmarks, not just the non-UTF-8 case (G14).
-        let rejected = Some(STATUS_BOOKMARK_NOT_PERSISTABLE.to_string());
-        // T04: the reason must stay generic — it is shown for all four
-        // violations, not only for non-UTF-8 paths.
-        let reason = rejected.as_ref().expect("a rejection reason");
-        assert!(!reason.contains("非UTF-8"), "{reason}");
-        assert!(reason.contains("保存できない形式"), "{reason}");
-        assert_eq!(bookmark_toggle_rejection(&PathBuf::new()), rejected);
-        assert_eq!(
-            bookmark_toggle_rejection(&PathBuf::from("tmp\0dir")),
-            rejected
-        );
-        assert_eq!(
-            bookmark_toggle_rejection(&PathBuf::from(
-                "x".repeat(crate::settings::MAX_PATH_BYTES + 1)
-            )),
-            rejected
-        );
-        assert_eq!(
-            bookmark_toggle_rejection(&PathBuf::from("/tmp/valid")),
-            None
-        );
-    }
-
     // U03: distinguish oversized serialization from lock contention instead
     // of showing a generic permissions/disk-space hint for every failure.
     #[test]
@@ -15630,11 +15031,6 @@ mod tests {
         );
     }
 
-    // G08: Ctrl+Tab / Ctrl+Shift+Tab step the settings TabBar with wrap-around.
-    // K07: Alt+1..Alt+5 jump directly to a page, so the digit→page map must
-    // cover all five displayed tabs and reject every other key.
-    // K08: RadioGroup is skipped by the Tab focus cycle, so Alt+S must always
-    // advance the sort choice and wrap after the last radio option.
     // AX10: the pure `next_*` helpers and `next_theme_choice` must all follow
     // the value lists actually rendered by the settings card. The source guard
     // fails if the UI arrays are reordered without updating the helpers.
@@ -15695,9 +15091,6 @@ mod tests {
         }
     }
 
-    // N01: `settings_row_shortcut` only inspects the key string, so the host
-    // must reject modified chords before calling it. Otherwise Ctrl+T / Alt+T /
-    // Shift+T would change the theme and swallow the global shortcut.
     // D13: every preview-then-write path must discard its in-memory changes
     // exactly when the disk write fails; a successful (or skipped) write keeps
     // the preview for the current session.
@@ -16777,110 +16170,6 @@ mod tests {
         assert!(!settings.remove_bookmark_label(path));
     }
 
-    #[test]
-    fn bookmark_label_is_settable_matches_setter_contract() {
-        use crate::model::{BookmarkLabel, MAX_BOOKMARK_LABELS, MAX_BOOKMARK_LABEL_BYTES};
-        use std::path::Path;
-
-        let mut settings = Settings::default();
-        let path = Path::new("/work/project");
-        assert!(bookmark_label_is_settable(&settings, path, " work "));
-        assert!(!bookmark_label_is_settable(&settings, path, ""));
-        assert!(!bookmark_label_is_settable(&settings, path, "   "));
-        let too_long = "x".repeat(MAX_BOOKMARK_LABEL_BYTES + 1);
-        assert!(!bookmark_label_is_settable(&settings, path, &too_long));
-        assert!(!bookmark_label_is_settable(&settings, path, "a\0b"));
-        assert!(!bookmark_label_is_settable(
-            &settings,
-            Path::new(""),
-            "work"
-        ));
-
-        // `sane_path` rejects these paths even though `BookmarkLabel::new`
-        // accepts them. Pair every pre-flight assertion with the real setter
-        // so the two contracts cannot drift apart again (E09).
-        let mut setter = Settings::default();
-        let nul_path = PathBuf::from("/work/pro\0ject");
-        assert!(!bookmark_label_is_settable(&settings, &nul_path, "work"));
-        assert!(!setter.set_bookmark_label(&nul_path, "work"));
-        let too_long_path = PathBuf::from(format!(
-            "/{}",
-            "x".repeat(crate::settings::MAX_PATH_BYTES + 1)
-        ));
-        assert!(!bookmark_label_is_settable(
-            &settings,
-            &too_long_path,
-            "work"
-        ));
-        assert!(!setter.set_bookmark_label(&too_long_path, "work"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStringExt;
-            let non_utf8 = PathBuf::from(OsString::from_vec(vec![b'/', 0xff]));
-            assert!(!bookmark_label_is_settable(&settings, &non_utf8, "work"));
-            assert!(!setter.set_bookmark_label(&non_utf8, "work"));
-        }
-
-        // Fill to the cap: a brand-new entry is refused, while the existing
-        // entry for `path` is still replaced in place by the real setter.
-        assert!(settings.set_bookmark_label(path, "seed"));
-        for index in 0..MAX_BOOKMARK_LABELS - 1 {
-            settings.bookmark_labels.push(BookmarkLabel {
-                path: PathBuf::from(format!("/other/{index}")),
-                label: format!("label {index}"),
-            });
-        }
-        assert_eq!(settings.bookmark_labels.len(), MAX_BOOKMARK_LABELS);
-        assert!(bookmark_label_is_settable(&settings, path, "new"));
-        assert!(settings.set_bookmark_label(path, "new"));
-        let fresh = Path::new("/fresh");
-        assert!(!bookmark_label_is_settable(&settings, fresh, "work"));
-        assert!(!settings.set_bookmark_label(fresh, "work"));
-    }
-
-    #[test]
-    fn bookmark_label_is_settable_accepts_exact_byte_limits() {
-        // Both guards reject only lengths *greater* than the cap, so a value
-        // sitting exactly on each limit must be accepted by the pre-flight and
-        // by the real setter (E09: keep the two contracts in lockstep).
-        let mut settings = Settings::default();
-
-        // One '/' plus (MAX_PATH_BYTES - 1) ASCII bytes hits the path cap.
-        let path_cap = crate::settings::MAX_PATH_BYTES;
-        let boundary_path = PathBuf::from(format!("/{}", "x".repeat(path_cap - 1)));
-        assert_eq!(
-            boundary_path.as_os_str().as_encoded_bytes().len(),
-            path_cap,
-            "test fixture must sit exactly on the path byte limit"
-        );
-
-        let label_cap = crate::model::MAX_BOOKMARK_LABEL_BYTES;
-        let boundary_label = "L".repeat(label_cap);
-        assert_eq!(
-            boundary_label.len(),
-            label_cap,
-            "test fixture must sit exactly on the label byte limit"
-        );
-
-        assert!(bookmark_label_is_settable(
-            &settings,
-            &boundary_path,
-            &boundary_label
-        ));
-        assert!(settings.set_bookmark_label(&boundary_path, &boundary_label));
-        assert_eq!(
-            settings.bookmark_label(&boundary_path),
-            Some(boundary_label.as_str())
-        );
-    }
-
-    #[test]
-    fn bookmark_label_helper_ignores_blank_values() {
-        assert_eq!(labeled_display_name("item", None), "item");
-        assert_eq!(labeled_display_name("item", Some("  ")), "item");
-        assert_eq!(labeled_display_name("item", Some(" home ")), "[home] item");
-    }
-
     // ------------------------------------------------------------------ F6-50
     // The terminal launcher's pure pieces are GPUI-free: the target directory,
     // the child-process argv/cwd contract and the status text are testable
@@ -16934,13 +16223,6 @@ mod tests {
             terminal_target_dir(Some(&directory), &cwd),
             PathBuf::from("/work/project/item")
         );
-    }
-
-    #[test]
-    fn version_label_matches_cargo_version() {
-        let label = version_label();
-        assert!(label.starts_with('v'));
-        assert_eq!(&label[1..], env!("CARGO_PKG_VERSION"));
     }
 
     #[test]
@@ -17009,182 +16291,6 @@ mod tests {
             "{rejected}"
         );
         assert_eq!(status_color(&rejected), C_RED, "{rejected}");
-    }
-
-    #[test]
-    fn bookmark_label_rejection_keeps_wording_and_is_red() {
-        // R05: ラベル設定拒否は strings.rs の接頭辞から組み立てられ、赤に分類される。
-        let rejection = bookmark_label_set_rejection(std::path::Path::new("/tmp/target"), None);
-        assert_eq!(rejection, "ラベルを設定できませんでした: /tmp/target");
-        assert_eq!(status_color(&rejection), C_RED, "{rejection}");
-    }
-
-    #[test]
-    fn bookmark_label_not_set_rejection_keeps_wording_and_is_red() {
-        // U05 / X03: 未設定拒否は strings.rs の共通接頭辞から組み立てられ、
-        // 緑に落ちない。期待値も同じ定数を使い、文言の乖離を検出できるようにする。
-        let status = bookmark_label_not_set_status(std::path::Path::new("/tmp/target"));
-        assert_eq!(
-            status,
-            format!("{STATUS_ERROR_PREFIX}{STATUS_BOOKMARK_LABEL_NOT_SET_PREFIX}/tmp/target")
-        );
-        assert!(status.contains(STATUS_ERROR_PREFIX), "{status}");
-        assert_eq!(status_color(&status), C_RED, "{status}");
-    }
-
-    #[test]
-    fn bookmark_label_rejection_reports_recoverable_reason() {
-        // U04: 拒否理由を添えて、ユーザーが対処できるようにする。
-        use crate::model::{BookmarkLabel, MAX_BOOKMARK_LABELS, MAX_BOOKMARK_LABEL_BYTES};
-
-        let settings = Settings::default();
-        let path = std::path::Path::new("/tmp/target");
-        assert_eq!(
-            bookmark_label_rejection_reason(&settings, path, "work"),
-            None
-        );
-        assert_eq!(
-            bookmark_label_set_rejection(path, None),
-            "ラベルを設定できませんでした: /tmp/target"
-        );
-        assert_eq!(
-            bookmark_label_rejection_reason(&settings, std::path::Path::new(""), "work"),
-            Some(STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH)
-        );
-        let too_long = "x".repeat(MAX_BOOKMARK_LABEL_BYTES + 1);
-        assert_eq!(
-            bookmark_label_rejection_reason(&settings, path, &too_long),
-            Some(STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL)
-        );
-
-        // 上限超過の新規ラベルだけが LIMIT。既存ラベルの置換は許可されたまま。
-        let mut full = Settings::default();
-        assert!(full.set_bookmark_label(path, "seed"));
-        for index in 0..MAX_BOOKMARK_LABELS - 1 {
-            full.bookmark_labels.push(BookmarkLabel {
-                path: PathBuf::from(format!("/other/{index}")),
-                label: format!("label {index}"),
-            });
-        }
-        assert_eq!(
-            bookmark_label_rejection_reason(&full, std::path::Path::new("/fresh"), "work"),
-            Some(STATUS_BOOKMARK_LABEL_REASON_LIMIT)
-        );
-        assert_eq!(bookmark_label_rejection_reason(&full, path, "new"), None);
-        let rejection =
-            bookmark_label_set_rejection(path, Some(STATUS_BOOKMARK_LABEL_REASON_LIMIT));
-        assert_eq!(
-            rejection,
-            "ラベルを設定できませんでした: /tmp/target（ラベルの保存件数が上限に達しました。不要なラベルを削除してから再試行してください）"
-        );
-        assert_eq!(status_color(&rejection), C_RED, "{rejection}");
-    }
-
-    #[test]
-    fn trash_load_error_is_prefixed_once_and_red() {
-        // U06 / X04: ゴミ箱読み込み失敗は strings.rs の接頭辞付きで組み立てられ、
-        // ステータスバー描画側での二重付与も起きない。
-        let error = trash_load_error_status("permission denied");
-        assert_eq!(
-            error,
-            format!("{STATUS_ERROR_PREFIX}{STATUS_TRASH_LOAD_FAILED_PREFIX}permission denied")
-        );
-        assert_eq!(status_color(&error), C_RED, "{error}");
-
-        let plain = "読み込み失敗";
-        assert_eq!(
-            load_error_display_text(plain),
-            format!("{STATUS_ERROR_PREFIX}{plain}")
-        );
-        assert_eq!(load_error_display_text(&error), error);
-        let doubled = format!("{STATUS_ERROR_PREFIX}{STATUS_ERROR_PREFIX}");
-        assert!(!load_error_display_text(&error).starts_with(&doubled));
-    }
-
-    #[test]
-    fn undo_missing_status_keeps_wording_and_is_red() {
-        // U07 / X08: 接尾辞は strings.rs の共有定数経由で組み立てられ、赤に分類される。
-        assert!(STATUS_UNDO_MISSING_SUFFIX.contains("存在しません"));
-        let status = undo_missing_status(std::path::Path::new("/tmp/current"));
-        assert_eq!(
-            status,
-            format!("{STATUS_UNDO_FAILED}: /tmp/current{STATUS_UNDO_MISSING_SUFFIX}")
-        );
-        assert!(status.contains(STATUS_UNDO_FAILED), "{status}");
-        assert_eq!(status_color(&status), C_RED, "{status}");
-    }
-
-    #[test]
-    fn undo_exists_status_keeps_wording_and_is_red() {
-        // AT03: EXISTS の場合も MISSING と同じく共有定数経由で組み立てられ、
-        // 赤に分類される。インライン format! に戻っていないことを固定する。
-        assert!(STATUS_UNDO_EXISTS_SUFFIX.contains("既に存在します"));
-        let status = undo_exists_status(std::path::Path::new("/tmp/target"));
-        assert_eq!(
-            status,
-            format!("{STATUS_UNDO_FAILED}: /tmp/target{STATUS_UNDO_EXISTS_SUFFIX}")
-        );
-        assert!(status.contains(STATUS_UNDO_FAILED), "{status}");
-        assert_eq!(status_color(&status), C_RED, "{status}");
-        let source = include_str!("main.rs");
-        let undo = source_region(
-            source,
-            "    fn undo_last(&mut self, cx: &mut Context<Self>) {",
-            "    fn redo_last(&mut self, cx: &mut Context<Self>) {",
-        );
-        assert!(
-            undo.contains("undo_exists_status(&target)"),
-            "rename undo must call the shared EXISTS helper"
-        );
-    }
-
-    #[test]
-    fn transfer_progress_status_shares_the_cancel_hint() {
-        // U08: 転送進捗のキャンセル案内は STATUS_CANCEL_HINT を共有する。
-        let status = transfer_progress_status("コピー", 1024, 2048);
-        assert_eq!(status, "コピー中… 1.0 K / 2.0 K （Esc でキャンセル）");
-        assert!(status.ends_with(STATUS_CANCEL_HINT), "{status}");
-        assert_eq!(STATUS_CANCEL_HINT, "（Esc でキャンセル）");
-    }
-
-    #[test]
-    fn transfer_progress_status_explains_the_verification_phase() {
-        // BB07: reaching 100% means the byte copy finished; BA01 verification
-        // follows without its own notification, so the label must say so.
-        let status = transfer_progress_status("コピー", 2048, 2048);
-        assert_eq!(
-            status,
-            format!("コピー中… 2.0 K / 2.0 K （コピー{STATUS_TRANSFER_VERIFY_SUFFIX}）{STATUS_CANCEL_HINT}")
-        );
-        assert!(status.contains(STATUS_TRANSFER_VERIFY_SUFFIX));
-        assert!(status.ends_with(STATUS_CANCEL_HINT));
-        // A total of zero (a pure rename / skipped item) is not "100% copied".
-        let no_bytes = transfer_progress_status("移動", 0, 0);
-        assert!(!no_bytes.contains(STATUS_TRANSFER_VERIFY_SUFFIX));
-    }
-
-    #[test]
-    fn progress_pump_throttles_repeated_zero_samples() {
-        // BB06: the first zero sample is the initial estimate and must show,
-        // but later zeros are throttled just like non-zero byte counts.
-        assert!(should_forward_progress(false, 0, 0, Duration::ZERO));
-        assert!(!should_forward_progress(
-            true,
-            0,
-            0,
-            Duration::from_millis(10)
-        ));
-        assert!(should_forward_progress(true, 0, 0, PROGRESS_THROTTLE));
-        // Real bytes are still throttled and never regress.
-        assert!(!should_forward_progress(
-            true,
-            100,
-            0,
-            Duration::from_millis(10)
-        ));
-        assert!(should_forward_progress(true, 100, 0, PROGRESS_THROTTLE));
-        assert!(!should_forward_progress(true, 100, 100, PROGRESS_THROTTLE));
-        assert!(!should_forward_progress(true, 50, 100, PROGRESS_THROTTLE));
     }
 
     #[test]
@@ -18623,7 +17729,7 @@ mod tests {
         assert_eq!(keymap.resolve("t", true, false, true), KeyAction::NewTab);
     }
 
-    // --- BE10 / BE11 / BE12: shared mouse-interaction helpers ---------------
+    // --- BE11 / BE12: shared mouse-interaction helpers ----------------------
 
     #[test]
     fn grid_name_tooltip_keeps_the_shared_source_guard() {
@@ -19139,43 +18245,6 @@ mod tests {
     }
 
     #[test]
-    fn trash_all_failed_message_includes_failure_count_and_error_classification() {
-        let failures = vec![
-            (PathBuf::from("/tmp/a.txt"), "permission denied".to_string()),
-            (PathBuf::from("/tmp/b.txt"), "busy".to_string()),
-        ];
-        let message = format_trash_all_failed_message(&failures);
-        assert!(
-            message.contains("2 件失敗"),
-            "missing failure count: {message}"
-        );
-        assert!(
-            message.contains("permission denied"),
-            "missing detail: {message}"
-        );
-        assert_eq!(status_color(&message), C_RED);
-
-        let empty_detail = vec![(PathBuf::from("/tmp/c.txt"), String::new())];
-        let no_detail = format_trash_all_failed_message(&empty_detail);
-        assert!(no_detail.contains("1 件失敗"), "missing count: {no_detail}");
-        assert_eq!(status_color(&no_detail), C_RED);
-    }
-
-    #[test]
-    fn open_path_error_formatting_classifies_not_found_and_permission_denied() {
-        let path = Path::new("/tmp/secret.txt");
-        let not_found = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
-        let msg_nf = format_open_path_error(path, &not_found);
-        assert!(msg_nf.contains(STATUS_PATH_GONE));
-        assert_eq!(status_color(&msg_nf), C_RED);
-
-        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
-        let msg_pd = format_open_path_error(path, &denied);
-        assert!(msg_pd.contains(STATUS_ACCESS_DENIED));
-        assert_eq!(status_color(&msg_pd), C_RED);
-    }
-
-    #[test]
     fn thumbnail_completion_action_notifies_on_generation_mismatch_when_enabled() {
         use super::{thumbnail_completion_action, ThumbnailCompletionAction};
         assert_eq!(
@@ -19459,5 +18528,29 @@ mod tests {
         assert!(diff.removed.contains(&d));
         assert!(!diff.removed.contains(&a));
         assert!(!diff.removed.contains(&c));
+    }
+
+    #[test]
+    fn undo_exists_status_keeps_wording_and_is_red() {
+        // AT03: EXISTS の場合も MISSING と同じく共有定数経由で組み立てられ、
+        // 赤に分類される。インライン format! に戻っていないことを固定する。
+        assert!(STATUS_UNDO_EXISTS_SUFFIX.contains("既に存在します"));
+        let status = undo_exists_status(std::path::Path::new("/tmp/target"));
+        assert_eq!(
+            status,
+            format!("{STATUS_UNDO_FAILED}: /tmp/target{STATUS_UNDO_EXISTS_SUFFIX}")
+        );
+        assert!(status.contains(STATUS_UNDO_FAILED), "{status}");
+        assert_eq!(status_color(&status), C_RED, "{status}");
+        let source = include_str!("main.rs");
+        let undo = source_region(
+            source,
+            "    fn undo_last(&mut self, cx: &mut Context<Self>) {",
+            "    fn redo_last(&mut self, cx: &mut Context<Self>) {",
+        );
+        assert!(
+            undo.contains("undo_exists_status(&target)"),
+            "rename undo must call the shared EXISTS helper"
+        );
     }
 }

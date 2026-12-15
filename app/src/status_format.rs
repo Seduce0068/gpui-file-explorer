@@ -279,3 +279,433 @@ pub(crate) fn format_trash_all_failed_message(failures: &[(PathBuf, String)]) ->
         format!("{STATUS_TRASH_ALL_FAILED}（{count} 件失敗）: {detail}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::palette::{status_color, C_RED};
+    use crate::strings::{
+        STATUS_ACCESS_DENIED, STATUS_ERROR_PREFIX, STATUS_PATH_GONE, STATUS_PRIORITY,
+    };
+
+    #[test]
+    fn status_priority_anchors_secondary_slot_order() {
+        assert_eq!(STATUS_PRIORITY.last(), Some(&"監視状態"));
+        // BP01: len/last only pinned the ends — a swapped middle pair kept the
+        // test green while changing the hide order. Fix the full literal order.
+        assert_eq!(
+            SECONDARY_SLOT_PRIORITY,
+            &[
+                SecondarySlot::HiddenCount,
+                SecondarySlot::UndoCount,
+                SecondarySlot::Version,
+                SecondarySlot::Watch,
+            ]
+        );
+    }
+
+    #[test]
+    fn visible_secondary_slots_hide_lowest_priority_first() {
+        let budget = STATUS_CHAR_BUDGET_PER_TIER * STATUS_PRIORITY.len();
+        assert_eq!(visible_secondary_slots(""), SECONDARY_SLOT_PRIORITY);
+        let short_status = "a".repeat(budget - 1);
+        assert_eq!(
+            visible_secondary_slots(&short_status),
+            SECONDARY_SLOT_PRIORITY
+        );
+
+        // Each extra full tier of status text hides one slot: 96/112/128/144 chars.
+        let at_budget = "a".repeat(budget);
+        assert_eq!(visible_secondary_slots(&at_budget), SECONDARY_SLOT_PRIORITY);
+        let one = "a".repeat(budget + STATUS_CHAR_BUDGET_PER_TIER);
+        assert_eq!(visible_secondary_slots(&one), &SECONDARY_SLOT_PRIORITY[..3]);
+        let two = "a".repeat(budget + STATUS_CHAR_BUDGET_PER_TIER * 2);
+        assert_eq!(visible_secondary_slots(&two), &SECONDARY_SLOT_PRIORITY[..2]);
+        let three = "a".repeat(budget + STATUS_CHAR_BUDGET_PER_TIER * 3);
+        assert_eq!(
+            visible_secondary_slots(&three),
+            &SECONDARY_SLOT_PRIORITY[..1]
+        );
+        let all = "a".repeat(budget + STATUS_CHAR_BUDGET_PER_TIER * 4);
+        assert!(visible_secondary_slots(&all).is_empty());
+        // Never panic or wrap even for a pathologically long status.
+        let huge = "a".repeat(budget + 10_000);
+        assert!(visible_secondary_slots(&huge).is_empty());
+    }
+
+    #[test]
+    fn join_status_notices_keeps_every_startup_message() {
+        let notices = vec![
+            "設定を保存できませんでした".to_string(),
+            "設定を読み取り専用で開きました: 理由".to_string(),
+            "エラー: 起動ディレクトリを開けませんでした".to_string(),
+        ];
+        assert_eq!(
+            join_status_notices(&notices),
+            "設定を保存できませんでした / 設定を読み取り専用で開きました: 理由 / エラー: 起動ディレクトリを開けませんでした"
+        );
+        assert_eq!(join_status_notices(&[]), "");
+        let single = vec!["唯一の通知".to_string()];
+        assert_eq!(join_status_notices(&single), "唯一の通知");
+    }
+
+    #[test]
+    fn tab_label_uses_last_component_or_root() {
+        use std::path::Path;
+        assert_eq!(tab_label(Path::new("/")), "ルート");
+        assert_eq!(tab_label(Path::new("/home/testuser")), "testuser");
+        assert_eq!(tab_label(Path::new("relative/dir")), "dir");
+        // AE06: `.` / `..` have no `file_name()`, so the previously untested
+        // fallback must keep the literal path via `display_path` instead of
+        // yielding an empty tab label.
+        assert_eq!(tab_label(Path::new(".")), ".");
+        assert_eq!(tab_label(Path::new("..")), "..");
+    }
+
+    #[test]
+    fn selection_status_text_distinguishes_cursor_from_selection() {
+        use selection_status_text;
+
+        // U-11: with no selection the cursor must not be reported as a choice.
+        for implicit in [true, false] {
+            assert_eq!(
+                selection_status_text(0, Some("first.txt（フォルダ）"), implicit),
+                "選択なし"
+            );
+        }
+
+        // A load/reload auto-target is shown as a cursor, not a user pick.
+        assert_eq!(
+            selection_status_text(1, Some("__pycache__（フォルダ）"), true),
+            "カーソル: __pycache__（フォルダ）"
+        );
+        // An explicit click / keyboard selection keeps the "選択" label.
+        assert_eq!(
+            selection_status_text(1, Some("first.txt（フォルダ）"), false),
+            "選択: first.txt（フォルダ）"
+        );
+
+        // Missing or empty detail never claims a selection.
+        assert_eq!(selection_status_text(1, None, true), "選択なし");
+        assert_eq!(selection_status_text(1, None, false), "選択なし");
+        assert_eq!(selection_status_text(1, Some(""), false), "選択なし");
+
+        // Multi-selection count is independent of the implicit flag.
+        for implicit in [true, false] {
+            assert_eq!(
+                selection_status_text(3, Some("first.txt（フォルダ）"), implicit),
+                "3 件選択"
+            );
+        }
+    }
+
+    #[test]
+    fn implicit_selection_only_changes_the_single_entry_label() {
+        use selection_status_text;
+
+        // Dogfooding regression: a fresh load auto-selects the first row and
+        // must report it as a cursor, never as a user selection.
+        let detail = Some("__pycache__（フォルダ）");
+        assert_eq!(
+            selection_status_text(1, detail, true),
+            "カーソル: __pycache__（フォルダ）"
+        );
+        assert_eq!(
+            selection_status_text(1, detail, false),
+            "選択: __pycache__（フォルダ）"
+        );
+
+        // Operations still use `selection.len()`; an implicit path remains a
+        // real selection internally, so only the 1-entry text differs.
+        assert_eq!(selection_status_text(2, detail, true), "2 件選択");
+        assert_eq!(selection_status_text(2, detail, false), "2 件選択");
+    }
+
+    #[test]
+    fn display_name_for_search_prefers_matching_roots_then_full_path() {
+        use super::{display_name_for, source_label_for, ViewSource};
+        use crate::model::Entry;
+        use std::ffi::OsString;
+
+        let cwd = PathBuf::from("/work/project");
+        let other_root = PathBuf::from("/data/shared");
+        let roots = vec![cwd.clone(), other_root.clone()];
+
+        let in_cwd = Entry {
+            name: OsString::from("main.rs"),
+            name_text: "main.rs".to_string(),
+            sort_key: "main.rs".to_lowercase(),
+            path: PathBuf::from("/work/project/src/main.rs"),
+            is_dir: false,
+            is_file: false,
+            is_symlink: false,
+            size: 1,
+            modified: None,
+        };
+        assert_eq!(
+            display_name_for(&in_cwd, ViewSource::Search, &cwd, &roots),
+            "src/main.rs"
+        );
+
+        let in_other_root = Entry {
+            name: OsString::from("notes.txt"),
+            name_text: "notes.txt".to_string(),
+            sort_key: "notes.txt".to_lowercase(),
+            path: PathBuf::from("/data/shared/docs/notes.txt"),
+            is_dir: false,
+            is_file: false,
+            is_symlink: false,
+            size: 1,
+            modified: None,
+        };
+        assert_eq!(
+            display_name_for(&in_other_root, ViewSource::Search, &cwd, &roots),
+            "docs/notes.txt"
+        );
+
+        let outside = Entry {
+            name: OsString::from("outside.txt"),
+            name_text: "outside.txt".to_string(),
+            sort_key: "outside.txt".to_lowercase(),
+            path: PathBuf::from("/elsewhere/outside.txt"),
+            is_dir: false,
+            is_file: false,
+            is_symlink: false,
+            size: 1,
+            modified: None,
+        };
+        assert_eq!(
+            display_name_for(&outside, ViewSource::Search, &cwd, &roots),
+            "/elsewhere/outside.txt"
+        );
+
+        let nested_parent = PathBuf::from("/data");
+        let nested_child = PathBuf::from("/data/shared");
+        let nested_roots = vec![cwd.clone(), nested_parent.clone(), nested_child.clone()];
+        assert_eq!(
+            display_name_for(&in_other_root, ViewSource::Search, &cwd, &nested_roots),
+            "docs/notes.txt"
+        );
+
+        // AC05: the "keep current best when a later root is longer" branch.
+        // With roots in short→long order the first relative name is already
+        // the shortest, so the later (longer) relative name must not replace it.
+        let short_first_roots = vec![nested_child, nested_parent];
+        assert_eq!(
+            display_name_for(&in_other_root, ViewSource::Search, &cwd, &short_first_roots),
+            "docs/notes.txt"
+        );
+
+        // R2-UX: two roots holding a file with the same name. The relative
+        // paths can still be identical, so the walked-root badge is what
+        // actually tells the two search results apart.
+        let make_same = |path: PathBuf| Entry {
+            name: OsString::from("README.md"),
+            name_text: "README.md".to_string(),
+            sort_key: "readme.md".to_string(),
+            path,
+            is_dir: false,
+            is_file: false,
+            is_symlink: false,
+            size: 1,
+            modified: None,
+        };
+        let first = make_same(PathBuf::from("/work/project/docs/README.md"));
+        let second = make_same(PathBuf::from("/data/shared/docs/README.md"));
+        assert_eq!(
+            display_name_for(&first, ViewSource::Search, &cwd, &roots),
+            "docs/README.md"
+        );
+        assert_eq!(
+            display_name_for(&second, ViewSource::Search, &cwd, &roots),
+            "docs/README.md"
+        );
+        assert_eq!(
+            source_label_for(&first, &roots),
+            Some("出典: project".to_string())
+        );
+        assert_eq!(
+            source_label_for(&second, &roots),
+            Some("出典: shared".to_string())
+        );
+
+        assert_eq!(
+            display_name_for(&in_other_root, ViewSource::Directory, &cwd, &roots),
+            "notes.txt"
+        );
+    }
+
+    #[test]
+    fn source_label_for_uses_the_most_specific_walked_root() {
+        use crate::model::Entry;
+        use crate::search_summary::{walked_search_roots, SearchRunStats};
+        use std::ffi::OsString;
+
+        let outer = PathBuf::from("/data");
+        let inner = PathBuf::from("/data/shared");
+        let other = PathBuf::from("/work/project");
+        let roots = vec![outer.clone(), inner.clone(), other.clone()];
+        let make = |path: PathBuf| Entry {
+            name: OsString::from("notes.txt"),
+            name_text: "notes.txt".to_string(),
+            sort_key: "notes.txt".to_string(),
+            path,
+            is_dir: false,
+            is_file: false,
+            is_symlink: false,
+            size: 1,
+            modified: None,
+        };
+        let in_inner = make(PathBuf::from("/data/shared/docs/notes.txt"));
+        // The inner root is the actual origin even though the outer one also
+        // matches via strip_prefix.
+        assert_eq!(
+            source_label_for(&in_inner, &roots),
+            Some("出典: shared".to_string())
+        );
+        assert_eq!(
+            source_label_for(&in_inner, &[outer.clone(), other.clone()]),
+            Some("出典: data".to_string())
+        );
+        assert_eq!(
+            source_label_for(&make(PathBuf::from("/elsewhere/notes.txt")), &roots),
+            None
+        );
+        // BH17: only roots the walk entered are eligible as origins.
+        let walked = walked_search_roots(
+            &roots,
+            SearchRunStats {
+                walked_roots: 2,
+                ..Default::default()
+            },
+        );
+        assert_eq!(walked, &roots[..2]);
+        assert_eq!(
+            source_label_for(&make(PathBuf::from("/work/project/notes.txt")), walked),
+            None
+        );
+    }
+
+    #[test]
+    fn display_name_for_root_path_falls_back_to_entry_name() {
+        // BF19: stripping a root from itself yields "", which used to render
+        // a blank label for a directory that matched the query.
+        use super::{display_name_for, ViewSource};
+        use crate::model::Entry;
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+
+        let root = PathBuf::from("/work/project");
+        let other_root = PathBuf::from("/data/other");
+        let make = |path: PathBuf, name: &str| Entry {
+            name: OsString::from(name),
+            name_text: name.to_string(),
+            sort_key: name.to_lowercase(),
+            path,
+            is_dir: true,
+            is_file: false,
+            is_symlink: false,
+            size: 0,
+            modified: None,
+        };
+
+        assert_eq!(
+            display_name_for(
+                &make(root.clone(), "project"),
+                ViewSource::Search,
+                &root,
+                &[root.clone(), other_root.clone()]
+            ),
+            "project"
+        );
+        assert_eq!(
+            display_name_for(
+                &make(other_root.clone(), "other"),
+                ViewSource::Search,
+                &root,
+                &[root.clone(), other_root]
+            ),
+            "other"
+        );
+    }
+
+    #[test]
+    fn version_label_matches_cargo_version() {
+        let label = version_label();
+        assert!(label.starts_with('v'));
+        assert_eq!(&label[1..], env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn trash_load_error_is_prefixed_once_and_red() {
+        // U06 / X04: ゴミ箱読み込み失敗は strings.rs の接頭辞付きで組み立てられ、
+        // ステータスバー描画側での二重付与も起きない。
+        let error = trash_load_error_status("permission denied");
+        assert_eq!(
+            error,
+            format!("{STATUS_ERROR_PREFIX}{STATUS_TRASH_LOAD_FAILED_PREFIX}permission denied")
+        );
+        assert_eq!(status_color(&error), C_RED, "{error}");
+
+        let plain = "読み込み失敗";
+        assert_eq!(
+            load_error_display_text(plain),
+            format!("{STATUS_ERROR_PREFIX}{plain}")
+        );
+        assert_eq!(load_error_display_text(&error), error);
+        let doubled = format!("{STATUS_ERROR_PREFIX}{STATUS_ERROR_PREFIX}");
+        assert!(!load_error_display_text(&error).starts_with(&doubled));
+    }
+
+    #[test]
+    fn undo_missing_status_keeps_wording_and_is_red() {
+        // U07 / X08: 接尾辞は strings.rs の共有定数経由で組み立てられ、赤に分類される。
+        assert!(STATUS_UNDO_MISSING_SUFFIX.contains("存在しません"));
+        let status = undo_missing_status(std::path::Path::new("/tmp/current"));
+        assert_eq!(
+            status,
+            format!("{STATUS_UNDO_FAILED}: /tmp/current{STATUS_UNDO_MISSING_SUFFIX}")
+        );
+        assert!(status.contains(STATUS_UNDO_FAILED), "{status}");
+        assert_eq!(status_color(&status), C_RED, "{status}");
+    }
+
+    #[test]
+    fn trash_all_failed_message_includes_failure_count_and_error_classification() {
+        let failures = vec![
+            (PathBuf::from("/tmp/a.txt"), "permission denied".to_string()),
+            (PathBuf::from("/tmp/b.txt"), "busy".to_string()),
+        ];
+        let message = format_trash_all_failed_message(&failures);
+        assert!(
+            message.contains("2 件失敗"),
+            "missing failure count: {message}"
+        );
+        assert!(
+            message.contains("permission denied"),
+            "missing detail: {message}"
+        );
+        assert_eq!(status_color(&message), C_RED);
+
+        let empty_detail = vec![(PathBuf::from("/tmp/c.txt"), String::new())];
+        let no_detail = format_trash_all_failed_message(&empty_detail);
+        assert!(no_detail.contains("1 件失敗"), "missing count: {no_detail}");
+        assert_eq!(status_color(&no_detail), C_RED);
+    }
+
+    #[test]
+    fn open_path_error_formatting_classifies_not_found_and_permission_denied() {
+        let path = Path::new("/tmp/secret.txt");
+        let not_found = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+        let msg_nf = format_open_path_error(path, &not_found);
+        assert!(msg_nf.contains(STATUS_PATH_GONE));
+        assert_eq!(status_color(&msg_nf), C_RED);
+
+        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        let msg_pd = format_open_path_error(path, &denied);
+        assert!(msg_pd.contains(STATUS_ACCESS_DENIED));
+        assert_eq!(status_color(&msg_pd), C_RED);
+    }
+}
