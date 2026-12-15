@@ -424,8 +424,8 @@ mod dialog_and_bar_hint_tests {
                 "crate::strings::HISTORY_DIALOG_FOOTER_HINT",
                 "HISTORY_DIALOG_FOOTER_HINT",
                 HISTORY_DIALOG_FOOTER_HINT,
-                "main.rs",
-                main_source,
+                "dialogs.rs",
+                dialogs_source,
             ),
             (
                 "crate::strings::LOCATION_BAR_HINT",
@@ -479,14 +479,14 @@ mod dialog_and_bar_hint_tests {
         // モーダルガードで実際に「閉じる」操作として扱われることを双方向で固定する。
         // 文言だけを変えても、キールートだけを変えてもこのテストは落ちる。
         assert!(HISTORY_DIALOG_FOOTER_HINT.contains("Ctrl+Shift+U"));
-        let main_source = include_str!("main.rs");
+        let shortcuts_source = include_str!("shortcuts.rs");
         let routing_source = include_str!("view_routing.rs");
         assert!(
             routing_source.contains("fn undo_history_key_closes(action: KeyAction) -> bool"),
             "view_routing.rs must define the pure undo-history close helper"
         );
         assert!(
-            main_source.contains("undo_history_key_closes(action)"),
+            shortcuts_source.contains("undo_history_key_closes(action)"),
             "the dialog guard must dispatch through the close helper"
         );
         let helper = routing_source
@@ -3683,8 +3683,10 @@ mod tests {
             );
         }
         assert!(
-            main_source.matches("DIALOG_FOOTER_HINT").count()
-                + dialogs_source.matches("DIALOG_FOOTER_HINT").count()
+            dialogs_source.matches("DIALOG_FOOTER_HINT").count()
+                + dialogs_source
+                    .matches("dialog_footer_hint_for_session(")
+                    .count()
                 >= 4,
             "all four dialogs must share the canonical footer"
         );
@@ -4208,12 +4210,14 @@ mod tests {
             STATUS_SEARCH_PROMPT,
             "検索語を入力して Enter（Esc で閉じる）"
         );
-        let source = include_str!("main.rs");
+        let main_source = include_str!("main.rs");
+        let search_source = include_str!("search_controller.rs");
         assert!(
-            !source.contains(STATUS_SEARCH_PROMPT),
-            "search prompt must not be inlined in main.rs"
+            !main_source.contains(STATUS_SEARCH_PROMPT)
+                && !search_source.contains(STATUS_SEARCH_PROMPT),
+            "search prompt must not be inlined"
         );
-        assert!(source.contains("STATUS_SEARCH_PROMPT"));
+        assert!(search_source.contains("STATUS_SEARCH_PROMPT"));
     }
 
     #[test]
