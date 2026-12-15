@@ -209,3 +209,76 @@ pub(crate) fn restore_trash_ids(entries: &[(PathBuf, OsString)]) -> RestoreByIdO
     }
     restore_outcome_with_occupied_paths(partition_restore_outcome(&missing, &attempts), &occupied)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::op_token::install_op_token;
+    use crate::trash_undo::split_undo_trash_items;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[test]
+    fn cancelled_trash_batch_does_not_delete_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-f6-09-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("keep.txt");
+        std::fs::write(&file, b"keep").unwrap();
+
+        let mut id = 0;
+        let mut cancel = None;
+        let token = install_op_token(&mut id, &mut cancel);
+        token.cancel();
+
+        let (trashed, failures, cancelled) = trash_batch(vec![file.clone()], &token.cancel);
+        assert!(cancelled);
+        assert!(trashed.is_empty());
+        assert!(failures.is_empty());
+        assert!(file.exists(), "Esc must stop before the first deletion");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // AZ07: an occupied original path is an id-level collision, not a missing
+    // trash item and never a successful restore of a foreign file.
+    #[test]
+    fn restore_outcome_with_occupied_paths_keeps_the_id_in_undo() {
+        let id_a = OsString::from("id-a");
+        let id_b = OsString::from("id-b");
+        let occupied = vec![(id_b.clone(), STATUS_TRASH_RESTORE_OCCUPIED.to_string())];
+        let outcome = restore_outcome_with_occupied_paths(
+            gfe_core::trash_view::RestoreByIdOutcome {
+                restored_ids: vec![id_a.clone()],
+                missing_ids: vec![id_b.clone()],
+                failed: Vec::new(),
+            },
+            &occupied,
+        );
+        assert_eq!(outcome.restored_ids, vec![id_a]);
+        assert!(
+            outcome.missing_ids.is_empty(),
+            "an occupied id must not be reported as 行方不明"
+        );
+        assert_eq!(outcome.failed, occupied);
+
+        let recorded = vec![
+            (PathBuf::from("/tmp/a.txt"), OsString::from("id-a")),
+            (PathBuf::from("/tmp/b.txt"), id_b.clone()),
+        ];
+        let (redo, undo) = split_undo_trash_items(&recorded, &outcome);
+        assert_eq!(redo, vec![recorded[0].clone()]);
+        assert_eq!(undo, vec![recorded[1].clone()]);
+
+        // Re-applying the same facts must not duplicate the failure entry.
+        let again = restore_outcome_with_occupied_paths(outcome.clone(), &occupied);
+        assert_eq!(again, outcome);
+    }
+}

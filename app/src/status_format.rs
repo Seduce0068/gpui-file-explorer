@@ -289,6 +289,8 @@ mod tests {
     use crate::strings::{
         STATUS_ACCESS_DENIED, STATUS_ERROR_PREFIX, STATUS_PATH_GONE, STATUS_PRIORITY,
     };
+    use std::ffi::OsString;
+    use std::time::Duration;
 
     #[test]
     fn status_priority_anchors_secondary_slot_order() {
@@ -707,5 +709,32 @@ mod tests {
         let msg_pd = format_open_path_error(path, &denied);
         assert!(msg_pd.contains(STATUS_ACCESS_DENIED));
         assert_eq!(status_color(&msg_pd), C_RED);
+    }
+
+    #[test]
+    fn format_selected_covers_dirs_and_files() {
+        let base = Entry {
+            name: OsString::from("item"),
+            name_text: "item".to_string(),
+            sort_key: "item".to_string(),
+            path: PathBuf::from("/tmp/item"),
+            is_dir: false,
+            is_file: false,
+            is_symlink: false,
+            size: 2048,
+            modified: Some(SystemTime::UNIX_EPOCH),
+        };
+        // BP02: starts_with/contains ignored the separator, the field order and
+        // the age. Pin a fixed clock through the pure path and compare the whole
+        // string; 2048 B == "2.0 K" and 180 s == "3分前".
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(180);
+        assert_eq!(format_selected_at(&base, now), "item（2.0 K / 3分前）");
+
+        let dir = Entry {
+            is_dir: true,
+            is_file: false,
+            ..base
+        };
+        assert_eq!(format_selected_at(&dir, now), "item（フォルダ）");
     }
 }

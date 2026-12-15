@@ -253,6 +253,7 @@ pub(crate) fn context_menu_anchor(
 mod tests {
     use super::*;
     use crate::keymap::{KeyAction, KeyMap};
+    use crate::palette::{status_color, C_GREEN, C_RED};
     use crate::strings::{SEARCH_IN_PROGRESS_LABEL, STATUS_RESCAN_FAILED, STATUS_SEARCH_STALE};
 
     #[test]
@@ -603,5 +604,179 @@ mod tests {
             compose_rescan(&format!("{SEARCH_IN_PROGRESS_LABEL}「rs」")),
             STATUS_SEARCH_STALE
         );
+    }
+
+    #[test]
+    fn rescan_failed_survives_watch_changed_until_success() {
+        // Z02: 再スキャン失敗は次回の成功読み込みまで保持する（strings.rs F6-36）。
+        let failed = format!("{STATUS_RESCAN_FAILED}: permission denied");
+        assert_eq!(status_color(&failed), C_RED);
+        assert!(failed.contains("（F5 で再読込）"), "F5 導線が残ること");
+
+        // 監視イベントの "変更を検出しました" は失敗を上書きしない。
+        let after_watch = reconcile_aware_status(&failed, STATUS_CHANGED);
+        assert_eq!(after_watch, failed, "watch event must not bury the failure");
+        assert_eq!(status_color(&after_watch), C_RED);
+
+        // AC01: the Search-view form of the same watch notice
+        // (STATUS_SEARCH_STALE) must be guarded identically; otherwise the
+        // Search rescan/rename branch buries the held failure.
+        assert_eq!(reconcile_aware_status(&failed, STATUS_SEARCH_STALE), failed);
+
+        // 成功側の通知は同じヘルパーを素通りし、赤を解除できる（固定されない）。
+        let success = "再読込しました";
+        let cleared = reconcile_aware_status(&after_watch, success);
+        assert_eq!(cleared, success);
+        assert_eq!(status_color(&cleared), C_GREEN);
+
+        // 失敗中でなければ "変更を検出しました" は従来どおり green。
+        let ordinary = reconcile_aware_status("3 件をコピーしました", STATUS_CHANGED);
+        assert_eq!(ordinary, STATUS_CHANGED);
+        assert_eq!(status_color(&ordinary), C_GREEN);
+    }
+
+    // AA01: the shared helper mutates the real status string, not just returns
+    // a flag, and leaves every non-failure notice untouched.
+    #[test]
+    fn successful_read_helper_clears_only_held_rescan_failure() {
+        let mut failed = format!("{STATUS_RESCAN_FAILED}: permission denied");
+        assert!(clear_rescan_failure_after_successful_read(&mut failed));
+        assert_eq!(failed, "", "F6-36 hold ends at the next successful read");
+        assert!(!clear_rescan_failure_after_successful_read(&mut failed));
+
+        let mut ordinary = STATUS_CHANGED.to_string();
+        assert!(!clear_rescan_failure_after_successful_read(&mut ordinary));
+        assert_eq!(ordinary, STATUS_CHANGED);
+
+        let mut empty = String::new();
+        assert!(!clear_rescan_failure_after_successful_read(&mut empty));
+        assert_eq!(empty, "");
+    }
+
+    // AA04: every action in `search_view_action_allowed` must keep working
+    // while browsing results after a rebind to a key the hardcoded allowlist
+    // does not know. The earlier test only covered Copy (and OpenSettings via
+    // its default chord), leaving nine actions untested.
+    // AC03: `STATUS_RESCAN_FAILED` advertises "F5 で再読込" and the status is
+    // visible while browsing Search results, so the advertised key must be
+    // reachable in that view. F5 is not in the hardcoded key allowlist; it
+    // reaches normal dispatch through the allowed `Reload` action instead.
+    #[test]
+    fn forward_is_disabled_in_trash_even_with_history() {
+        use super::{forward_enabled, ViewSource};
+
+        // BE15: Trash keeps Back/Up as exit routes, but Forward must stay off
+        // even when the directory history has a forward entry.
+        assert!(forward_enabled(ViewSource::Directory, true));
+        assert!(!forward_enabled(ViewSource::Directory, false));
+        assert!(!forward_enabled(ViewSource::Trash, true));
+        assert!(!forward_enabled(ViewSource::Trash, false));
+        assert!(forward_enabled(ViewSource::Search, true));
+        assert!(!forward_enabled(ViewSource::Search, false));
+    }
+
+    // AE01: the previous input-focus guard swallowed every key while the query
+    // field owned focus, so F5 never reached `Reload` → `run_search` even
+    // though STATUS_RESCAN_FAILED / LOAD_ERROR_HINT_SEARCH advertise it. The
+    // pure helper is exercised with input_focused = true to lock the fix.
+    #[test]
+    fn search_input_focused_forwards_reload_but_keeps_other_keys() {
+        use super::search_view_key_reaches_dispatch;
+
+        let dispatch =
+            |keymap: &KeyMap, key: &str, ctrl: bool, shift: bool, input_focused: bool| {
+                let action = keymap.resolve(key, ctrl, shift, false);
+                let reaches =
+                    super::search_view_key_reaches_keymap(keymap, key, ctrl, shift, false);
+                search_view_key_reaches_dispatch(input_focused, action, reaches)
+            };
+
+        let default = KeyMap::default_keymap();
+        // Both shipped Reload chords pass the input-focus guard.
+        assert_eq!(
+            default.resolve("f5", false, false, false),
+            KeyAction::Reload
+        );
+        assert_eq!(default.resolve("r", true, false, false), KeyAction::Reload);
+        assert!(
+            dispatch(&default, "f5", false, false, true),
+            "F5 must re-run the query while typing"
+        );
+        assert!(
+            dispatch(&default, "r", true, false, true),
+            "Ctrl+R must re-run the query while typing"
+        );
+
+        // A rebind of Reload keeps working while typing.
+        let mut rebound = KeyMap::default_keymap();
+        assert!(rebound.rebind(KeyAction::Reload, "b", false, false, false));
+        assert!(
+            dispatch(&rebound, "b", false, false, true),
+            "rebound Reload must pass the input-focus guard too"
+        );
+
+        // The documented contract still holds for every other key: the input
+        // keeps F4 / Ctrl+Q (and navigation / Ctrl+,) while typing, even though
+        // those actions are allowed when a result row owns focus.
+        assert!(
+            !dispatch(&default, "f4", false, false, true),
+            "F4 stays in input"
+        );
+        assert!(
+            !dispatch(&default, "q", true, false, true),
+            "Ctrl+Q stays in input"
+        );
+        assert!(
+            !dispatch(&default, "up", false, false, true),
+            "arrows stay in input"
+        );
+        assert!(
+            !dispatch(&default, ",", true, false, true),
+            "Ctrl+, stays in input"
+        );
+        assert!(!dispatch(&default, "escape", false, false, true));
+
+        // Without input focus the allowlist still forwards them all.
+        assert!(dispatch(&default, "f4", false, false, false));
+        assert!(dispatch(&default, "q", true, false, false));
+        assert!(dispatch(&default, "up", false, false, false));
+    }
+
+    #[test]
+    fn context_menu_anchor_tracks_selected_row_and_clamps_to_viewport() {
+        use gpui_kit::{point, px, size, Bounds};
+
+        let viewport = Bounds {
+            origin: point(px(200.0), px(100.0)),
+            size: size(px(800.0), px(600.0)),
+        };
+
+        // Details view: centre of row 3 at 28px per row, no scrolling.
+        assert_eq!(
+            context_menu_anchor(viewport, px(0.0), 28.0, 3, None),
+            point(px(600.0), px(198.0))
+        );
+        // A scrolled list subtracts the scroll-top from the row position.
+        assert_eq!(
+            context_menu_anchor(viewport, px(-50.0), 28.0, 3, None),
+            point(px(600.0), px(148.0))
+        );
+        // An out-of-view row is clamped into the painted viewport.
+        assert_eq!(
+            context_menu_anchor(viewport, px(0.0), 28.0, 1000, None),
+            point(px(600.0), px(700.0))
+        );
+        // Grid view: the selected column's slot, not the gap between cells.
+        let grid = context_menu_anchor(viewport, px(0.0), 112.0, 1, Some((2, 4)));
+        assert_eq!(grid, point(px(700.0), px(268.0)));
+        // AN06: an invalid column spec (zero columns or index >= count) must
+        // take the viewport-centre fallback instead of dividing by zero or
+        // landing outside the painted cells.
+        let centre_x = viewport.center().x;
+        for invalid in [Some((0, 0)), Some((4, 4))] {
+            let anchored = context_menu_anchor(viewport, px(0.0), 28.0, 3, invalid);
+            assert_eq!(anchored.x, centre_x, "invalid column spec {invalid:?}");
+            assert_eq!(anchored.y, px(198.0), "invalid column spec {invalid:?}");
+        }
     }
 }

@@ -170,3 +170,24 @@ pub(crate) fn rank_fuzzy(candidates: &[FuzzyCandidate], query: &str, limit: usiz
         .map(|(_, _, index)| index)
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_source_label_covers_every_variant() {
+        // Q10: all five `FuzzySource` arms are asserted in one table so a new
+        // variant without a label (or a changed label) fails this test.
+        let cases = [
+            (FuzzySource::Tab, "タブ"),
+            (FuzzySource::Bookmark, "ブックマーク"),
+            (FuzzySource::Recent, "最近"),
+            (FuzzySource::Ancestor, "階層"),
+            (FuzzySource::Entry, "ファイル"),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(source.label(), expected, "{source:?}");
+        }
+    }
+}
