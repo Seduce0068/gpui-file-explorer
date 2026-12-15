@@ -1030,7 +1030,11 @@ impl Explorer {
             return;
         };
         let destination = parent.join(&value);
-        if destination.exists() {
+        let same_file = matches!(
+            (std::fs::canonicalize(&target), std::fs::canonicalize(&destination)),
+            (Ok(a), Ok(b)) if a == b
+        );
+        if destination.exists() && !same_file {
             self.set_rename_error(
                 &format!("{STATUS_RENAME_EXISTS_PREFIX}{}", destination.display()),
                 cx,

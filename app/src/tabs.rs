@@ -32,6 +32,7 @@ pub struct Tabs {
     /// back/forward history) is kept so Ctrl+Shift+T matches the session
     /// restore path, which also reattaches per-tab history (BE07).
     /// In-memory only.
+    const MAX_CLOSED_TABS: usize = 20;
     closed: Vec<Tab>,
 }
 
@@ -119,6 +120,9 @@ impl Tabs {
         }
         let closed = self.tabs.remove(self.active);
         self.closed.push(closed);
+        if self.closed.len() > Self::MAX_CLOSED_TABS {
+            self.closed.remove(0);
+        }
         if self.active >= self.tabs.len() {
             self.active = self.tabs.len() - 1;
         }
