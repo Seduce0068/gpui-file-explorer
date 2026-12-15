@@ -10,6 +10,8 @@ use gfe_core::model::{SortKey, SortSpec};
 #[cfg(any(debug_assertions, test))]
 use crate::settings::Settings;
 
+/// Development-only screenshot / deterministic smoke-test hooks.
+///
 /// Every field is driven by a `GPUI_FE_DEBUG_*` environment variable. Keeping
 /// them in one struct lets `Explorer` expose a single field instead of twenty
 /// unrelated flags.

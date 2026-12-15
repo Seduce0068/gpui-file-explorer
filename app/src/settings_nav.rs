@@ -55,3 +55,114 @@ pub(crate) fn settings_row_key_is_bare(modifiers: &Modifiers) -> bool {
         && !modifiers.platform
         && !modifiers.function
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings_ui::SettingsTab;
+
+    #[test]
+    fn dialog_error_clears_on_input_change() {
+        let mut error = Some("既に存在します".to_string());
+        assert!(clear_dialog_error(&mut error));
+        assert!(error.is_none());
+        assert!(
+            !clear_dialog_error(&mut error),
+            "clearing an empty error needs no repaint"
+        );
+    }
+
+    #[test]
+    fn settings_tab_step_wraps_in_both_directions() {
+        assert_eq!(
+            settings_tab_step(SettingsTab::Appearance, 1),
+            SettingsTab::Files
+        );
+        assert_eq!(
+            settings_tab_step(SettingsTab::Personalize, 1),
+            SettingsTab::Appearance
+        );
+        assert_eq!(
+            settings_tab_step(SettingsTab::Appearance, -1),
+            SettingsTab::Personalize
+        );
+        assert_eq!(
+            settings_tab_step(SettingsTab::Files, -1),
+            SettingsTab::Appearance
+        );
+        for tab in SettingsTab::ALL {
+            assert_eq!(settings_tab_step(tab, SettingsTab::ALL.len() as isize), tab);
+        }
+    }
+
+    #[test]
+    fn settings_digit_key_maps_to_displayed_tabs_only() {
+        for (index, tab) in SettingsTab::ALL.iter().enumerate() {
+            let key = char::from_digit(index as u32 + 1, 10).unwrap().to_string();
+            assert_eq!(settings_tab_from_digit_key(&key), Some(*tab));
+        }
+        assert_eq!(settings_tab_from_digit_key("0"), None);
+        assert_eq!(settings_tab_from_digit_key("6"), None);
+        assert_eq!(settings_tab_from_digit_key("a"), None);
+        assert_eq!(settings_tab_from_digit_key(""), None);
+        assert_eq!(settings_tab_from_digit_key("12"), None);
+    }
+
+    #[test]
+    fn settings_sort_next_cycles_and_wraps() {
+        // AX10: expectations come from the option list so a reordered radio set
+        // cannot leave the shortcut helper silently out of step.
+        let options = ["name", "kind", "size", "modified"];
+        for (index, value) in options.iter().enumerate() {
+            assert_eq!(
+                settings_sort_next(value),
+                options[(index + 1) % options.len()],
+                "{value} must advance one step"
+            );
+        }
+        assert_eq!(settings_sort_next(""), options[0]);
+        assert_eq!(settings_sort_next("unknown"), options[0]);
+    }
+
+    #[test]
+    fn settings_row_shortcut_requires_bare_modifiers() {
+        assert!(settings_row_key_is_bare(&Modifiers::default()));
+        for modified in [
+            Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                alt: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                platform: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                function: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                control: true,
+                shift: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                alt: true,
+                platform: true,
+                ..Modifiers::default()
+            },
+        ] {
+            assert!(
+                !settings_row_key_is_bare(&modified),
+                "modified chord must not claim a settings row: {modified:?}"
+            );
+        }
+    }
+}

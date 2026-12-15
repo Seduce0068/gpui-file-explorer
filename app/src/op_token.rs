@@ -70,3 +70,77 @@ pub(crate) fn op_is_active(
 ) -> bool {
     cancel.is_some() && current_id == token.id
 }
+
+#[cfg(test)]
+mod tests {
+
+    use super::*;
+
+    #[test]
+    fn stale_completion_keeps_a_newer_operation_sentinel() {
+        let mut id = 0;
+        let mut cancel = None;
+        let first = install_op_token(&mut id, &mut cancel);
+        assert_eq!(first.id, 1);
+        assert!(cancel.is_some());
+
+        // The UI guard normally prevents this, but a late callback from the
+        // first operation must still leave the newer operation cancellable.
+        let second = install_op_token(&mut id, &mut cancel);
+        assert_eq!(second.id, 2);
+        assert!(!clear_op_token(id, &mut cancel, &first));
+        assert!(cancel.is_some(), "stale callback cleared a live flag");
+
+        assert!(clear_op_token(id, &mut cancel, &second));
+        assert!(cancel.is_none());
+    }
+
+    #[test]
+    fn operation_ids_are_never_reused_after_completion() {
+        let mut id = 0;
+        let mut cancel = None;
+        let first = install_op_token(&mut id, &mut cancel);
+        assert!(clear_op_token(id, &mut cancel, &first));
+
+        let second = install_op_token(&mut id, &mut cancel);
+        assert_eq!(second.id, 2, "monotonic ids prevent an ABA mix-up");
+        assert!(!clear_op_token(id, &mut cancel, &first));
+        assert!(clear_op_token(id, &mut cancel, &second));
+    }
+
+    #[test]
+    fn stale_progress_cannot_claim_a_settled_operation() {
+        let mut id = 0;
+        let mut cancel = None;
+        let token = install_op_token(&mut id, &mut cancel);
+        assert!(
+            op_is_active(id, &cancel, &token),
+            "live op accepts progress"
+        );
+
+        // `finish_op` clears the flag but deliberately keeps the monotonic id.
+        assert!(clear_op_token(id, &mut cancel, &token));
+        assert!(
+            !op_is_active(id, &cancel, &token),
+            "queued progress must not repaint the final status"
+        );
+
+        // A newer overlapping op gets a fresh id and flag; it must keep working
+        // while the old token stays rejected.
+        let newer = install_op_token(&mut id, &mut cancel);
+        assert!(!op_is_active(id, &cancel, &token));
+        assert!(op_is_active(id, &cancel, &newer));
+    }
+
+    #[test]
+    fn esc_flag_is_shared_between_token_holders() {
+        let mut id = 0;
+        let mut cancel = None;
+        let token = install_op_token(&mut id, &mut cancel);
+        let background_view = token.cancel.clone();
+        assert!(!token.is_cancelled());
+        token.cancel(); // what Esc does through the sentinel
+        assert!(background_view.is_cancelled());
+        assert!(token.is_cancelled());
+    }
+}

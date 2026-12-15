@@ -119,3 +119,73 @@ impl PropertiesErrorReaction {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::strings::{STATUS_ACCESS_DENIED, STATUS_ERROR_PREFIX, STATUS_PATH_GONE};
+
+    #[test]
+    fn stale_properties_read_is_ignored_after_close_or_reopen() {
+        use should_apply_properties_read;
+
+        // Matching serial: the read still belongs to the current dialog.
+        assert!(should_apply_properties_read(7, 7));
+        // A superseded read (older serial) must never apply.
+        assert!(!should_apply_properties_read(7, 6));
+        // Close or reopen bumps the serial: the old callback is now stale even
+        // though its path might be identical.
+        assert!(!should_apply_properties_read(8, 7));
+        // Wrapping must not accidentally let an old serial match again.
+        assert!(!should_apply_properties_read(0, u64::MAX));
+    }
+
+    #[test]
+    fn properties_error_reaction_distinguishes_not_found_denied_and_other() {
+        let path = PathBuf::from("/tmp/props");
+        let io_error =
+            |kind: std::io::ErrorKind| FsError::from_io(path.clone(), &std::io::Error::from(kind));
+
+        let missing = io_error(std::io::ErrorKind::NotFound);
+        assert_eq!(
+            PropertiesErrorReaction::for_error(&missing),
+            PropertiesErrorReaction::PathGone
+        );
+        let (status, reload) = PropertiesErrorReaction::for_error(&missing).apply(&path, &missing);
+        assert!(status.contains(STATUS_PATH_GONE), "{status}");
+        assert!(reload, "only a gone path may trigger a reload");
+
+        let denied = io_error(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            PropertiesErrorReaction::for_error(&denied),
+            PropertiesErrorReaction::AccessDenied
+        );
+        let (status, reload) = PropertiesErrorReaction::for_error(&denied).apply(&path, &denied);
+        assert!(status.contains(STATUS_ACCESS_DENIED), "{status}");
+        assert!(!reload, "a denied read must keep the current listing");
+
+        let other = io_error(std::io::ErrorKind::Other);
+        assert_eq!(
+            PropertiesErrorReaction::for_error(&other),
+            PropertiesErrorReaction::Other
+        );
+        let (status, reload) = PropertiesErrorReaction::for_error(&other).apply(&path, &other);
+        assert!(status.contains(STATUS_ERROR_PREFIX), "{status}");
+        assert!(
+            !reload,
+            "an unrelated io error must keep the current listing"
+        );
+    }
+
+    #[test]
+    fn set_active_modal_invalidates_props_read_unless_installing_properties() {
+        use super::{should_invalidate_props_read, ModalKind};
+        assert!(!should_invalidate_props_read(Some(ModalKind::Properties)));
+        assert!(should_invalidate_props_read(None));
+        assert!(should_invalidate_props_read(Some(ModalKind::Help)));
+        assert!(should_invalidate_props_read(Some(ModalKind::Preview)));
+        assert!(should_invalidate_props_read(Some(ModalKind::Renaming)));
+        assert!(should_invalidate_props_read(Some(ModalKind::Fuzzy)));
+        assert!(should_invalidate_props_read(Some(ModalKind::SettingsUi)));
+    }
+}
