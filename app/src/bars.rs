@@ -1,28 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Chrome bars rendered around the `Explorer` main pane (location bar,
-//! search / history / saved-search bars, and status bar).
+//! Chrome bars rendered around the `Explorer` main pane (tab bar, toolbar,
+//! location bar, search / history / saved-search bars, and status bar).
 //!
 //! Extracted from `main.rs` (#46) as a child module so `impl Explorer` methods
 //! keep direct access to `Explorer` state without widening field visibility.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::gpui::prelude::FluentBuilder;
 use gpui_kit::gpui::{
-    div, px, rgb, ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled,
+    div, px, rgb, AppContext, ClickEvent, Context, Div, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::modals::ActiveModal;
-use crate::model::{display_path, human_datetime};
+use crate::model::{breadcrumb_segments, display_path, human_datetime, parent_dir};
+use crate::settings::ViewLayout;
 use crate::settings_status::saved_search_caption;
 use crate::status_format::{
-    format_selected, load_error_display_text, selection_status_text, version_label,
+    format_selected, load_error_display_text, selection_status_text, tab_label, version_label,
     visible_secondary_slots, SecondarySlot,
 };
 use crate::strings::*;
-use crate::{trash_view, Explorer};
-use crate::{SearchKind, SearchMode, SearchScope, ViewSource};
+use crate::toolbar_buttons::{icon_button, icon_button_active};
+use crate::view_routing::forward_enabled;
+use crate::{trash_view, Explorer, SearchKind, SearchMode, SearchScope, ViewSource};
 
 impl Explorer {
     /// Path input bar shown while Ctrl+L is open.
@@ -530,5 +534,319 @@ impl Explorer {
             .text_color(rgb(p.muted))
             .child(left)
             .child(right)
+    }
+
+    /// Horizontal tab bar (directory view only).
+    pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.view != ViewSource::Directory {
+            return None;
+        }
+        let p = self.palette;
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .py_1()
+            .bg(rgb(p.base))
+            .border_b_1()
+            .border_color(rgb(p.surface))
+            .overflow_hidden();
+        for (index, tab) in self.tabs.tabs().iter().enumerate() {
+            let active = index == self.tabs.active_index();
+            let label = tab_label(&tab.cwd);
+            let close_aria = format!("{label} タブを閉じる");
+            // U-18: the label keeps only the last component, so same-named
+            // directories are ambiguous without the full path on hover.
+            let full_path = tab.cwd.display().to_string();
+            let mut item = div()
+                .id(("tab", index))
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .text_sm()
+                .cursor_pointer()
+                .when(active, |item| item.bg(rgb(p.surface)))
+                .text_color(if active { rgb(p.text) } else { rgb(p.subtext) })
+                .hover(|style| style.bg(rgb(p.surface)))
+                .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _event, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.switch_tab(index, cx);
+                }))
+                .child(div().max_w(px(160.0)).truncate().child(label));
+            if active {
+                item = item.child(
+                    div()
+                        .id("tab-close")
+                        .aria_label(close_aria)
+                        .px_1()
+                        .rounded_md()
+                        .hover(|style| style.bg(rgb(p.overlay)))
+                        .child("×")
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            this.close_tab(cx);
+                        })),
+                );
+            }
+            bar = bar.child(item);
+        }
+        bar = bar.child(
+            div()
+                .id("tab-new")
+                .aria_label("新しいタブ")
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .text_sm()
+                .text_color(rgb(p.subtext))
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(p.surface)))
+                .child("+")
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.new_tab(cx);
+                })),
+        );
+        Some(bar)
+    }
+
+    pub(super) fn toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        // BM10: create the filter input on first render, exactly like the
+        // search bar inputs, so re-renders never replace its entity.
+        if self.dir_name_filter.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            let subscription = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+                let immediate = match event {
+                    InputEvent::Change => false,
+                    InputEvent::PressEnter { .. } => true,
+                    _ => return,
+                };
+                let next = input.read(cx).value().to_string();
+                this.handle_dir_name_filter_input(next, immediate, cx);
+            });
+            self.dir_name_filter = Some(input);
+            self.dir_name_filter_subscription = Some(subscription);
+        }
+        let mut breadcrumb = div()
+            .flex()
+            .items_center()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .gap_1()
+            .mx_2();
+        if self.view == ViewSource::Trash {
+            breadcrumb = breadcrumb.child(
+                div()
+                    .px_1()
+                    .py_0p5()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("ゴミ箱"),
+            );
+        }
+        let segments = if self.view == ViewSource::Trash {
+            Vec::new()
+        } else {
+            breadcrumb_segments(&self.cwd)
+        };
+        let last = segments.len().saturating_sub(1);
+        for (index, (label, path)) in segments.into_iter().enumerate() {
+            if index > 0 {
+                breadcrumb = breadcrumb.child(
+                    div()
+                        .id(("breadcrumb-sep", index))
+                        .aria_label("階層の区切り")
+                        .text_xs()
+                        .text_color(rgb(p.dim))
+                        .child("›"),
+                );
+            }
+            let is_last = index == last;
+            breadcrumb = breadcrumb.child(
+                div()
+                    .id(10_000 + index as u64)
+                    .aria_label(format!("{label} へ移動"))
+                    .px_1()
+                    .py_0p5()
+                    .rounded_sm()
+                    .text_sm()
+                    .truncate()
+                    .text_color(if is_last { rgb(p.text) } else { rgb(p.subtext) })
+                    .when(is_last, |cell| cell.font_weight(FontWeight::SEMIBOLD))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(p.surface)))
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        this.focus_handle.focus(window, cx);
+                        this.navigate_to(path.clone(), cx);
+                    }))
+                    .child(label),
+            );
+        }
+
+        let back = icon_button(
+            &p,
+            "nav-back",
+            "戻る",
+            IconName::ArrowLeft,
+            self.history.can_go_back() || self.view == ViewSource::Trash,
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.go_back(cx);
+            }),
+        );
+        let forward = icon_button(
+            &p,
+            "nav-forward",
+            "進む",
+            IconName::ArrowRight,
+            forward_enabled(self.view, self.history.can_go_forward()),
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.go_forward(cx);
+            }),
+        );
+        let up = icon_button(
+            &p,
+            "nav-up",
+            PARENT_FOLDER_LABEL,
+            IconName::ArrowUp,
+            self.view == ViewSource::Trash || parent_dir(&self.cwd).is_some(),
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.go_parent(cx);
+            }),
+        );
+        let refresh = icon_button(
+            &p,
+            "refresh",
+            RELOAD_WORD,
+            IconName::RefreshCw,
+            true,
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.reload(cx);
+            }),
+        );
+        let undo_button = icon_button(
+            &p,
+            "undo",
+            "元に戻す",
+            IconName::Undo2,
+            self.undo.can_undo(),
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.undo_last(cx);
+            }),
+        );
+        let redo_button = icon_button(
+            &p,
+            "redo",
+            "やり直す",
+            IconName::Redo2,
+            self.undo.can_redo(),
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.redo_last(cx);
+            }),
+        );
+        let view_details = icon_button_active(
+            &p,
+            "view-details",
+            "詳細リスト",
+            IconName::List,
+            true,
+            self.settings.view == ViewLayout::Details,
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.set_view(ViewLayout::Details, cx);
+            }),
+        );
+        let view_grid = icon_button_active(
+            &p,
+            "view-grid",
+            "アイコングリッド",
+            IconName::LayoutGrid,
+            true,
+            self.settings.view == ViewLayout::Icons,
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.set_view(ViewLayout::Icons, cx);
+            }),
+        );
+        let new_folder = icon_button(
+            &p,
+            "new-folder",
+            "新規フォルダ",
+            IconName::FolderPlus,
+            self.view == ViewSource::Directory,
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.new_folder(cx);
+            }),
+        );
+        let hidden_icon = if self.settings.show_hidden {
+            IconName::EyeOff
+        } else {
+            IconName::Eye
+        };
+        let toggle_hidden = icon_button(
+            &p,
+            "toggle-hidden",
+            "隠しファイル切替",
+            hidden_icon,
+            true,
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.toggle_hidden(cx);
+            }),
+        );
+        let help = icon_button(
+            &p,
+            "help",
+            "ヘルプ (F1)",
+            IconName::CircleQuestionMark,
+            true,
+            cx.listener(|this, _event, _window, cx| {
+                this.set_active_modal(Some(ActiveModal::Help), cx);
+                cx.notify();
+            }),
+        );
+
+        let name_filter = if self.view == ViewSource::Directory {
+            self.dir_name_filter
+                .as_ref()
+                .map(|input| div().w(px(150.0)).child(Input::new(input)))
+        } else {
+            None
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .py_1()
+            .bg(rgb(p.mantle))
+            .border_b_1()
+            .border_color(rgb(p.surface))
+            .child(back)
+            .child(forward)
+            .child(up)
+            .child(refresh)
+            .child(undo_button)
+            .child(redo_button)
+            .child(view_details)
+            .child(view_grid)
+            .child(breadcrumb)
+            .children(name_filter)
+            .child(new_folder)
+            .child(toggle_hidden)
+            .child(help)
     }
 }
