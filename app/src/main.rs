@@ -10,6 +10,7 @@
 mod bookmark_ops;
 mod cli;
 mod column_prefs;
+mod debug_hooks;
 mod empty_state;
 mod fuzzy;
 mod history;
@@ -17,6 +18,7 @@ mod icons;
 mod interaction;
 mod keymap;
 mod layout;
+mod list_ops;
 mod load_state;
 mod modals;
 mod model;
@@ -41,6 +43,7 @@ mod system_icons;
 mod tabs;
 mod terminal;
 mod thumbnails;
+mod toolbar_buttons;
 mod transfer_ops;
 mod trash_ops;
 mod trash_undo;
@@ -69,6 +72,9 @@ use crate::bookmark_ops::{
     bookmark_label_is_settable, bookmark_label_not_set_status, bookmark_label_rejection_reason,
     bookmark_label_set_rejection, bookmark_toggle_rejection,
 };
+use crate::debug_hooks::DebugHooks;
+#[cfg(debug_assertions)]
+use crate::debug_hooks::{apply_debug_settings_overrides, DebugSettingsOverrides};
 use crate::empty_state::empty_state_message;
 use crate::history::{History, NavMode};
 use crate::icons::{icon_for_entry, kind_for_entry};
@@ -76,6 +82,9 @@ use crate::interaction::{
     drag_out_enabled, internal_drop_paths, is_activation_click, pending_rename_index,
     selection_modifiers_for_click, transferable_drop_paths, trash_delete_status, trash_key_action,
     TrashKeyAction,
+};
+use crate::list_ops::{
+    capped_open_paths, directory_view_entries, middle_click_tab_dir, OPEN_SELECTED_CAP,
 };
 use crate::load_state::{
     error_state_with_fresh_generation, listing_revision_is_current,
@@ -128,6 +137,7 @@ use crate::status_format::{
 pub(crate) use crate::status_format::{load_error_overlay_text, tab_label};
 use crate::system_icons::SystemIconResolver;
 use crate::tabs::{Tab, Tabs};
+use crate::toolbar_buttons::{icon_button, icon_button_active};
 pub(crate) use crate::transfer_ops::path_present;
 #[cfg(test)]
 use crate::transfer_ops::PROGRESS_THROTTLE;
@@ -162,8 +172,7 @@ use gfe_core::model::{
     breadcrumb_segments, clamp_index, create_unique_folder, display_path, entry_for_path,
     fingerprint, first_index, grid_row_count, human_datetime, human_size, is_hidden_name,
     last_index, parent_dir, read_entries, read_entries_with_failures, resolve_location_input,
-    sort_entries, step_selection, visible_entries, Entry, ReadEntriesOutcome, Selection, SortKey,
-    SortOrder, SortSpec,
+    sort_entries, step_selection, Entry, ReadEntriesOutcome, Selection, SortKey, SortSpec,
 };
 use gfe_core::ops::{CancelFlag, ConflictPolicy, OpError, OpStats};
 use gfe_core::search::{
@@ -201,19 +210,6 @@ macro_rules! transfer_event {
             tracing::debug!($($fields)*)
         }
     };
-}
-
-// ------------------------------------------------------------- F6-50 terminal
-
-/// Target of a middle click on a row: a directory row opens that directory in
-/// the new tab; a file row (or any non-directory entry) keeps the current
-/// directory. Pure so the rule can be tested without a GPUI window.
-fn middle_click_tab_dir(entry: &Entry, cwd: &Path) -> PathBuf {
-    if entry.is_dir {
-        entry.path.clone()
-    } else {
-        cwd.to_path_buf()
-    }
 }
 
 #[cfg(test)]
@@ -311,33 +307,6 @@ use modals::*;
 /// different menus for the same row.
 type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
-/// BM07: 同時に既定アプリへ渡す項目数の上限。検索の `SEARCH_GLOBAL_CAP` と同じ
-/// 「上限を超えた件数を通知する」パターンを使い、誤操作で数十件のアプリが
-/// 起動しないようにする。
-const OPEN_SELECTED_CAP: usize = 20;
-
-/// `OPEN_SELECTED_CAP` 適用の純粋ヘルパー。除外件数も返して通知に使う。
-fn capped_open_paths(paths: &[PathBuf], cap: usize) -> (Vec<PathBuf>, usize) {
-    let keep = paths.len().min(cap);
-    (paths[..keep].to_vec(), paths.len() - keep)
-}
-
-/// BM10: directory listing after the incremental name filter.
-///
-/// `filter_results` supplies the same case-insensitive substring rule as the
-/// search bar; `visible_entries` then applies the hidden-file rule and the
-/// shared comparator. Callers keep fingerprinting the **unfiltered**
-/// `all_entries`, so a filter change is never mistaken for an on-disk change.
-fn directory_view_entries(
-    all: &[Entry],
-    show_hidden: bool,
-    order: SortOrder,
-    name_filter: Option<&str>,
-) -> Vec<Entry> {
-    let filtered = filter_results(all, SearchKind::All, None, name_filter);
-    visible_entries(&filtered, show_hidden, order)
-}
-
 /// Recursive search state, grouped so `Explorer` keeps a manageable field list.
 #[derive(Default)]
 struct SearchState {
@@ -375,33 +344,6 @@ struct SearchState {
 
 /// Development-only screenshot / deterministic smoke-test hooks.
 ///
-/// Every field is driven by a `GPUI_FE_DEBUG_*` environment variable. Keeping
-/// them in one struct lets `Explorer` expose a single field instead of twenty
-/// unrelated flags.
-#[derive(Default)]
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
-struct DebugHooks {
-    open_rename_once: bool,
-    select_all_once: bool,
-    open_trash_once: bool,
-    restore_trash_once: bool,
-    progress_once: bool,
-    grid_once: bool,
-    search_once: bool,
-    properties_once: bool,
-    help_once: bool,
-    location_once: bool,
-    preview_once: bool,
-    undo_history_once: bool,
-    undo: Option<String>,
-    preview_report: bool,
-    properties_size: bool,
-    ephemeral: bool,
-    tabs_once: bool,
-    drop_path: Option<String>,
-    drop_target: Option<String>,
-}
-
 use reconcile::*;
 
 struct Explorer {
@@ -589,57 +531,6 @@ struct Explorer {
     thumbnail_notify_task: Option<Task<()>>,
 }
 
-/// The subset of development env hooks that mutate freshly loaded settings.
-/// Keeping them in their own value lets the mutations be exercised without a
-/// GPUI context and without touching the process environment.
-#[derive(Clone, Copy, Default)]
-#[cfg(any(debug_assertions, test))]
-struct DebugSettingsOverrides {
-    sort_kind: bool,
-    recent: bool,
-    bookmarks: bool,
-    search_history: bool,
-}
-
-/// Apply the startup debug overrides to `settings`.
-///
-/// All environment access lives in `Explorer::new` behind
-/// `#[cfg(debug_assertions)]`; this function is pure with respect to the
-/// environment. Passing the default (every flag false) models the release
-/// path exactly: not a single settings field is touched.
-#[cfg(any(debug_assertions, test))]
-fn apply_debug_settings_overrides(
-    settings: &mut Settings,
-    start_dir: &Path,
-    overrides: DebugSettingsOverrides,
-) {
-    if overrides.sort_kind {
-        settings.sort = SortSpec {
-            key: SortKey::Kind,
-            dir: crate::model::SortDir::Asc,
-            dirs_first: true,
-        };
-    }
-    if overrides.recent {
-        settings.record_recent(start_dir);
-        if let Some(home) = dirs::home_dir() {
-            settings.record_recent(&home);
-        }
-        settings.record_recent(&PathBuf::from("/"));
-    }
-    if overrides.bookmarks {
-        settings.bookmarks.clear();
-        settings.toggle_bookmark(start_dir);
-        if let Some(home) = dirs::home_dir() {
-            settings.toggle_bookmark(&home);
-        }
-        settings.toggle_bookmark(&PathBuf::from("/"));
-    }
-    if overrides.search_history {
-        settings.recent_searches = vec!["TODO".to_string(), "rs".to_string(), "config".to_string()];
-    }
-}
-
 // ---------------------------------------------------------------------------
 // NW07: list column preferences (pure helpers)
 // ---------------------------------------------------------------------------
@@ -647,63 +538,8 @@ fn apply_debug_settings_overrides(
 use column_prefs::*;
 
 impl Explorer {
-    /// Read GPUI_FE_DEBUG_* hooks in debug builds only. Release builds
-    /// never honour them so a leaked variable cannot touch real files.
-    fn debug_hooks_from_env() -> DebugHooks {
-        #[cfg(not(debug_assertions))]
-        {
-            return DebugHooks::default();
-        }
-        #[cfg(debug_assertions)]
-        {
-            DebugHooks {
-                open_rename_once: std::env::var_os("GPUI_FE_DEBUG_RENAME").is_some(),
-                select_all_once: std::env::var_os("GPUI_FE_DEBUG_SELECT_ALL").is_some(),
-                open_trash_once: std::env::var_os("GPUI_FE_DEBUG_TRASH").is_some(),
-                restore_trash_once: std::env::var_os("GPUI_FE_DEBUG_TRASH_RESTORE").is_some(),
-                progress_once: std::env::var_os("GPUI_FE_DEBUG_PROGRESS").is_some(),
-                grid_once: std::env::var_os("GPUI_FE_DEBUG_GRID").is_some(),
-                search_once: std::env::var_os("GPUI_FE_DEBUG_SEARCH").is_some(),
-                properties_once: std::env::var_os("GPUI_FE_DEBUG_PROPERTIES").is_some(),
-                help_once: std::env::var_os("GPUI_FE_DEBUG_HELP").is_some(),
-                location_once: std::env::var_os("GPUI_FE_DEBUG_LOCATION").is_some(),
-                preview_once: std::env::var_os("GPUI_FE_DEBUG_PREVIEW").is_some(),
-                preview_report: std::env::var_os("GPUI_FE_DEBUG_PREVIEW_REPORT").is_some(),
-                undo: std::env::var("GPUI_FE_DEBUG_UNDO").ok(),
-                undo_history_once: std::env::var_os("GPUI_FE_DEBUG_UNDO_HISTORY").is_some(),
-                properties_size: std::env::var_os("GPUI_FE_DEBUG_PROPERTIES_SIZE").is_some(),
-                ephemeral: [
-                    "GPUI_FE_DEBUG_TABS",
-                    "GPUI_FE_DEBUG_RECENT",
-                    "GPUI_FE_DEBUG_BOOKMARKS",
-                    "GPUI_FE_DEBUG_SEARCH",
-                    "GPUI_FE_DEBUG_SEARCH_SCOPE",
-                    "GPUI_FE_DEBUG_SEARCH_NAME",
-                    "GPUI_FE_DEBUG_GRID",
-                    "GPUI_FE_DEBUG_PROPERTIES",
-                    "GPUI_FE_DEBUG_PROPERTIES_SIZE",
-                    "GPUI_FE_DEBUG_HELP",
-                    "GPUI_FE_DEBUG_DROP_PATH",
-                    "GPUI_FE_DEBUG_SORT",
-                    "GPUI_FE_DEBUG_SEARCH_HISTORY",
-                    "GPUI_FE_DEBUG_TAB_MOVE",
-                    "GPUI_FE_DEBUG_LOCATION",
-                    "GPUI_FE_DEBUG_PREVIEW",
-                    "GPUI_FE_DEBUG_PREVIEW_REPORT",
-                    "GPUI_FE_DEBUG_UNDO",
-                    "GPUI_FE_DEBUG_UNDO_HISTORY",
-                ]
-                .iter()
-                .any(|name| std::env::var_os(name).is_some()),
-                tabs_once: std::env::var_os("GPUI_FE_DEBUG_TABS").is_some(),
-                drop_path: std::env::var("GPUI_FE_DEBUG_DROP_PATH").ok(),
-                drop_target: std::env::var("GPUI_FE_DEBUG_DROP_TARGET").ok(),
-            }
-        }
-    }
-
     fn new(cx: &mut Context<Self>) -> Self {
-        let debug = Self::debug_hooks_from_env();
+        let debug = DebugHooks::from_env();
         let mut settings = Settings::load();
         // Resolve the persisted preference once, using the appearance GPUI
         // observes for this window. `theme` stays the resolved mode so older
@@ -9874,88 +9710,6 @@ impl Explorer {
     }
 }
 
-/// Icon tint for a toolbar button from the active palette.
-///
-/// The toolbar buttons set an explicit `text_color`, which overrides any
-/// color inherited from the gpui-component theme. They must therefore be
-/// tinted from [`AppPalette`] directly: the old hardcoded Mocha constants
-/// left light-theme icons at ~1.2:1 against the light toolbar (C03).
-/// Pure so the theme mapping can be unit-tested without a GPU window.
-fn icon_button_text_color(palette: &AppPalette, enabled: bool) -> u32 {
-    if enabled {
-        palette.text
-    } else {
-        palette.dim
-    }
-}
-
-/// Toolbar button that shows a persistent active state (e.g. the current
-/// list/grid layout). Colors come from the active `palette`; the explicit
-/// `text_color`/`hover` overrides win over any inherited component theme.
-fn icon_button_active(
-    palette: &AppPalette,
-    id: &'static str,
-    label: &'static str,
-    icon: IconName,
-    enabled: bool,
-    active: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let text = icon_button_text_color(palette, enabled);
-    let surface = palette.surface;
-    div()
-        .id(id)
-        .aria_label(label)
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(28.0))
-        .h(px(28.0))
-        .rounded_md()
-        .when(active, |button| button.bg(rgb(surface)))
-        .text_color(rgb(text))
-        .when(enabled, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.bg(rgb(surface)))
-                .on_click(on_click)
-        })
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
-        .child(Icon::new(icon))
-}
-
-/// Toolbar button: Lucide icon inside a hoverable square, tinted from the
-/// active `palette` (see [`icon_button_active`] for the rationale).
-fn icon_button(
-    palette: &AppPalette,
-    id: &'static str,
-    label: &'static str,
-    icon: IconName,
-    enabled: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let text = icon_button_text_color(palette, enabled);
-    let surface = palette.surface;
-    div()
-        .id(id)
-        .aria_label(label)
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(28.0))
-        .h(px(28.0))
-        .rounded_md()
-        .text_color(rgb(text))
-        .when(enabled, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.bg(rgb(surface)))
-                .on_click(on_click)
-        })
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
-        .child(Icon::new(icon))
-}
-
 impl Explorer {
     /// Start the inline rename for a freshly created folder once its row has
     /// appeared in the loaded listing. Runs in both debug and release builds:
@@ -10959,26 +10713,25 @@ mod tests {
     // Explicit imports only: the crate-root `use gpui_kit::*` would shadow the
     // built-in `#[test]` attribute if pulled in via `use super::*`.
     use super::{
-        active_keymap_overrides, apply_debug_settings_overrides, bookmark_label_is_settable,
-        bookmark_label_not_set_status, bookmark_label_rejection_reason,
-        bookmark_label_set_rejection, bookmark_toggle_rejection, build_places, canonical_chord,
-        chord_for_action, chords_collide, classify_cli, classify_source_path, clear_dialog_error,
-        clear_op_token, clear_rescan_failure_after_successful_read, clear_rescan_failure_status,
+        active_keymap_overrides, bookmark_label_is_settable, bookmark_label_not_set_status,
+        bookmark_label_rejection_reason, bookmark_label_set_rejection, bookmark_toggle_rejection,
+        build_places, canonical_chord, chord_for_action, chords_collide, classify_cli,
+        classify_source_path, clear_dialog_error, clear_op_token,
+        clear_rescan_failure_after_successful_read, clear_rescan_failure_status,
         clipboard_all_sources_missing, context_menu_anchor, core_trash_items,
         dialog_footer_hint_for_session, effective_dialog_width, effective_sidebar_width,
         focus_search_name_key_reaches_dispatch, format_chord, format_open_path_error,
         format_selected_at, format_trash_all_failed_message, fuzzy_candidates, fuzzy_score,
-        grid_columns_for_viewport, grid_columns_for_width, help_overrides_line,
-        icon_button_text_color, install_op_token, internal_drop_paths, join_status_notices,
-        keymap_action_name, keymap_bind_caption, keymap_chord_reserved, keymap_limit_status,
-        keymap_unbind_caption, kind_color, labeled_display_name, load_error_display_text,
-        middle_click_tab_dir, modal_transition_close_if, modal_transition_open,
-        modal_transition_toggle, normalize_terminal_command, op_is_active, parse_chord,
-        parse_keymap_input, pending_rename_index, rank_fuzzy, read_properties_snapshot,
-        reconcile_aware_status, redo_exists_status, redo_missing_status, redo_trash_failed_status,
-        redo_trash_should_record_undo, reject_drop_destination, remove_keymap_override,
-        resolved_sidebar_width, restore_outcome_with_occupied_paths, saved_search_caption,
-        saved_search_save_status, search_close_status, search_filter_status,
+        grid_columns_for_viewport, grid_columns_for_width, help_overrides_line, install_op_token,
+        internal_drop_paths, join_status_notices, keymap_action_name, keymap_bind_caption,
+        keymap_chord_reserved, keymap_limit_status, keymap_unbind_caption, kind_color,
+        labeled_display_name, load_error_display_text, modal_transition_close_if,
+        modal_transition_open, modal_transition_toggle, normalize_terminal_command, op_is_active,
+        parse_chord, parse_keymap_input, pending_rename_index, rank_fuzzy,
+        read_properties_snapshot, reconcile_aware_status, redo_exists_status, redo_missing_status,
+        redo_trash_failed_status, redo_trash_should_record_undo, reject_drop_destination,
+        remove_keymap_override, resolved_sidebar_width, restore_outcome_with_occupied_paths,
+        saved_search_caption, saved_search_save_status, search_close_status, search_filter_status,
         search_summary_notices, set_view_status, settings_change_affects_list,
         settings_discard_status, settings_editor_write_failure_reason, settings_read_only_status,
         settings_reconciled_after_save, settings_reset_status, settings_restoring_preview_fields,
@@ -10996,27 +10749,26 @@ mod tests {
         trash_undo_status, trashed_ids_from_snapshot, try_acquire_thumbnail_slot,
         undo_exists_status, undo_history_key_closes, undo_missing_status, upsert_keymap_override,
         validate_cli_dir, version_label, visible_secondary_slots, walked_root_count,
-        wcag_contrast_ratio, AppPalette, CliAction, DebugSettingsOverrides, Explorer,
-        FuzzyCandidate, FuzzySource, KeyAction, KeyBinding, KeyMap, KeymapInput, ModalKind,
-        Modifiers, PropertiesErrorReaction, SearchRunStats, SecondarySlot, SettingsTab, SortKey,
-        SourcePresence, ThumbnailSlotGuard, TrashKeyAction, UndoAction, ViewLayout, C_BLUE, C_DIM,
-        C_GREEN, C_MUTED, C_RED, C_TEXT, C_YELLOW, ERR_FOLDER_CREATE, GRID_CELL_WIDTH_PX,
-        GRID_GAP_PX, GRID_ROW_PADDING_PX, KEYMAP_FORMAT_HINT, MAX_CONCURRENT_THUMBNAIL_LOADS,
-        PROGRESS_THROTTLE, SEARCH_GLOBAL_CAP, SECONDARY_SLOT_PRIORITY, SIDEBAR_WIDTH_PX,
-        STATUS_ACCESS_DENIED, STATUS_BOOKMARKS_ONLY_DIRECTORY,
-        STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL, STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH,
-        STATUS_BOOKMARK_LABEL_REASON_LIMIT, STATUS_BOOKMARK_NOT_PERSISTABLE, STATUS_CANCELLED,
-        STATUS_CANCELLING, STATUS_CANCEL_HINT, STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED,
-        STATUS_CHAR_BUDGET_PER_TIER, STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND,
-        STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY, STATUS_ERROR_MARKERS,
-        STATUS_ERROR_PREFIX, STATUS_FILE_NO_NEW_TAB_PREFIX, STATUS_FOLDER_CREATING,
-        STATUS_FOLDER_NO_PREVIEW, STATUS_FUZZY_JUMP_ONLY_DIRECTORY, STATUS_KEYMAP_INVALID_PREFIX,
-        STATUS_KEYMAP_NO_UNBIND_HINT, STATUS_KEYMAP_NO_UNBIND_PREFIX, STATUS_LAST_TAB,
-        STATUS_LOCATION_ONLY_DIRECTORY, STATUS_MAX_TABS_PREFIX, STATUS_MISSING_COUNT_SUFFIX,
-        STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY, STATUS_NOT_FOUND_SUFFIX,
-        STATUS_NO_SELECTION, STATUS_OP_FAILED_SUFFIX, STATUS_PARTIAL_FAILURE_SUFFIX,
-        STATUS_PATH_GONE, STATUS_PREVIEW_ONLY_DIRECTORY, STATUS_PRIORITY,
-        STATUS_PROPERTIES_ONLY_DIRECTORY, STATUS_REDO_EMPTY, STATUS_REDO_FAILED,
+        wcag_contrast_ratio, AppPalette, CliAction, Explorer, FuzzyCandidate, FuzzySource,
+        KeyAction, KeyBinding, KeyMap, KeymapInput, ModalKind, Modifiers, PropertiesErrorReaction,
+        SearchRunStats, SecondarySlot, SettingsTab, SortKey, SourcePresence, ThumbnailSlotGuard,
+        TrashKeyAction, UndoAction, ViewLayout, C_BLUE, C_GREEN, C_MUTED, C_RED, C_YELLOW,
+        ERR_FOLDER_CREATE, GRID_CELL_WIDTH_PX, GRID_GAP_PX, GRID_ROW_PADDING_PX,
+        KEYMAP_FORMAT_HINT, MAX_CONCURRENT_THUMBNAIL_LOADS, PROGRESS_THROTTLE, SEARCH_GLOBAL_CAP,
+        SECONDARY_SLOT_PRIORITY, SIDEBAR_WIDTH_PX, STATUS_ACCESS_DENIED,
+        STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_BOOKMARK_LABEL_REASON_INVALID_LABEL,
+        STATUS_BOOKMARK_LABEL_REASON_INVALID_PATH, STATUS_BOOKMARK_LABEL_REASON_LIMIT,
+        STATUS_BOOKMARK_NOT_PERSISTABLE, STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT,
+        STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED, STATUS_CHAR_BUDGET_PER_TIER, STATUS_DROP_EMPTY,
+        STATUS_DROP_NOT_FOUND, STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY,
+        STATUS_ERROR_MARKERS, STATUS_ERROR_PREFIX, STATUS_FILE_NO_NEW_TAB_PREFIX,
+        STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW, STATUS_FUZZY_JUMP_ONLY_DIRECTORY,
+        STATUS_KEYMAP_INVALID_PREFIX, STATUS_KEYMAP_NO_UNBIND_HINT, STATUS_KEYMAP_NO_UNBIND_PREFIX,
+        STATUS_LAST_TAB, STATUS_LOCATION_ONLY_DIRECTORY, STATUS_MAX_TABS_PREFIX,
+        STATUS_MISSING_COUNT_SUFFIX, STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY,
+        STATUS_NOT_FOUND_SUFFIX, STATUS_NO_SELECTION, STATUS_OP_FAILED_SUFFIX,
+        STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_PATH_GONE, STATUS_PREVIEW_ONLY_DIRECTORY,
+        STATUS_PRIORITY, STATUS_PROPERTIES_ONLY_DIRECTORY, STATUS_REDO_EMPTY, STATUS_REDO_FAILED,
         STATUS_REDO_NO_TARGET, STATUS_RESCAN_FAILED, STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED,
         STATUS_SAME_DIRECTORY_NO_MOVE, STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN,
         STATUS_SEARCH_ONLY_DIRECTORY, STATUS_SEARCH_STALE, STATUS_SETTINGS_DISCARDED,
@@ -12395,47 +12147,6 @@ mod tests {
     }
 
     #[test]
-    fn debug_settings_overrides_defaults_leave_settings_untouched() {
-        // Release builds never reach the override path: `debug_hooks_from_env`
-        // returns `DebugHooks::default()` and `Explorer::new` compiles the whole
-        // block out. An all-false override set models that state exactly, so
-        // the user's real settings must not change at all.
-        let mut settings = Settings::default();
-        let expected = settings.clone();
-        apply_debug_settings_overrides(
-            &mut settings,
-            &PathBuf::from("/tmp/gpui-fe-no-debug"),
-            DebugSettingsOverrides::default(),
-        );
-        assert_eq!(settings, expected);
-    }
-
-    #[test]
-    fn debug_settings_overrides_apply_when_enabled() {
-        // Guard against a vacuous regression test: with the hooks enabled the
-        // very same function really does mutate the four settings fields.
-        let start_dir = PathBuf::from("/tmp/gpui-fe-debug-start");
-        let mut settings = Settings::default();
-        apply_debug_settings_overrides(
-            &mut settings,
-            &start_dir,
-            DebugSettingsOverrides {
-                sort_kind: true,
-                recent: true,
-                bookmarks: true,
-                search_history: true,
-            },
-        );
-        assert_eq!(settings.sort.key, SortKey::Kind);
-        assert!(settings.recent_dirs.contains(&start_dir));
-        assert!(settings.bookmarks.contains(&start_dir));
-        assert_eq!(
-            settings.recent_searches,
-            vec!["TODO".to_string(), "rs".to_string(), "config".to_string()]
-        );
-    }
-
-    #[test]
     fn build_places_always_includes_trash_last() {
         let places = build_places();
         assert!(places.len() >= 2);
@@ -12483,27 +12194,6 @@ mod tests {
         // Symlinks intentionally reuse the muted tint already applied to them
         // in the list and grid render paths, so they are excluded above.
         assert_eq!(kind_color(FileKind::Symlink), C_MUTED);
-    }
-
-    #[test]
-    fn toolbar_icon_tint_comes_from_the_active_palette() {
-        // C03: the toolbar buttons used to hardcode Mocha `C_TEXT`/`C_DIM`,
-        // so in the light theme the icons stayed dark-on-light and were
-        // nearly invisible. The tint must follow the active palette.
-        let dark = AppPalette::dark();
-        let light = AppPalette::light();
-
-        assert_eq!(icon_button_text_color(&dark, true), C_TEXT);
-        assert_eq!(icon_button_text_color(&dark, false), C_DIM);
-        assert_eq!(icon_button_text_color(&light, true), light.text);
-        assert_eq!(icon_button_text_color(&light, false), light.dim);
-
-        // The enabled light tint must differ from the old hardcoded Mocha one.
-        assert_ne!(light.text, C_TEXT);
-        assert_ne!(
-            icon_button_text_color(&light, true),
-            icon_button_text_color(&dark, true)
-        );
     }
 
     #[test]
@@ -17708,33 +17398,6 @@ mod tests {
     }
 
     #[test]
-    fn middle_click_tab_dir_uses_directory_row_or_cwd() {
-        let cwd = PathBuf::from("/work/project");
-        let file = Entry {
-            name: OsString::from("item"),
-            name_text: "item".to_string(),
-            sort_key: "item".to_string(),
-            path: PathBuf::from("/work/project/item"),
-            is_dir: false,
-            is_file: false,
-            is_symlink: false,
-            size: 0,
-            modified: None,
-        };
-        // A file row keeps the listing's directory (not the file's parent).
-        assert_eq!(middle_click_tab_dir(&file, &cwd), cwd);
-        let directory = Entry {
-            is_dir: true,
-            is_file: false,
-            ..file
-        };
-        assert_eq!(
-            middle_click_tab_dir(&directory, &cwd),
-            PathBuf::from("/work/project/item")
-        );
-    }
-
-    #[test]
     fn terminal_process_passes_path_only_as_current_dir() {
         use std::ffi::OsStr;
         // A hostile-looking directory must never be spliced into argv.
@@ -19796,9 +19459,9 @@ mod tests {
         assert!(rebuild.contains("directory_view_entries("));
         assert!(rebuild.contains("dir_name_filter_text"));
         let filter = source_region(
-            source,
+            include_str!("list_ops.rs"),
             "fn directory_view_entries(",
-            "/// Header cell specification",
+            "#[cfg(test)]",
         );
         assert!(filter.contains("filter_results("));
         assert!(filter.contains("visible_entries("));
