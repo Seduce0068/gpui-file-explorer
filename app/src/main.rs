@@ -40,6 +40,7 @@ mod settings;
 mod settings_nav;
 mod settings_status;
 mod settings_ui;
+mod sidebar;
 mod status_format;
 mod strings;
 mod system_icons;
@@ -63,9 +64,8 @@ use tracing::Level;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -129,7 +129,6 @@ use crate::status_format::{
 pub(crate) use crate::status_format::{load_error_overlay_text, tab_label};
 use crate::system_icons::SystemIconResolver;
 use crate::tabs::{Tab, Tabs};
-use crate::toolbar_buttons::{icon_button, icon_button_active};
 pub(crate) use crate::transfer_ops::path_present;
 use crate::transfer_ops::{
     classify_source_path, clipboard_all_sources_missing, reject_drop_destination,
@@ -155,8 +154,8 @@ use crate::view_routing::{
 use crate::view_routing::{search_view_action_allowed, search_view_key_allowed};
 use crate::watcher::{removed_paths, DirWatcher, FsEvent};
 use gfe_core::model::{
-    breadcrumb_segments, clamp_index, create_unique_folder, display_path, entry_for_path,
-    fingerprint, first_index, grid_row_count, is_hidden_name, last_index, parent_dir, read_entries,
+    clamp_index, create_unique_folder, display_path, entry_for_path, fingerprint, first_index,
+    grid_row_count, is_hidden_name, last_index, parent_dir, read_entries,
     read_entries_with_failures, resolve_location_input, sort_entries, step_selection, Entry,
     ReadEntriesOutcome, Selection, SortKey, SortSpec,
 };
@@ -234,7 +233,7 @@ impl RowDragPaths {
 use crate::strings::STATUS_SETTINGS_SAVE_CHANGED_ON_DISK;
 use crate::strings::{
     EMPTY_AREA_MENU_NEW_FOLDER, EMPTY_AREA_MENU_RELOAD, ERR_FOLDER_CREATE, FUZZY_JUMP_LABEL,
-    KEYMAP_FORMAT_HINT, LABEL_CANCEL, PARENT_FOLDER_LABEL, RELOAD_WORD, SEARCH_IN_PROGRESS_LABEL,
+    KEYMAP_FORMAT_HINT, LABEL_CANCEL, PARENT_FOLDER_LABEL, SEARCH_IN_PROGRESS_LABEL,
     STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT,
     STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED, STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND,
     STATUS_DROP_NO_DESTINATION, STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY,
@@ -246,7 +245,7 @@ use crate::strings::{
     STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY, STATUS_NOT_FOUND_SUFFIX,
     STATUS_NO_CLIPBOARD, STATUS_NO_SELECTION, STATUS_OPENED_DEFAULT_SUFFIX,
     STATUS_OP_FAILED_SUFFIX, STATUS_OP_IN_PROGRESS_SUFFIX, STATUS_OP_RUNNING,
-    STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_PATH_COPIED, STATUS_PATH_GONE, STATUS_PLACE_GONE_HINT,
+    STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_PATH_COPIED, STATUS_PATH_GONE,
     STATUS_PREVIEW_ONLY_DIRECTORY, STATUS_PROPERTIES_ONLY_DIRECTORY, STATUS_REDO_EMPTY,
     STATUS_REDO_FAILED, STATUS_REDO_NO_TARGET, STATUS_RENAME_EXISTS_PREFIX, STATUS_RENAME_FAILED,
     STATUS_RENAME_NO_PARENT, STATUS_RENAME_SAVED_PREFIX, STATUS_RESCAN_FAILED,
@@ -2178,85 +2177,6 @@ impl Explorer {
         }
     }
 
-    /// Horizontal tab bar (directory view only).
-    fn tab_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.view != ViewSource::Directory {
-            return None;
-        }
-        let p = self.palette;
-        let mut bar = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_3()
-            .py_1()
-            .bg(rgb(p.base))
-            .border_b_1()
-            .border_color(rgb(p.surface))
-            .overflow_hidden();
-        for (index, tab) in self.tabs.tabs().iter().enumerate() {
-            let active = index == self.tabs.active_index();
-            let label = tab_label(&tab.cwd);
-            let close_aria = format!("{label} タブを閉じる");
-            // U-18: the label keeps only the last component, so same-named
-            // directories are ambiguous without the full path on hover.
-            let full_path = tab.cwd.display().to_string();
-            let mut item = div()
-                .id(("tab", index))
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .py_0p5()
-                .rounded_md()
-                .text_sm()
-                .cursor_pointer()
-                .when(active, |item| item.bg(rgb(p.surface)))
-                .text_color(if active { rgb(p.text) } else { rgb(p.subtext) })
-                .hover(|style| style.bg(rgb(p.surface)))
-                .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx))
-                .on_click(cx.listener(move |this, _event, window, cx| {
-                    this.focus_handle.focus(window, cx);
-                    this.switch_tab(index, cx);
-                }))
-                .child(div().max_w(px(160.0)).truncate().child(label));
-            if active {
-                item = item.child(
-                    div()
-                        .id("tab-close")
-                        .aria_label(close_aria)
-                        .px_1()
-                        .rounded_md()
-                        .hover(|style| style.bg(rgb(p.overlay)))
-                        .child("×")
-                        .on_click(cx.listener(|this, _event, window, cx| {
-                            this.focus_handle.focus(window, cx);
-                            this.close_tab(cx);
-                        })),
-                );
-            }
-            bar = bar.child(item);
-        }
-        bar = bar.child(
-            div()
-                .id("tab-new")
-                .aria_label("新しいタブ")
-                .px_2()
-                .py_0p5()
-                .rounded_md()
-                .text_sm()
-                .text_color(rgb(p.subtext))
-                .cursor_pointer()
-                .hover(|style| style.bg(rgb(p.surface)))
-                .child("+")
-                .on_click(cx.listener(|this, _event, window, cx| {
-                    this.focus_handle.focus(window, cx);
-                    this.new_tab(cx);
-                })),
-        );
-        Some(bar)
-    }
-
     // ------------------------------------------------------------- navigation
 
     fn set_cwd(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -4007,33 +3927,6 @@ impl Explorer {
     /// Copy files/directories dropped from the OS into the current directory.
     fn drop_external(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.drop_external_into(self.cwd.clone(), paths, cx);
-    }
-
-    /// BM08: make a sidebar location row a drop destination.
-    ///
-    /// Reuses the exact row-drop pipeline (`drop_internal_into` /
-    /// `drop_external_into`), so OS drops are copies with rename-on-conflict,
-    /// internal drags are filtered the same way, and drops are refused outside
-    /// the directory view or while an operation is running. Trash rows are
-    /// deliberately never passed here.
-    fn sidebar_drop_handlers(
-        &self,
-        row: Stateful<Div>,
-        target: PathBuf,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let external = target.clone();
-        row.on_drop::<ExternalPaths>(cx.listener(
-            move |this, paths: &ExternalPaths, _window, cx| {
-                this.drop_external_into(external.clone(), paths.paths().to_vec(), cx);
-            },
-        ))
-        .on_drop::<RowDragPaths>(cx.listener(
-            move |this, paths: &RowDragPaths, _window, cx| {
-                let resolved = this.batch_paths_for_row(&paths.row_path);
-                this.drop_internal_into(resolved, target.clone(), cx);
-            },
-        ))
     }
 
     /// Copy paths dragged from another row (possibly a whole multi-selection)
@@ -6729,463 +6622,6 @@ impl Explorer {
                 .children(cells)
                 .into_any_element(),
         )
-    }
-
-    fn sidebar(&self, viewport_width: f32, forced_open: bool, cx: &mut Context<Self>) -> Div {
-        let width = resolved_sidebar_width(viewport_width, forced_open);
-        // Without the Ctrl+B override a phone-sized viewport collapses the
-        // sidebar entirely instead of squeezing its rows into an unreadable
-        // strip. The toggle deliberately uses the full 190px so the rows stay
-        // legible; `FocusSidebar` alone only navigates to Home.
-        if width <= 0.0 {
-            return div().w(px(0.0)).h_full();
-        }
-        let p = self.palette;
-        let sidebar = div()
-            .w(px(width))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(p.mantle))
-            .border_r_1()
-            .border_color(rgb(p.surface))
-            .py_2()
-            .child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child("場所"),
-            );
-        // U-16: nine places plus bookmarks/recent/drives can exceed the window
-        // height. Keep the header fixed and make only the list area scrollable;
-        // `min_h_0` lets this flex child shrink so overflow can take effect.
-        let mut scroll_area = div()
-            .id("sidebar-scroll")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_y_scroll();
-        // Cached places only: no `dirs::*_dir()` / `is_dir()` I/O in render.
-        for (index, place) in self.places.iter().enumerate() {
-            let existing = place.exists;
-            let is_trash = place.trash;
-            let active = if is_trash {
-                self.view == ViewSource::Trash
-            } else {
-                self.view == ViewSource::Directory
-                    && place
-                        .path
-                        .as_ref()
-                        .is_some_and(|target| target == &self.cwd)
-            };
-            let mut row = div()
-                .id(20_000 + index as u64)
-                .mx_2()
-                .px_2()
-                .h(px(30.0))
-                .rounded_md()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_sm()
-                .text_color(if existing { rgb(p.subtext) } else { rgb(p.dim) })
-                .when(active, |row| row.bg(rgb(p.surface)).text_color(rgb(p.text)))
-                .when(!existing, |row| {
-                    row.tooltip(move |window, cx| {
-                        Tooltip::new(STATUS_PLACE_GONE_HINT).build(window, cx)
-                    })
-                })
-                .child(Icon::new(place.icon))
-                .child(place.label);
-            if is_trash {
-                row = row
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(p.surface)))
-                    .on_click(cx.listener(|this, _event, window, cx| {
-                        this.focus_handle.focus(window, cx);
-                        this.enter_trash(cx);
-                    }));
-            } else if let Some(target) = place.path.clone().filter(|_| existing) {
-                let click_target = target.clone();
-                row = row
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(p.surface)))
-                    .on_click(cx.listener(move |this, _event, window, cx| {
-                        this.focus_handle.focus(window, cx);
-                        this.navigate_to(click_target.clone(), cx);
-                    }));
-                // BM08: a file dropped on a location goes into that folder,
-                // not into the currently displayed directory.
-                row = self.sidebar_drop_handlers(row, target, cx);
-            }
-            scroll_area = scroll_area.child(row);
-        }
-        if !self.bookmarks.is_empty() {
-            scroll_area = scroll_area.child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child("ブックマーク"),
-            );
-            for (index, path) in self.bookmarks.iter().enumerate() {
-                let active = self.view == ViewSource::Directory && path == &self.cwd;
-                let label =
-                    labeled_display_name(&tab_label(path), self.settings.bookmark_label(path));
-                let target = path.clone();
-                let row = div()
-                    .id(32_000 + index as u64)
-                    .mx_2()
-                    .px_2()
-                    .h(px(30.0))
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(rgb(p.subtext))
-                    .when(active, |row| row.bg(rgb(p.surface)).text_color(rgb(p.text)))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(p.surface)))
-                    .on_click(cx.listener(move |this, _event, window, cx| {
-                        this.focus_handle.focus(window, cx);
-                        this.navigate_to(target.clone(), cx);
-                    }))
-                    .child(Icon::new(IconName::Star))
-                    .child(div().min_w_0().truncate().child(label));
-                scroll_area = scroll_area.child(self.sidebar_drop_handlers(row, path.clone(), cx));
-            }
-        }
-        let recent = &self.recent;
-        if !recent.is_empty() {
-            scroll_area = scroll_area.child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child("最近"),
-            );
-            for (index, path) in recent.iter().enumerate() {
-                let active = self.view == ViewSource::Directory && path == &self.cwd;
-                let label =
-                    labeled_display_name(&tab_label(path), self.settings.bookmark_label(path));
-                let target = path.clone();
-                let row = div()
-                    .id(31_000 + index as u64)
-                    .mx_2()
-                    .px_2()
-                    .h(px(30.0))
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(rgb(p.subtext))
-                    .when(active, |row| row.bg(rgb(p.surface)).text_color(rgb(p.text)))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(p.surface)))
-                    .on_click(cx.listener(move |this, _event, window, cx| {
-                        this.focus_handle.focus(window, cx);
-                        this.navigate_to(target.clone(), cx);
-                    }))
-                    .child(Icon::new(IconName::Clock))
-                    .child(div().min_w_0().truncate().child(label));
-                scroll_area = scroll_area.child(self.sidebar_drop_handlers(row, path.clone(), cx));
-            }
-        }
-        if !self.mounts.is_empty() {
-            scroll_area = scroll_area.child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child("ドライブ"),
-            );
-            for (index, mount) in self.mounts.iter().enumerate() {
-                let active = self.view == ViewSource::Directory && mount.path == self.cwd;
-                // Root mounts use the OS-specific label (`/` on POSIX, the
-                // drive letter such as `C:` on Windows) instead of a
-                // hardcoded POSIX string.
-                let label = if crate::model::is_root_path(&mount.path) {
-                    crate::model::root_display_for_platform(&mount.path)
-                } else {
-                    mount.path.display().to_string()
-                };
-                // Surface the previously unused device/fs fields on hover.
-                let detail = format!(
-                    "{} · {} · {}",
-                    mount.path.display(),
-                    mount.fs_type,
-                    mount.source
-                );
-                let target = mount.path.clone();
-                let row = div()
-                    .id(30_000 + index as u64)
-                    .mx_2()
-                    .px_2()
-                    .h(px(30.0))
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(rgb(p.subtext))
-                    .when(active, |row| row.bg(rgb(p.surface)).text_color(rgb(p.text)))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(p.surface)))
-                    .on_click(cx.listener(move |this, _event, window, cx| {
-                        this.focus_handle.focus(window, cx);
-                        this.navigate_to(target.clone(), cx);
-                    }))
-                    .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
-                    .child(Icon::new(IconName::HardDrive))
-                    .child(div().min_w_0().truncate().child(label));
-                scroll_area =
-                    scroll_area.child(self.sidebar_drop_handlers(row, mount.path.clone(), cx));
-            }
-        }
-        sidebar.child(scroll_area)
-    }
-
-    fn toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        // BM10: create the filter input on first render, exactly like the
-        // search bar inputs, so re-renders never replace its entity.
-        if self.dir_name_filter.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx));
-            let subscription = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
-                let immediate = match event {
-                    InputEvent::Change => false,
-                    InputEvent::PressEnter { .. } => true,
-                    _ => return,
-                };
-                let next = input.read(cx).value().to_string();
-                this.handle_dir_name_filter_input(next, immediate, cx);
-            });
-            self.dir_name_filter = Some(input);
-            self.dir_name_filter_subscription = Some(subscription);
-        }
-        let mut breadcrumb = div()
-            .flex()
-            .items_center()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .gap_1()
-            .mx_2();
-        if self.view == ViewSource::Trash {
-            breadcrumb = breadcrumb.child(
-                div()
-                    .px_1()
-                    .py_0p5()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("ゴミ箱"),
-            );
-        }
-        let segments = if self.view == ViewSource::Trash {
-            Vec::new()
-        } else {
-            breadcrumb_segments(&self.cwd)
-        };
-        let last = segments.len().saturating_sub(1);
-        for (index, (label, path)) in segments.into_iter().enumerate() {
-            if index > 0 {
-                breadcrumb = breadcrumb.child(
-                    div()
-                        .id(("breadcrumb-sep", index))
-                        .aria_label("階層の区切り")
-                        .text_xs()
-                        .text_color(rgb(p.dim))
-                        .child("›"),
-                );
-            }
-            let is_last = index == last;
-            breadcrumb = breadcrumb.child(
-                div()
-                    .id(10_000 + index as u64)
-                    .aria_label(format!("{label} へ移動"))
-                    .px_1()
-                    .py_0p5()
-                    .rounded_sm()
-                    .text_sm()
-                    .truncate()
-                    .text_color(if is_last { rgb(p.text) } else { rgb(p.subtext) })
-                    .when(is_last, |cell| cell.font_weight(FontWeight::SEMIBOLD))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(p.surface)))
-                    .on_click(cx.listener(move |this, _event, window, cx| {
-                        this.focus_handle.focus(window, cx);
-                        this.navigate_to(path.clone(), cx);
-                    }))
-                    .child(label),
-            );
-        }
-
-        let back = icon_button(
-            &p,
-            "nav-back",
-            "戻る",
-            IconName::ArrowLeft,
-            self.history.can_go_back() || self.view == ViewSource::Trash,
-            cx.listener(|this, _event, window, cx| {
-                this.focus_handle.focus(window, cx);
-                this.go_back(cx);
-            }),
-        );
-        let forward = icon_button(
-            &p,
-            "nav-forward",
-            "進む",
-            IconName::ArrowRight,
-            forward_enabled(self.view, self.history.can_go_forward()),
-            cx.listener(|this, _event, window, cx| {
-                this.focus_handle.focus(window, cx);
-                this.go_forward(cx);
-            }),
-        );
-        let up = icon_button(
-            &p,
-            "nav-up",
-            PARENT_FOLDER_LABEL,
-            IconName::ArrowUp,
-            self.view == ViewSource::Trash || parent_dir(&self.cwd).is_some(),
-            cx.listener(|this, _event, window, cx| {
-                this.focus_handle.focus(window, cx);
-                this.go_parent(cx);
-            }),
-        );
-        let refresh = icon_button(
-            &p,
-            "refresh",
-            RELOAD_WORD,
-            IconName::RefreshCw,
-            true,
-            cx.listener(|this, _event, window, cx| {
-                this.focus_handle.focus(window, cx);
-                this.reload(cx);
-            }),
-        );
-        let undo_button = icon_button(
-            &p,
-            "undo",
-            "元に戻す",
-            IconName::Undo2,
-            self.undo.can_undo(),
-            cx.listener(|this, _event, window, cx| {
-                this.focus_handle.focus(window, cx);
-                this.undo_last(cx);
-            }),
-        );
-        let redo_button = icon_button(
-            &p,
-            "redo",
-            "やり直す",
-            IconName::Redo2,
-            self.undo.can_redo(),
-            cx.listener(|this, _event, window, cx| {
-                this.focus_handle.focus(window, cx);
-                this.redo_last(cx);
-            }),
-        );
-        let view_details = icon_button_active(
-            &p,
-            "view-details",
-            "詳細リスト",
-            IconName::List,
-            true,
-            self.settings.view == ViewLayout::Details,
-            cx.listener(|this, _event, window, cx| {
-                this.focus_handle.focus(window, cx);
-                this.set_view(ViewLayout::Details, cx);
-            }),
-        );
-        let view_grid = icon_button_active(
-            &p,
-            "view-grid",
-            "アイコングリッド",
-            IconName::LayoutGrid,
-            true,
-            self.settings.view == ViewLayout::Icons,
-            cx.listener(|this, _event, window, cx| {
-                this.focus_handle.focus(window, cx);
-                this.set_view(ViewLayout::Icons, cx);
-            }),
-        );
-        let new_folder = icon_button(
-            &p,
-            "new-folder",
-            "新規フォルダ",
-            IconName::FolderPlus,
-            self.view == ViewSource::Directory,
-            cx.listener(|this, _event, window, cx| {
-                this.focus_handle.focus(window, cx);
-                this.new_folder(cx);
-            }),
-        );
-        let hidden_icon = if self.settings.show_hidden {
-            IconName::EyeOff
-        } else {
-            IconName::Eye
-        };
-        let toggle_hidden = icon_button(
-            &p,
-            "toggle-hidden",
-            "隠しファイル切替",
-            hidden_icon,
-            true,
-            cx.listener(|this, _event, window, cx| {
-                this.focus_handle.focus(window, cx);
-                this.toggle_hidden(cx);
-            }),
-        );
-        let help = icon_button(
-            &p,
-            "help",
-            "ヘルプ (F1)",
-            IconName::CircleQuestionMark,
-            true,
-            cx.listener(|this, _event, _window, cx| {
-                this.set_active_modal(Some(ActiveModal::Help), cx);
-                cx.notify();
-            }),
-        );
-
-        let name_filter = if self.view == ViewSource::Directory {
-            self.dir_name_filter
-                .as_ref()
-                .map(|input| div().w(px(150.0)).child(Input::new(input)))
-        } else {
-            None
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_3()
-            .py_1()
-            .bg(rgb(p.mantle))
-            .border_b_1()
-            .border_color(rgb(p.surface))
-            .child(back)
-            .child(forward)
-            .child(up)
-            .child(refresh)
-            .child(undo_button)
-            .child(redo_button)
-            .child(view_details)
-            .child(view_grid)
-            .child(breadcrumb)
-            .children(name_filter)
-            .child(new_folder)
-            .child(toggle_hidden)
-            .child(help)
     }
 }
 
@@ -11183,8 +10619,8 @@ mod tests {
 
     #[test]
     fn bm08_sidebar_locations_accept_drops_except_trash() {
-        let source = include_str!("main.rs");
-        let sidebar = source_region(source, "    fn sidebar(&self", "    fn toolbar(");
+        let source = include_str!("sidebar.rs");
+        let sidebar = source_region(source, "    pub(super) fn sidebar(", "\n}\n");
         assert_eq!(
             sidebar.matches("self.sidebar_drop_handlers(").count(),
             4,
@@ -11201,8 +10637,8 @@ mod tests {
         );
         let helper = source_region(
             source,
-            "    fn sidebar_drop_handlers(",
-            "    /// Copy OS-dropped paths into `destination`",
+            "    pub(super) fn sidebar_drop_handlers(",
+            "    pub(super) fn sidebar(",
         );
         assert!(helper.contains("on_drop::<ExternalPaths>"));
         assert!(helper.contains("on_drop::<RowDragPaths>"));
