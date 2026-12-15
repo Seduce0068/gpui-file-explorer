@@ -4187,8 +4187,9 @@ mod tests {
         assert_eq!(new_tab, "このファイルは新しいタブで開けません");
         // 回帰防止: main.rs にインライン字面が戻っていないことを確認する。
         let source = include_str!("main.rs");
+        let context_menu_source = include_str!("context_menu.rs");
         let dialog_controllers_source = include_str!("dialog_controllers.rs");
-        for src in [source, dialog_controllers_source] {
+        for src in [source, context_menu_source, dialog_controllers_source] {
             for literal in [
                 STATUS_TRASH_NO_TERMINAL_PREFIX,
                 STATUS_FILE_NO_NEW_TAB_PREFIX,
@@ -4196,7 +4197,7 @@ mod tests {
                 assert!(!src.contains(literal), "inline refusal prefix: {literal}");
             }
         }
-        assert!(source.contains("STATUS_TRASH_NO_TERMINAL_PREFIX"));
+        assert!(context_menu_source.contains("STATUS_TRASH_NO_TERMINAL_PREFIX"));
         assert!(dialog_controllers_source.contains("STATUS_FILE_NO_NEW_TAB_PREFIX"));
     }
 
