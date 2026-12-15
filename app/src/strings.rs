@@ -1031,7 +1031,7 @@ mod view_hint_and_keymap_format_tests {
             !dialog.contains("Esc でキャンセル"),
             "stale F1 wording: {dialog}"
         );
-        let settings_ui = include_str!("settings_ui.rs");
+        let settings_ui = include_str!("settings_ui/mod.rs");
         assert!(
             settings_ui.contains("crate::strings::settings_escape_hint!()"),
             "settings footer legend must embed the canonical macro"
@@ -1190,7 +1190,7 @@ mod view_hint_and_keymap_format_tests {
             TERMINAL_COMMAND_DESCRIPTION,
             terminal_command_description!()
         );
-        let settings_hint = include_str!("settings_ui.rs");
+        let settings_hint = include_str!("settings_ui/mod.rs");
         assert!(
             settings_hint.contains("crate::strings::terminal_command_description!()"),
             "settings_ui.rs must reference the exported macro"
@@ -4338,7 +4338,7 @@ mod tests {
                 );
             }
         }
-        let settings_ui = include_str!("settings_ui.rs");
+        let settings_ui = include_str!("settings_ui/mod.rs");
         assert!(
             settings_ui.contains("STATUS_SETTINGS_DIRTY_HINT"),
             "settings_ui.rs must route through STATUS_SETTINGS_DIRTY_HINT"
@@ -4417,7 +4417,7 @@ mod tests {
             .map(|(_, text)| *text)
             .expect("F1 表示 must list 検索履歴 / 保存検索");
         assert_eq!(description, SEARCH_HISTORY_CHIPS_DESCRIPTION);
-        let settings_ui = include_str!("settings_ui.rs");
+        let settings_ui = include_str!("settings_ui/tests.rs");
         assert!(
             settings_ui.contains("\"検索履歴 / 保存検索\""),
             "settings_ui.rs HELP_KEY_EXCEPTIONS must register the prose row"
@@ -4485,7 +4485,7 @@ mod tests {
                 "F1 and README must share the column-width token {token}"
             );
         }
-        let settings_ui = include_str!("settings_ui.rs");
+        let settings_ui = include_str!("settings_ui/tests.rs");
         let exceptions = settings_ui
             .split("const HELP_KEY_EXCEPTIONS: &[&str] = &[")
             .nth(1)
