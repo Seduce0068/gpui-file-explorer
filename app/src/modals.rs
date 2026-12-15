@@ -208,3 +208,45 @@ pub(crate) struct PropsState {
     pub(crate) size_task: Option<Task<()>>,
     pub(crate) size_cancel: Option<Arc<CancelFlag>>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_modal_transitions_are_mutually_exclusive() {
+        let mut active: Option<ModalKind> = None;
+        assert_eq!(modal_transition_open(&mut active, ModalKind::Help), None);
+        assert_eq!(active, Some(ModalKind::Help));
+
+        // Opening another modal replaces (closes) the previous one exclusively.
+        assert_eq!(
+            modal_transition_open(&mut active, ModalKind::SettingsUi),
+            Some(ModalKind::Help)
+        );
+        assert_eq!(active, Some(ModalKind::SettingsUi));
+
+        // Closing a non-matching modal leaves the current modal intact.
+        assert!(!modal_transition_close_if(&mut active, ModalKind::Help));
+        assert_eq!(active, Some(ModalKind::SettingsUi));
+
+        // Closing the matching modal clears it.
+        assert!(modal_transition_close_if(
+            &mut active,
+            ModalKind::SettingsUi
+        ));
+        assert_eq!(active, None);
+
+        // Toggle opens when absent or different, and closes when matching.
+        assert!(modal_transition_toggle(&mut active, ModalKind::UndoHistory));
+        assert_eq!(active, Some(ModalKind::UndoHistory));
+        assert!(!modal_transition_toggle(
+            &mut active,
+            ModalKind::UndoHistory
+        ));
+        assert_eq!(active, None);
+        assert!(modal_transition_toggle(&mut active, ModalKind::Help));
+        assert!(modal_transition_toggle(&mut active, ModalKind::UndoHistory));
+        assert_eq!(active, Some(ModalKind::UndoHistory));
+    }
+}

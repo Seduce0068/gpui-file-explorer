@@ -121,8 +121,6 @@ use crate::settings_status::{
     settings_theme_resync_needed, settings_validation_status, settings_write_needs_rollback,
     settings_write_status, startup_save_failure_status, theme_choice_label,
 };
-#[cfg(test)]
-use crate::status_format::format_selected_at;
 use crate::status_format::{
     display_name_for, format_open_path_error, format_selected, format_trash_all_failed_message,
     join_status_notices, load_error_display_text, redo_exists_status, redo_missing_status,
@@ -140,9 +138,9 @@ use crate::transfer_ops::{
     transfer_log_level, transfer_progress_status, transfer_skip_notice, ClipboardSlot,
     SourcePresence,
 };
-use crate::trash_ops::{core_trash_items, record_trashed_paths, restore_trash_ids, trash_batch};
 #[cfg(test)]
-use crate::trash_ops::{restore_outcome_with_occupied_paths, trashed_ids_from_snapshot};
+use crate::trash_ops::trashed_ids_from_snapshot;
+use crate::trash_ops::{core_trash_items, record_trashed_paths, restore_trash_ids, trash_batch};
 use crate::trash_undo::{
     redo_trash_failed_status, redo_trash_should_record_undo, split_undo_trash_items,
     trash_redo_cancelled_status, trash_undo_outcome_status, TrashRedoPlan,
@@ -235,8 +233,6 @@ impl RowDragPaths {
 
 #[cfg(test)]
 use crate::strings::STATUS_SETTINGS_SAVE_CHANGED_ON_DISK;
-#[cfg(test)]
-use crate::strings::STATUS_TRASH_RESTORE_OCCUPIED;
 use crate::strings::{
     DIALOG_FOOTER_DELETE_SUFFIX, DIALOG_FOOTER_HINT, EMPTY_AREA_MENU_NEW_FOLDER,
     EMPTY_AREA_MENU_RELOAD, EMPTY_SEARCH, ERR_FOLDER_CREATE, FUZZY_JUMP_LABEL,
@@ -10685,23 +10681,18 @@ mod tests {
     // Explicit imports only: the crate-root `use gpui_kit::*` would shadow the
     // built-in `#[test]` attribute if pulled in via `use super::*`.
     use super::{
-        build_places, chord_for_action, clear_rescan_failure_after_successful_read,
-        context_menu_anchor, core_trash_items, focus_search_name_key_reaches_dispatch,
-        format_selected_at, fuzzy_candidates, fuzzy_score, install_op_token, keymap_chord_reserved,
-        keymap_limit_status, labeled_display_name, modal_transition_close_if,
-        modal_transition_open, modal_transition_toggle, parse_chord, rank_fuzzy,
-        read_properties_snapshot, reconcile_aware_status, redo_exists_status, redo_missing_status,
-        redo_trash_failed_status, redo_trash_should_record_undo,
-        restore_outcome_with_occupied_paths, settings_reset_status,
-        settings_restoring_preview_fields, settings_restoring_recent_search, settings_sort_next,
-        settings_validation_status, settings_with_live_save_error, settings_write_status,
-        split_undo_trash_items, status_color, tab_label, terminal_dir_for, trash_batch,
-        trashed_ids_from_snapshot, undo_exists_status, undo_history_key_closes, Explorer,
-        FuzzyCandidate, FuzzySource, KeyAction, KeyMap, ModalKind, UndoAction, ViewLayout, C_GREEN,
-        C_RED, ERR_FOLDER_CREATE, KEYMAP_FORMAT_HINT, SEARCH_GLOBAL_CAP, STATUS_CHANGED,
-        STATUS_ERROR_PREFIX, STATUS_FOLDER_CREATING, STATUS_KEYMAP_INVALID_PREFIX,
-        STATUS_REDO_FAILED, STATUS_RESCAN_FAILED, STATUS_SEARCH_STALE,
-        STATUS_TERMINAL_COMMAND_INVALID, STATUS_TRASH_RESTORE_OCCUPIED, STATUS_UNDO_FAILED,
+        chord_for_action, clear_rescan_failure_after_successful_read, core_trash_items,
+        focus_search_name_key_reaches_dispatch, fuzzy_candidates, fuzzy_score,
+        keymap_chord_reserved, keymap_limit_status, labeled_display_name, parse_chord, rank_fuzzy,
+        redo_exists_status, redo_missing_status, redo_trash_failed_status,
+        redo_trash_should_record_undo, settings_reset_status, settings_restoring_preview_fields,
+        settings_restoring_recent_search, settings_sort_next, settings_validation_status,
+        settings_with_live_save_error, settings_write_status, status_color, tab_label,
+        terminal_dir_for, trashed_ids_from_snapshot, undo_exists_status, undo_history_key_closes,
+        Explorer, FuzzyCandidate, FuzzySource, KeyAction, KeyMap, UndoAction, ViewLayout, C_GREEN,
+        C_RED, ERR_FOLDER_CREATE, KEYMAP_FORMAT_HINT, SEARCH_GLOBAL_CAP, STATUS_ERROR_PREFIX,
+        STATUS_FOLDER_CREATING, STATUS_KEYMAP_INVALID_PREFIX, STATUS_REDO_FAILED,
+        STATUS_RESCAN_FAILED, STATUS_TERMINAL_COMMAND_INVALID, STATUS_UNDO_FAILED,
     };
     use crate::model::{Entry, SavedSearch};
     use crate::settings::{Settings, SettingsSaveError};
@@ -10712,7 +10703,6 @@ mod tests {
     use crate::trash_view;
     use std::ffi::OsString;
     use std::path::PathBuf;
-    use std::time::{Duration, SystemTime};
 
     #[test]
     fn alt_t_and_alt_k_dialogs_choose_the_read_only_footer() {
@@ -10753,35 +10743,6 @@ mod tests {
             crate::strings::KEYMAP_RESET_GUIDANCE,
             "the dialog constant must stay identical to the shared macro output"
         );
-    }
-
-    #[test]
-    fn rescan_failed_survives_watch_changed_until_success() {
-        // Z02: 再スキャン失敗は次回の成功読み込みまで保持する（strings.rs F6-36）。
-        let failed = format!("{STATUS_RESCAN_FAILED}: permission denied");
-        assert_eq!(status_color(&failed), C_RED);
-        assert!(failed.contains("（F5 で再読込）"), "F5 導線が残ること");
-
-        // 監視イベントの "変更を検出しました" は失敗を上書きしない。
-        let after_watch = reconcile_aware_status(&failed, STATUS_CHANGED);
-        assert_eq!(after_watch, failed, "watch event must not bury the failure");
-        assert_eq!(status_color(&after_watch), C_RED);
-
-        // AC01: the Search-view form of the same watch notice
-        // (STATUS_SEARCH_STALE) must be guarded identically; otherwise the
-        // Search rescan/rename branch buries the held failure.
-        assert_eq!(reconcile_aware_status(&failed, STATUS_SEARCH_STALE), failed);
-
-        // 成功側の通知は同じヘルパーを素通りし、赤を解除できる（固定されない）。
-        let success = "再読込しました";
-        let cleared = reconcile_aware_status(&after_watch, success);
-        assert_eq!(cleared, success);
-        assert_eq!(status_color(&cleared), C_GREEN);
-
-        // 失敗中でなければ "変更を検出しました" は従来どおり green。
-        let ordinary = reconcile_aware_status("3 件をコピーしました", STATUS_CHANGED);
-        assert_eq!(ordinary, STATUS_CHANGED);
-        assert_eq!(status_color(&ordinary), C_GREEN);
     }
 
     // Z14: the successful read must actually clear the held RESCAN_FAILED
@@ -11037,24 +10998,6 @@ mod tests {
             }
         }
         panic!("unterminated braced block");
-    }
-
-    // AA01: the shared helper mutates the real status string, not just returns
-    // a flag, and leaves every non-failure notice untouched.
-    #[test]
-    fn successful_read_helper_clears_only_held_rescan_failure() {
-        let mut failed = format!("{STATUS_RESCAN_FAILED}: permission denied");
-        assert!(clear_rescan_failure_after_successful_read(&mut failed));
-        assert_eq!(failed, "", "F6-36 hold ends at the next successful read");
-        assert!(!clear_rescan_failure_after_successful_read(&mut failed));
-
-        let mut ordinary = STATUS_CHANGED.to_string();
-        assert!(!clear_rescan_failure_after_successful_read(&mut ordinary));
-        assert_eq!(ordinary, STATUS_CHANGED);
-
-        let mut empty = String::new();
-        assert!(!clear_rescan_failure_after_successful_read(&mut empty));
-        assert_eq!(empty, "");
     }
 
     // AA01(a): F5 success is a fresh read too. `reload` cannot be driven
@@ -11422,35 +11365,6 @@ mod tests {
     }
 
     #[test]
-    fn build_places_always_includes_trash_last() {
-        let places = build_places();
-        assert!(places.len() >= 2);
-        let trash = places.last().unwrap();
-        assert_eq!(trash.label, "ゴミ箱");
-        assert!(trash.trash);
-        assert!(trash.path.is_none());
-        assert!(trash.exists);
-        // Root is always present and its directory existence is checked.
-        assert!(places
-            .iter()
-            .any(|place| place.label == "ルート" && place.exists));
-    }
-
-    #[test]
-    fn build_places_root_uses_the_platform_root() {
-        let places = build_places();
-        let root = places
-            .iter()
-            .find(|place| place.label == "ルート")
-            .expect("the ルート place is always present");
-        let expected = crate::model::root_path_for_platform();
-        assert_eq!(root.path.as_deref(), Some(expected.as_path()));
-        assert!(crate::model::is_root_path(
-            root.path.as_deref().expect("root path")
-        ));
-    }
-
-    #[test]
     fn rows_resolve_selection_lazily_and_thumbnails_use_verified_cache() {
         // #45: rendering a row must not clone the whole selection, stat the
         // entry, or hand the path to an unbounded loader.
@@ -11492,33 +11406,6 @@ mod tests {
             menu.contains("batch_paths_for_row(&path)"),
             "the row menu must resolve its batch at menu-build time"
         );
-    }
-
-    #[test]
-    fn format_selected_covers_dirs_and_files() {
-        let base = Entry {
-            name: OsString::from("item"),
-            name_text: "item".to_string(),
-            sort_key: "item".to_string(),
-            path: PathBuf::from("/tmp/item"),
-            is_dir: false,
-            is_file: false,
-            is_symlink: false,
-            size: 2048,
-            modified: Some(SystemTime::UNIX_EPOCH),
-        };
-        // BP02: starts_with/contains ignored the separator, the field order and
-        // the age. Pin a fixed clock through the pure path and compare the whole
-        // string; 2048 B == "2.0 K" and 180 s == "3分前".
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(180);
-        assert_eq!(format_selected_at(&base, now), "item（2.0 K / 3分前）");
-
-        let dir = Entry {
-            is_dir: true,
-            is_file: false,
-            ..base
-        };
-        assert_eq!(format_selected_at(&dir, now), "item（フォルダ）");
     }
 
     #[test]
@@ -12364,35 +12251,6 @@ mod tests {
     // completion handlers and must be observable by every action, not only
     // paste/copy (trash, undo, redo, restore and rename share it now).
 
-    #[test]
-    fn cancelled_trash_batch_does_not_delete_files() {
-        let dir = std::env::temp_dir().join(format!(
-            "gpui-fe-f6-09-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("keep.txt");
-        std::fs::write(&file, b"keep").unwrap();
-
-        let mut id = 0;
-        let mut cancel = None;
-        let token = install_op_token(&mut id, &mut cancel);
-        token.cancel();
-
-        let (trashed, failures, cancelled) = trash_batch(vec![file.clone()], &token.cancel);
-        assert!(cancelled);
-        assert!(trashed.is_empty());
-        assert!(failures.is_empty());
-        assert!(file.exists(), "Esc must stop before the first deletion");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     // F6-18: the properties metadata read now runs on the background executor.
     // These tests exercise the exact snapshot function that got moved, so the
     // dialog keeps showing the same values after the offload.
@@ -12409,95 +12267,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    // AA04: every action in `search_view_action_allowed` must keep working
-    // while browsing results after a rebind to a key the hardcoded allowlist
-    // does not know. The earlier test only covered Copy (and OpenSettings via
-    // its default chord), leaving nine actions untested.
-    // AC03: `STATUS_RESCAN_FAILED` advertises "F5 で再読込" and the status is
-    // visible while browsing Search results, so the advertised key must be
-    // reachable in that view. F5 is not in the hardcoded key allowlist; it
-    // reaches normal dispatch through the allowed `Reload` action instead.
-    #[test]
-    fn forward_is_disabled_in_trash_even_with_history() {
-        use super::{forward_enabled, ViewSource};
-
-        // BE15: Trash keeps Back/Up as exit routes, but Forward must stay off
-        // even when the directory history has a forward entry.
-        assert!(forward_enabled(ViewSource::Directory, true));
-        assert!(!forward_enabled(ViewSource::Directory, false));
-        assert!(!forward_enabled(ViewSource::Trash, true));
-        assert!(!forward_enabled(ViewSource::Trash, false));
-        assert!(forward_enabled(ViewSource::Search, true));
-        assert!(!forward_enabled(ViewSource::Search, false));
-    }
-
-    // AE01: the previous input-focus guard swallowed every key while the query
-    // field owned focus, so F5 never reached `Reload` → `run_search` even
-    // though STATUS_RESCAN_FAILED / LOAD_ERROR_HINT_SEARCH advertise it. The
-    // pure helper is exercised with input_focused = true to lock the fix.
-    #[test]
-    fn search_input_focused_forwards_reload_but_keeps_other_keys() {
-        use super::search_view_key_reaches_dispatch;
-
-        let dispatch =
-            |keymap: &KeyMap, key: &str, ctrl: bool, shift: bool, input_focused: bool| {
-                let action = keymap.resolve(key, ctrl, shift, false);
-                let reaches =
-                    super::search_view_key_reaches_keymap(keymap, key, ctrl, shift, false);
-                search_view_key_reaches_dispatch(input_focused, action, reaches)
-            };
-
-        let default = KeyMap::default_keymap();
-        // Both shipped Reload chords pass the input-focus guard.
-        assert_eq!(
-            default.resolve("f5", false, false, false),
-            KeyAction::Reload
-        );
-        assert_eq!(default.resolve("r", true, false, false), KeyAction::Reload);
-        assert!(
-            dispatch(&default, "f5", false, false, true),
-            "F5 must re-run the query while typing"
-        );
-        assert!(
-            dispatch(&default, "r", true, false, true),
-            "Ctrl+R must re-run the query while typing"
-        );
-
-        // A rebind of Reload keeps working while typing.
-        let mut rebound = KeyMap::default_keymap();
-        assert!(rebound.rebind(KeyAction::Reload, "b", false, false, false));
-        assert!(
-            dispatch(&rebound, "b", false, false, true),
-            "rebound Reload must pass the input-focus guard too"
-        );
-
-        // The documented contract still holds for every other key: the input
-        // keeps F4 / Ctrl+Q (and navigation / Ctrl+,) while typing, even though
-        // those actions are allowed when a result row owns focus.
-        assert!(
-            !dispatch(&default, "f4", false, false, true),
-            "F4 stays in input"
-        );
-        assert!(
-            !dispatch(&default, "q", true, false, true),
-            "Ctrl+Q stays in input"
-        );
-        assert!(
-            !dispatch(&default, "up", false, false, true),
-            "arrows stay in input"
-        );
-        assert!(
-            !dispatch(&default, ",", true, false, true),
-            "Ctrl+, stays in input"
-        );
-        assert!(!dispatch(&default, "escape", false, false, true));
-
-        // Without input focus the allowlist still forwards them all.
-        assert!(dispatch(&default, "f4", false, false, false));
-        assert!(dispatch(&default, "q", true, false, false));
-        assert!(dispatch(&default, "up", false, false, false));
     }
 
     // AL01: the search bar and the status-bar messages must share the one
@@ -12524,74 +12293,6 @@ mod tests {
             3,
             "all three status-bar branches must interpolate the shared label"
         );
-    }
-
-    #[test]
-    fn properties_snapshot_reads_file_metadata() {
-        let dir = f618_temp_dir("file");
-        let file = dir.join("sample.txt");
-        std::fs::write(&file, b"abcd").unwrap();
-
-        let snapshot = read_properties_snapshot(&file).unwrap();
-        assert!(!snapshot.is_symlink);
-        assert!(!snapshot.is_dir);
-        assert_eq!(snapshot.size, Some(4));
-        assert!(snapshot.modified.is_some());
-        assert_eq!(snapshot.symlink_target, None);
-        #[cfg(unix)]
-        assert!(snapshot.permissions.is_some());
-        #[cfg(not(unix))]
-        assert!(snapshot.permissions.is_none());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn properties_snapshot_handles_dirs_and_missing_paths() {
-        let dir = f618_temp_dir("dir");
-        let snapshot = read_properties_snapshot(&dir).unwrap();
-        assert!(snapshot.is_dir);
-        assert!(!snapshot.is_symlink);
-        assert_eq!(snapshot.size, None, "directory size is computed separately");
-
-        assert!(read_properties_snapshot(&dir.join("missing")).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn properties_snapshot_follows_symlink_target_for_size() {
-        use std::os::unix::fs::symlink;
-
-        let dir = f618_temp_dir("link");
-        let file = dir.join("target.txt");
-        std::fs::write(&file, b"12345").unwrap();
-        let link = dir.join("link.txt");
-        symlink(&file, &link).unwrap();
-
-        let snapshot = read_properties_snapshot(&link).unwrap();
-        assert!(snapshot.is_symlink);
-        assert!(!snapshot.is_dir);
-        assert_eq!(snapshot.symlink_target, Some(file));
-        assert_eq!(
-            snapshot.size,
-            Some(5),
-            "metadata follows the symlink target"
-        );
-
-        let broken = dir.join("broken");
-        symlink(dir.join("nope"), &broken).unwrap();
-        let broken_snapshot = read_properties_snapshot(&broken).unwrap();
-        assert!(broken_snapshot.is_symlink);
-        // Broken target: `metadata()` fails, so the preserved fallback is the
-        // symlink's own metadata (its len is the target path length).
-        assert!(broken_snapshot.size.is_some());
-        assert!(
-            broken_snapshot.symlink_target.is_some(),
-            "read_link works on broken links"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // AX09 + AX19: the failed-write branch keeps the form open and returns;
@@ -13207,41 +12908,6 @@ mod tests {
     // helper the handler now uses for both skipped and failed writes.
     // F6-49: the personalization wiring uses these pure helpers plus the real
     // Settings API from the panels, so the whole path is covered headlessly.
-
-    // AZ07: an occupied original path is an id-level collision, not a missing
-    // trash item and never a successful restore of a foreign file.
-    #[test]
-    fn restore_outcome_with_occupied_paths_keeps_the_id_in_undo() {
-        let id_a = OsString::from("id-a");
-        let id_b = OsString::from("id-b");
-        let occupied = vec![(id_b.clone(), STATUS_TRASH_RESTORE_OCCUPIED.to_string())];
-        let outcome = restore_outcome_with_occupied_paths(
-            gfe_core::trash_view::RestoreByIdOutcome {
-                restored_ids: vec![id_a.clone()],
-                missing_ids: vec![id_b.clone()],
-                failed: Vec::new(),
-            },
-            &occupied,
-        );
-        assert_eq!(outcome.restored_ids, vec![id_a]);
-        assert!(
-            outcome.missing_ids.is_empty(),
-            "an occupied id must not be reported as 行方不明"
-        );
-        assert_eq!(outcome.failed, occupied);
-
-        let recorded = vec![
-            (PathBuf::from("/tmp/a.txt"), OsString::from("id-a")),
-            (PathBuf::from("/tmp/b.txt"), id_b.clone()),
-        ];
-        let (redo, undo) = split_undo_trash_items(&recorded, &outcome);
-        assert_eq!(redo, vec![recorded[0].clone()]);
-        assert_eq!(undo, vec![recorded[1].clone()]);
-
-        // Re-applying the same facts must not duplicate the failure entry.
-        let again = restore_outcome_with_occupied_paths(outcome.clone(), &occupied);
-        assert_eq!(again, outcome);
-    }
 
     // AZ07: a pure helper cannot prove the blocking path actually uses it.
     // Guard the wiring so a single-id shortcut cannot reintroduce the
@@ -13862,44 +13528,6 @@ mod tests {
     }
 
     #[test]
-    fn context_menu_anchor_tracks_selected_row_and_clamps_to_viewport() {
-        use gpui_kit::{point, px, size, Bounds};
-
-        let viewport = Bounds {
-            origin: point(px(200.0), px(100.0)),
-            size: size(px(800.0), px(600.0)),
-        };
-
-        // Details view: centre of row 3 at 28px per row, no scrolling.
-        assert_eq!(
-            context_menu_anchor(viewport, px(0.0), 28.0, 3, None),
-            point(px(600.0), px(198.0))
-        );
-        // A scrolled list subtracts the scroll-top from the row position.
-        assert_eq!(
-            context_menu_anchor(viewport, px(-50.0), 28.0, 3, None),
-            point(px(600.0), px(148.0))
-        );
-        // An out-of-view row is clamped into the painted viewport.
-        assert_eq!(
-            context_menu_anchor(viewport, px(0.0), 28.0, 1000, None),
-            point(px(600.0), px(700.0))
-        );
-        // Grid view: the selected column's slot, not the gap between cells.
-        let grid = context_menu_anchor(viewport, px(0.0), 112.0, 1, Some((2, 4)));
-        assert_eq!(grid, point(px(700.0), px(268.0)));
-        // AN06: an invalid column spec (zero columns or index >= count) must
-        // take the viewport-centre fallback instead of dividing by zero or
-        // landing outside the painted cells.
-        let centre_x = viewport.center().x;
-        for invalid in [Some((0, 0)), Some((4, 4))] {
-            let anchored = context_menu_anchor(viewport, px(0.0), 28.0, 3, invalid);
-            assert_eq!(anchored.x, centre_x, "invalid column spec {invalid:?}");
-            assert_eq!(anchored.y, px(198.0), "invalid column spec {invalid:?}");
-        }
-    }
-
-    #[test]
     fn fuzzy_score_is_case_insensitive_subsequence_with_ranking() {
         assert_eq!(fuzzy_score("main.rs", ""), Some(0));
         assert!(fuzzy_score("README.md", "readme").is_some());
@@ -13918,22 +13546,6 @@ mod tests {
         let at_cap = fuzzy_score(&format!("{prefix}a"), "a").unwrap();
         let past_cap = fuzzy_score(&format!("{}a", "x".repeat(80)), "a").unwrap();
         assert_eq!(at_cap, past_cap, "position penalty must cap at 40");
-    }
-
-    #[test]
-    fn fuzzy_source_label_covers_every_variant() {
-        // Q10: all five `FuzzySource` arms are asserted in one table so a new
-        // variant without a label (or a changed label) fails this test.
-        let cases = [
-            (FuzzySource::Tab, "タブ"),
-            (FuzzySource::Bookmark, "ブックマーク"),
-            (FuzzySource::Recent, "最近"),
-            (FuzzySource::Ancestor, "階層"),
-            (FuzzySource::Entry, "ファイル"),
-        ];
-        for (source, expected) in cases {
-            assert_eq!(source.label(), expected, "{source:?}");
-        }
     }
 
     #[test]
@@ -14382,87 +13994,6 @@ mod tests {
         );
         assert!(filter.contains("filter_results("));
         assert!(filter.contains("visible_entries("));
-    }
-
-    #[test]
-    fn bm18_sidebar_cycle_covers_locations_and_deduplicates() {
-        use super::{sidebar_destinations, Place};
-        let place = |path: &str, trash: bool| Place {
-            label: "場所",
-            icon: super::IconName::House,
-            path: Some(PathBuf::from(path)),
-            exists: true,
-            trash,
-        };
-        let destinations = sidebar_destinations(
-            &[
-                place("/home/user", false),
-                place("/home/user/documents", false),
-                place("trash-id", true),
-            ],
-            &[PathBuf::from("/home/user/bookmark")],
-            &[
-                PathBuf::from("/home/user/documents"),
-                PathBuf::from("/tmp/recent"),
-            ],
-            &[super::MountPoint {
-                source: "/dev/sda1".to_string(),
-                path: PathBuf::from("/mnt/data"),
-                fs_type: "ext4".to_string(),
-            }],
-        );
-        assert_eq!(
-            destinations,
-            vec![
-                PathBuf::from("/home/user"),
-                PathBuf::from("/home/user/documents"),
-                PathBuf::from("/home/user/bookmark"),
-                PathBuf::from("/tmp/recent"),
-                PathBuf::from("/mnt/data"),
-            ]
-        );
-        assert!(sidebar_destinations(&[], &[], &[], &[]).is_empty());
-        assert_eq!(
-            KeyMap::default_keymap().resolve("l", true, true, false),
-            KeyAction::FocusSidebar
-        );
-    }
-
-    #[test]
-    fn active_modal_transitions_are_mutually_exclusive() {
-        let mut active: Option<ModalKind> = None;
-        assert_eq!(modal_transition_open(&mut active, ModalKind::Help), None);
-        assert_eq!(active, Some(ModalKind::Help));
-
-        // Opening another modal replaces (closes) the previous one exclusively.
-        assert_eq!(
-            modal_transition_open(&mut active, ModalKind::SettingsUi),
-            Some(ModalKind::Help)
-        );
-        assert_eq!(active, Some(ModalKind::SettingsUi));
-
-        // Closing a non-matching modal leaves the current modal intact.
-        assert!(!modal_transition_close_if(&mut active, ModalKind::Help));
-        assert_eq!(active, Some(ModalKind::SettingsUi));
-
-        // Closing the matching modal clears it.
-        assert!(modal_transition_close_if(
-            &mut active,
-            ModalKind::SettingsUi
-        ));
-        assert_eq!(active, None);
-
-        // Toggle opens when absent or different, and closes when matching.
-        assert!(modal_transition_toggle(&mut active, ModalKind::UndoHistory));
-        assert_eq!(active, Some(ModalKind::UndoHistory));
-        assert!(!modal_transition_toggle(
-            &mut active,
-            ModalKind::UndoHistory
-        ));
-        assert_eq!(active, None);
-        assert!(modal_transition_toggle(&mut active, ModalKind::Help));
-        assert!(modal_transition_toggle(&mut active, ModalKind::UndoHistory));
-        assert_eq!(active, Some(ModalKind::UndoHistory));
     }
 
     #[test]

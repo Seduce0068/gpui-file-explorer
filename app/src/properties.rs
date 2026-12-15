@@ -124,6 +124,7 @@ impl PropertiesErrorReaction {
 mod tests {
     use super::*;
     use crate::strings::{STATUS_ACCESS_DENIED, STATUS_ERROR_PREFIX, STATUS_PATH_GONE};
+    use crate::tests::f618_temp_dir;
 
     #[test]
     fn stale_properties_read_is_ignored_after_close_or_reopen() {
@@ -187,5 +188,73 @@ mod tests {
         assert!(should_invalidate_props_read(Some(ModalKind::Renaming)));
         assert!(should_invalidate_props_read(Some(ModalKind::Fuzzy)));
         assert!(should_invalidate_props_read(Some(ModalKind::SettingsUi)));
+    }
+
+    #[test]
+    fn properties_snapshot_reads_file_metadata() {
+        let dir = f618_temp_dir("file");
+        let file = dir.join("sample.txt");
+        std::fs::write(&file, b"abcd").unwrap();
+
+        let snapshot = read_properties_snapshot(&file).unwrap();
+        assert!(!snapshot.is_symlink);
+        assert!(!snapshot.is_dir);
+        assert_eq!(snapshot.size, Some(4));
+        assert!(snapshot.modified.is_some());
+        assert_eq!(snapshot.symlink_target, None);
+        #[cfg(unix)]
+        assert!(snapshot.permissions.is_some());
+        #[cfg(not(unix))]
+        assert!(snapshot.permissions.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn properties_snapshot_handles_dirs_and_missing_paths() {
+        let dir = f618_temp_dir("dir");
+        let snapshot = read_properties_snapshot(&dir).unwrap();
+        assert!(snapshot.is_dir);
+        assert!(!snapshot.is_symlink);
+        assert_eq!(snapshot.size, None, "directory size is computed separately");
+
+        assert!(read_properties_snapshot(&dir.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn properties_snapshot_follows_symlink_target_for_size() {
+        use std::os::unix::fs::symlink;
+
+        let dir = f618_temp_dir("link");
+        let file = dir.join("target.txt");
+        std::fs::write(&file, b"12345").unwrap();
+        let link = dir.join("link.txt");
+        symlink(&file, &link).unwrap();
+
+        let snapshot = read_properties_snapshot(&link).unwrap();
+        assert!(snapshot.is_symlink);
+        assert!(!snapshot.is_dir);
+        assert_eq!(snapshot.symlink_target, Some(file));
+        assert_eq!(
+            snapshot.size,
+            Some(5),
+            "metadata follows the symlink target"
+        );
+
+        let broken = dir.join("broken");
+        symlink(dir.join("nope"), &broken).unwrap();
+        let broken_snapshot = read_properties_snapshot(&broken).unwrap();
+        assert!(broken_snapshot.is_symlink);
+        // Broken target: `metadata()` fails, so the preserved fallback is the
+        // symlink's own metadata (its len is the target path length).
+        assert!(broken_snapshot.size.is_some());
+        assert!(
+            broken_snapshot.symlink_target.is_some(),
+            "read_link works on broken links"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
