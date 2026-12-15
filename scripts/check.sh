@@ -311,8 +311,8 @@ run_vet_check() {
 
 run_pwa_test() {
 	if ! command -v node >/dev/null 2>&1; then
-		# The CI workflow intentionally has no PWA step, so do not claim that
-		# CI covers this gate when node is absent (BH08).
+		# The CI pwa-desktop job covers syntax and unit tests, but PRECACHE
+		# existence is verified only here, so do not claim CI covers this gate when node is absent (BH08).
 		echo "node is not installed; skipping the PWA test suite."
 		record_missing_tool node
 		return
