@@ -115,9 +115,9 @@ use crate::settings_nav::{
 #[cfg(test)]
 use crate::settings_status::settings_with_live_save_error;
 use crate::settings_status::{
-    dialog_footer_hint_for_session, keymap_bind_caption, keymap_limit_status,
-    keymap_unbind_caption, saved_search_save_status, set_view_status, settings_change_affects_list,
-    settings_discard_status, settings_editor_write_failure_reason, settings_read_only_status,
+    keymap_bind_caption, keymap_limit_status, keymap_unbind_caption, saved_search_save_status,
+    set_view_status, settings_change_affects_list, settings_discard_status,
+    settings_editor_write_failure_reason, settings_read_only_status,
     settings_reconciled_after_save, settings_restoring_preview_fields,
     settings_restoring_recent_search, settings_theme_resync_needed, settings_validation_status,
     settings_write_needs_rollback, settings_write_status, startup_save_failure_status,
@@ -158,9 +158,9 @@ use crate::view_routing::{search_view_action_allowed, search_view_key_allowed};
 use crate::watcher::{removed_paths, DirWatcher, FsEvent};
 use gfe_core::model::{
     breadcrumb_segments, clamp_index, create_unique_folder, display_path, entry_for_path,
-    fingerprint, first_index, grid_row_count, human_size, is_hidden_name, last_index, parent_dir,
-    read_entries, read_entries_with_failures, resolve_location_input, sort_entries, step_selection,
-    Entry, ReadEntriesOutcome, Selection, SortKey, SortSpec,
+    fingerprint, first_index, grid_row_count, is_hidden_name, last_index, parent_dir, read_entries,
+    read_entries_with_failures, resolve_location_input, sort_entries, step_selection, Entry,
+    ReadEntriesOutcome, Selection, SortKey, SortSpec,
 };
 use gfe_core::ops::{CancelFlag, ConflictPolicy, OpError, OpStats};
 use gfe_core::search::{
@@ -235,25 +235,24 @@ impl RowDragPaths {
 #[cfg(test)]
 use crate::strings::STATUS_SETTINGS_SAVE_CHANGED_ON_DISK;
 use crate::strings::{
-    DIALOG_FOOTER_DELETE_SUFFIX, EMPTY_AREA_MENU_NEW_FOLDER, EMPTY_AREA_MENU_RELOAD,
-    ERR_FOLDER_CREATE, FUZZY_JUMP_LABEL, KEYMAP_DIALOG_FOOTER_GUIDANCE, KEYMAP_FORMAT_HINT,
-    KEYMAP_INPUT_HINT, LABEL_CANCEL, LOADING, PARENT_FOLDER_LABEL, PREVIEW_OVERLAY_FOOTER_HINT,
-    RELOAD_WORD, SEARCH_IN_PROGRESS_LABEL, STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_CANCELLED,
-    STATUS_CANCELLING, STATUS_CANCEL_HINT, STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED,
-    STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND, STATUS_DROP_NO_DESTINATION,
-    STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY, STATUS_ERROR_PREFIX,
-    STATUS_FILE_NO_NEW_TAB_PREFIX, STATUS_FOLDER_CREATED, STATUS_FOLDER_CREATED_ELSEWHERE_HINT,
-    STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW, STATUS_FUZZY_JUMP_ONLY_DIRECTORY,
-    STATUS_INVALID_CLI_DIR, STATUS_KEYMAP_FORMAT_INVALID, STATUS_KEYMAP_INVALID_PREFIX,
-    STATUS_LAST_TAB, STATUS_LOCATION_ONLY_DIRECTORY, STATUS_MAX_TABS_PREFIX,
-    STATUS_MAX_TABS_SUFFIX, STATUS_MISSING_COUNT_SUFFIX, STATUS_NEW_FOLDER_ONLY_DIRECTORY,
-    STATUS_NOT_DIRECTORY, STATUS_NOT_FOUND_SUFFIX, STATUS_NO_CLIPBOARD, STATUS_NO_SELECTION,
-    STATUS_OPENED_DEFAULT_SUFFIX, STATUS_OP_FAILED_SUFFIX, STATUS_OP_IN_PROGRESS_SUFFIX,
-    STATUS_OP_RUNNING, STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_PATH_COPIED, STATUS_PATH_GONE,
-    STATUS_PLACE_GONE_HINT, STATUS_PREVIEW_ONLY_DIRECTORY, STATUS_PROPERTIES_ONLY_DIRECTORY,
-    STATUS_REDO_EMPTY, STATUS_REDO_FAILED, STATUS_REDO_NO_TARGET, STATUS_RENAME_EXISTS_PREFIX,
-    STATUS_RENAME_FAILED, STATUS_RENAME_NO_PARENT, STATUS_RENAME_SAVED_PREFIX,
-    STATUS_RESCAN_FAILED, STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED, STATUS_REVEALED_PREFIX,
+    EMPTY_AREA_MENU_NEW_FOLDER, EMPTY_AREA_MENU_RELOAD, ERR_FOLDER_CREATE, FUZZY_JUMP_LABEL,
+    KEYMAP_FORMAT_HINT, LABEL_CANCEL, PARENT_FOLDER_LABEL, RELOAD_WORD, SEARCH_IN_PROGRESS_LABEL,
+    STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT,
+    STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED, STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND,
+    STATUS_DROP_NO_DESTINATION, STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY,
+    STATUS_ERROR_PREFIX, STATUS_FILE_NO_NEW_TAB_PREFIX, STATUS_FOLDER_CREATED,
+    STATUS_FOLDER_CREATED_ELSEWHERE_HINT, STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW,
+    STATUS_FUZZY_JUMP_ONLY_DIRECTORY, STATUS_INVALID_CLI_DIR, STATUS_KEYMAP_FORMAT_INVALID,
+    STATUS_KEYMAP_INVALID_PREFIX, STATUS_LAST_TAB, STATUS_LOCATION_ONLY_DIRECTORY,
+    STATUS_MAX_TABS_PREFIX, STATUS_MAX_TABS_SUFFIX, STATUS_MISSING_COUNT_SUFFIX,
+    STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY, STATUS_NOT_FOUND_SUFFIX,
+    STATUS_NO_CLIPBOARD, STATUS_NO_SELECTION, STATUS_OPENED_DEFAULT_SUFFIX,
+    STATUS_OP_FAILED_SUFFIX, STATUS_OP_IN_PROGRESS_SUFFIX, STATUS_OP_RUNNING,
+    STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_PATH_COPIED, STATUS_PATH_GONE, STATUS_PLACE_GONE_HINT,
+    STATUS_PREVIEW_ONLY_DIRECTORY, STATUS_PROPERTIES_ONLY_DIRECTORY, STATUS_REDO_EMPTY,
+    STATUS_REDO_FAILED, STATUS_REDO_NO_TARGET, STATUS_RENAME_EXISTS_PREFIX, STATUS_RENAME_FAILED,
+    STATUS_RENAME_NO_PARENT, STATUS_RENAME_SAVED_PREFIX, STATUS_RESCAN_FAILED,
+    STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED, STATUS_REVEALED_PREFIX,
     STATUS_SAME_DIRECTORY_NO_MOVE, STATUS_SAVED_SEARCH_NAME_REQUIRED,
     STATUS_SAVED_SEARCH_QUERY_REQUIRED, STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN,
     STATUS_SEARCH_ONLY_DIRECTORY, STATUS_SEARCH_PROMPT, STATUS_SEARCH_STALE, STATUS_SETTINGS_SAVED,
@@ -265,7 +264,6 @@ use crate::strings::{
     STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_CUT, STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE,
     STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT, STATUS_TRASH_NO_TERMINAL_PREFIX,
     STATUS_TRASH_PARTIAL_FAILED, STATUS_UNDO_EMPTY, STATUS_UNDO_FAILED, STATUS_UNDO_HISTORY_HINT,
-    TERMINAL_COMMAND_DESCRIPTION,
 };
 
 use modals::*;
@@ -2766,95 +2764,6 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Modal overlay for the terminal-command settings dialog (Alt+T).
-    fn terminal_command_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let editor = self.terminal_command_editor()?;
-        let p = self.palette;
-        let backdrop = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .bg(gpui::black().opacity(0.45))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    this.close_terminal_command_settings(window, cx);
-                }),
-            );
-        let cancel = cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.close_terminal_command_settings(window, cx);
-        });
-        let confirm = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.confirm_terminal_command(cx);
-        });
-        let mut form = div()
-            .w(px(effective_dialog_width(480.0, viewport_width)))
-            .bg(rgb(p.surface))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(p.overlay))
-            .shadow_lg()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("ターミナル起動コマンド"),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(p.subtext))
-                    .child(TERMINAL_COMMAND_DESCRIPTION),
-            )
-            .child(Input::new(&editor.input).w_full());
-        if let Some(error) = &editor.error {
-            form = form.child(div().text_sm().text_color(rgb(p.red)).child(error.clone()));
-        }
-        form = form
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("terminal-command-cancel")
-                            .label("キャンセル")
-                            .on_click(cancel),
-                    )
-                    .child(
-                        Button::new("terminal-command-confirm")
-                            .label("設定")
-                            .on_click(confirm),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child(dialog_footer_hint_for_session(
-                        self.settings.ui_is_read_only(),
-                    )),
-            );
-
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(backdrop)
-                .child(form),
-        )
-    }
-
     // ------------------------------------------------------------ keymap settings
 
     /// Alt+K: open the keymap dialog, prefilled with an action name. The chord
@@ -2969,104 +2878,6 @@ impl Explorer {
         // ダイアログを閉じた後も理由が残り、赤 classified で表示される。
         self.status = settings_validation_status(error);
         cx.notify();
-    }
-
-    /// Modal overlay for the keymap settings dialog (Alt+K).
-    fn keymap_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let editor = self.keymap_editor()?;
-        let p = self.palette;
-        let backdrop = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .bg(gpui::black().opacity(0.45))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    this.close_keymap_settings(window, cx);
-                }),
-            );
-        let cancel = cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.close_keymap_settings(window, cx);
-        });
-        let confirm = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.confirm_keymap(cx);
-        });
-        let mut form = div()
-            .w(px(effective_dialog_width(480.0, viewport_width)))
-            .bg(rgb(p.surface))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(p.overlay))
-            .shadow_lg()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("キーマップの設定"),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(p.subtext))
-                    .child(KEYMAP_INPUT_HINT),
-            )
-            .child(Input::new(&editor.input).w_full());
-        if let Some(error) = &editor.error {
-            form = form.child(div().text_sm().text_color(rgb(p.red)).child(error.clone()));
-        }
-        form = form
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("keymap-cancel")
-                            .label("キャンセル")
-                            .on_click(cancel),
-                    )
-                    .child(
-                        Button::new("keymap-confirm")
-                            .label("設定")
-                            .on_click(confirm),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child(dialog_footer_hint_for_session(
-                        self.settings.ui_is_read_only(),
-                    )),
-            )
-            // AZ08: the settings card already carries the bulk-reset notice;
-            // F1 is blocked inside this dialog, so without this footer line
-            // there is no in-app guidance left while Alt+K is open.
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child(KEYMAP_DIALOG_FOOTER_GUIDANCE),
-            );
-
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(backdrop)
-                .child(form),
-        )
     }
 
     // --------------------------------------------------------------- shortcuts
@@ -4335,173 +4146,6 @@ impl Explorer {
 
     // ------------------------------------------------------------------ undo
 
-    /// Overlay listing what can still be undone/redone (read-only).
-    fn undo_history_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.is_undo_history_open() {
-            return None;
-        }
-        let p = self.palette;
-        let close = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.close_modal_if(ModalKind::UndoHistory, cx);
-            cx.notify();
-        });
-        let backdrop = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .bg(gpui::black().opacity(0.45))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.close_modal_if(ModalKind::UndoHistory, cx);
-                    cx.notify();
-                }),
-            );
-        let mut body = div()
-            .id("undo-history")
-            .w(px(effective_dialog_width(720.0, viewport_width)))
-            .bg(rgb(p.surface))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(p.overlay))
-            .shadow_lg()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("操作の履歴"),
-            );
-        let undo_actions = self.undo.undo_actions();
-        let redo_actions = self.undo.redo_actions();
-        if undo_actions.is_empty() && redo_actions.is_empty() {
-            body = body.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(p.muted))
-                    .child(format!("{STATUS_UNDO_EMPTY}{STATUS_UNDO_HISTORY_HINT}")),
-            );
-        }
-        if !undo_actions.is_empty() {
-            body = body.child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                "元に戻せる操作（{} 件・新しい順）",
-                undo_actions.len()
-            )));
-            for action in &undo_actions {
-                body = body.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(120.0))
-                                .text_sm()
-                                .text_color(rgb(p.text))
-                                .child(action.label()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(rgb(p.subtext))
-                                .child(Self::undo_action_detail(action)),
-                        ),
-                );
-            }
-        }
-        if !redo_actions.is_empty() {
-            body = body.child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                "やり直せる操作（{} 件・新しい順）",
-                redo_actions.len()
-            )));
-            for action in &redo_actions {
-                body = body.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(120.0))
-                                .text_sm()
-                                .text_color(rgb(p.text))
-                                .child(action.label()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(rgb(p.subtext))
-                                .child(Self::undo_action_detail(action)),
-                        ),
-                );
-            }
-        }
-        // AW25: the history list stays read-only, but the overlay must expose a
-        // direct undo action. Both the button and Ctrl+Z (handled in
-        // `on_key_down`) share `undo_last`, so pointer and keyboard users get
-        // the same state transition.
-        let undo = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.close_modal_if(ModalKind::UndoHistory, cx);
-            this.undo_last(cx);
-        });
-        // AX07: the overlay also lists redo entries, so give them the same
-        // direct execution path. The button and the configured Redo chord in
-        // `on_key_down` both call `redo_last`.
-        let redo = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.close_modal_if(ModalKind::UndoHistory, cx);
-            this.redo_last(cx);
-        });
-        body = body.child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("undo-history-undo")
-                        .label(crate::strings::HISTORY_UNDO_BUTTON_LABEL)
-                        .on_click(undo),
-                )
-                .child(
-                    Button::new("undo-history-redo")
-                        .label(crate::strings::HISTORY_REDO_BUTTON_LABEL)
-                        .on_click(redo),
-                )
-                .child(
-                    Button::new("undo-history-close")
-                        .label("閉じる")
-                        .on_click(close),
-                ),
-        );
-        body = body.child(
-            div()
-                .text_xs()
-                .text_color(rgb(p.muted))
-                .child(crate::strings::HISTORY_DIALOG_FOOTER_HINT),
-        );
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(backdrop)
-                .child(body),
-        )
-    }
-
     /// One-line description of an undoable action.
     fn undo_action_detail(action: &UndoAction) -> String {
         match action {
@@ -5344,192 +4988,6 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Read-only preview overlay with a scrollable text area.
-    fn preview_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let preview = self.preview()?;
-        let p = self.palette;
-        let close = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.close_preview(cx);
-        });
-        let prev = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.move_preview(-1, cx);
-        });
-        let next = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.move_preview(1, cx);
-        });
-        let new_tab = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.preview_open_in_new_tab(cx);
-        });
-        let backdrop = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .bg(gpui::black().opacity(0.45))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.close_preview(cx);
-                }),
-            );
-        let meta = if preview.loading {
-            LOADING.to_string()
-        } else if let Some(error) = &preview.error {
-            error.clone()
-        } else if preview.truncated {
-            format!(
-                "{}（先頭 {} のみ表示）",
-                human_size(preview.size),
-                human_size(preview::MAX_PREVIEW_BYTES)
-            )
-        } else {
-            human_size(preview.size)
-        };
-        let body_text = preview.text.clone().unwrap_or_default();
-        let mut panel = div()
-            .id("preview-dialog")
-            .w(px(effective_dialog_width(820.0, viewport_width)))
-            .max_h(px(620.0))
-            .bg(rgb(p.surface))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(p.overlay))
-            .shadow_lg()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(preview.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(if preview.error.is_some() {
-                                rgb(p.red)
-                            } else {
-                                rgb(p.muted)
-                            })
-                            .child(meta),
-                    ),
-            );
-        if let Some(image) = &preview.image_asset {
-            panel = panel.child(
-                div()
-                    .id("preview-image")
-                    .max_h(px(480.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgb(p.base))
-                    .rounded_md()
-                    .p_3()
-                    .child(
-                        gpui_kit::img(image.clone())
-                            .max_h(px(440.0))
-                            .max_w(px(740.0))
-                            // BC03: a truncated/ corrupt image passes the magic
-                            // sniffer but fails GPUI's async decode. Without a
-                            // fallback the element renders an empty box and
-                            // `preview.error` stays None.
-                            .with_fallback(move || {
-                                div()
-                                    .id("preview-image-fallback")
-                                    .max_h(px(440.0))
-                                    .max_w(px(740.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(rgb(p.base))
-                                    .rounded_md()
-                                    .p_3()
-                                    .text_sm()
-                                    .text_color(rgb(p.muted))
-                                    .child(crate::strings::PREVIEW_IMAGE_FALLBACK_LABEL)
-                                    .into_any_element()
-                            }),
-                    ),
-            );
-        } else if preview.text.is_some() {
-            panel = panel.child(
-                div()
-                    .id("preview-text")
-                    .max_h(px(480.0))
-                    .overflow_y_scroll()
-                    .bg(rgb(p.base))
-                    .rounded_md()
-                    .p_3()
-                    .font_family("monospace")
-                    .text_xs()
-                    .text_color(rgb(p.text))
-                    .child(body_text),
-            );
-        }
-        let positions = preview::previewable_indices(&self.entries);
-        let counter = positions
-            .iter()
-            .position(|&index| {
-                self.entries.get(index).map(|entry| &entry.path) == Some(&preview.path)
-            })
-            .map(|position| format!("{} / {}", position + 1, positions.len()))
-            .unwrap_or_default();
-        panel = panel.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(Button::new("preview-prev").label("前へ").on_click(prev))
-                        .child(Button::new("preview-next").label("次へ").on_click(next))
-                        .child(
-                            Button::new("preview-new-tab")
-                                .label("新タブで開く")
-                                .on_click(new_tab),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().text_xs().text_color(rgb(p.muted)).child(counter))
-                        .child(Button::new("preview-close").label("閉じる").on_click(close)),
-                ),
-        );
-        panel = panel.child(
-            div()
-                .text_xs()
-                .text_color(rgb(p.muted))
-                .child(PREVIEW_OVERLAY_FOOTER_HINT),
-        );
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(backdrop)
-                .child(panel),
-        )
-    }
-
     // ---------------------------------------------------------------- location
 
     /// Open the Ctrl+L location bar with the current path prefilled.
@@ -6101,92 +5559,6 @@ impl Explorer {
     /// `Window` is available on the completion path.
     fn restore_focus_next_frame(&mut self) {
         self.focus_list_on_next_render = true;
-    }
-
-    /// Modal overlay for the bookmark-label editor (F6-49).
-    fn label_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let editor = self.label_editor()?;
-        let p = self.palette;
-        let backdrop = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .bg(gpui::black().opacity(0.45))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.close_label_editor(cx);
-                }),
-            );
-        let cancel = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.close_label_editor(cx);
-        });
-        let confirm = cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.commit_label_editor(cx);
-        });
-        let remove = {
-            let path = editor.path.clone();
-            cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                this.clear_bookmark_label(&path, cx);
-                this.close_label_editor(cx);
-            })
-        };
-        let form = div()
-            .w(px(effective_dialog_width(480.0, viewport_width)))
-            .bg(rgb(p.surface))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(p.overlay))
-            .shadow_lg()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("ブックマークラベル"),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(p.subtext))
-                    .truncate()
-                    .child(display_path(&editor.path)),
-            )
-            .child(Input::new(&editor.input).w_full())
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("label-cancel")
-                            .label(LABEL_CANCEL)
-                            .on_click(cancel),
-                    )
-                    .child(Button::new("label-remove").label("削除").on_click(remove))
-                    .child(Button::new("label-confirm").label("設定").on_click(confirm)),
-            )
-            .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                "{} / {}",
-                dialog_footer_hint_for_session(self.settings.ui_is_read_only()),
-                DIALOG_FOOTER_DELETE_SUFFIX
-            )));
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(backdrop)
-                .child(form),
-        )
     }
 
     fn reveal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -8948,25 +8320,7 @@ impl Explorer {
     }
 }
 
-impl Explorer {
-    /// Render the single active modal overlay (#46). `ModalKind::Location`
-    /// renders inline in the top bar slot (`location_bar`), so it yields `None` here.
-    fn active_modal_overlay(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        match self.active_modal_kind()? {
-            ModalKind::Renaming => self.rename_dialog(viewport_width, cx),
-            ModalKind::Properties => self.properties_dialog(viewport_width, cx),
-            ModalKind::Help => self.help_dialog(viewport_width, cx),
-            ModalKind::Preview => self.preview_dialog(viewport_width, cx),
-            ModalKind::UndoHistory => self.undo_history_dialog(viewport_width, cx),
-            ModalKind::LabelEditor => self.label_dialog(viewport_width, cx),
-            ModalKind::Fuzzy => self.fuzzy_dialog(viewport_width, cx),
-            ModalKind::TerminalCommandEditor => self.terminal_command_dialog(viewport_width, cx),
-            ModalKind::KeymapEditor => self.keymap_dialog(viewport_width, cx),
-            ModalKind::SettingsUi => self.settings_dialog(viewport_width, cx),
-            ModalKind::Location => None,
-        }
-    }
-}
+impl Explorer {}
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -9665,11 +9019,20 @@ mod tests {
         // ui_is_read_only()（read_only / ephemeral / load_error の統合判定）
         // から脚文を選ぶことを source-guard で固定する。ラベルは削除案内を
         // 併記するため、共通文言部分だけがセッションに応じて切り替わる。
-        let source = include_str!("main.rs");
+        let source = include_str!("dialogs.rs");
         for (start, end) in [
-            ("    fn terminal_command_dialog(", "    fn confirm_keymap("),
-            ("    fn keymap_dialog(", "    fn on_key_down("),
-            ("    fn label_dialog(", "    fn reveal("),
+            (
+                "    pub(super) fn terminal_command_dialog(",
+                "    pub(super) fn keymap_dialog(",
+            ),
+            (
+                "    pub(super) fn keymap_dialog(",
+                "    pub(super) fn undo_history_dialog(",
+            ),
+            (
+                "    pub(super) fn label_dialog(",
+                "    pub(super) fn active_modal_overlay(",
+            ),
         ] {
             let region = source_region(source, start, end);
             // rustfmt may wrap the call across lines; compare whitespace-free
@@ -9687,8 +9050,12 @@ mod tests {
     // the same shared constant is rendered there too.
     #[test]
     fn keymap_dialog_footer_carries_the_shared_reset_guidance() {
-        let source = include_str!("main.rs");
-        let region = source_region(source, "    fn keymap_dialog(", "    fn on_key_down(");
+        let source = include_str!("dialogs.rs");
+        let region = source_region(
+            source,
+            "    pub(super) fn keymap_dialog(",
+            "    pub(super) fn undo_history_dialog(",
+        );
         assert!(
             region.contains("KEYMAP_DIALOG_FOOTER_GUIDANCE"),
             "Alt+K footer must render the shared keymap-reset guidance: {region}"
@@ -12173,10 +11540,11 @@ mod tests {
         // both through a button and through the configured Undo chord.
         assert_eq!(crate::strings::HISTORY_UNDO_BUTTON_LABEL, "元に戻す");
         let source = include_str!("main.rs");
+        let dialogs_source = include_str!("dialogs.rs");
         let dialog = source_region(
-            source,
-            "    fn undo_history_dialog(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<Div> {",
-            "    /// One-line description of an undoable action.",
+            dialogs_source,
+            "    pub(super) fn undo_history_dialog(",
+            "    pub(super) fn preview_dialog(",
         );
         assert!(
             dialog.contains("Button::new(\"undo-history-undo\")"),

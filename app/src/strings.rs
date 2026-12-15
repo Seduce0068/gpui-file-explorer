@@ -373,8 +373,8 @@ mod dialog_and_bar_hint_tests {
             (
                 ".child(PREVIEW_OVERLAY_FOOTER_HINT)",
                 "PREVIEW_OVERLAY_FOOTER_HINT",
-                "main.rs",
-                main_source,
+                "dialogs.rs",
+                dialogs_source,
             ),
             (
                 ".child(FUZZY_JUMP_OVERLAY_FOOTER_HINT)",
@@ -512,13 +512,13 @@ mod dialog_and_bar_hint_tests {
         // AX07: 「やり直す」はヘルプ文言にも同じ文字列が現れるため
         // 「main.rs にリテラルが無い」とは検証できない。ボタンの参照だけを
         // source-guard で固定し、リテラル再埋め込みを防ぐ。
-        let main_source = include_str!("main.rs");
+        let dialogs_source = include_str!("dialogs.rs");
         assert!(
-            main_source.contains("crate::strings::HISTORY_REDO_BUTTON_LABEL"),
+            dialogs_source.contains("crate::strings::HISTORY_REDO_BUTTON_LABEL"),
             "history redo button must use the shared wording"
         );
         assert!(
-            main_source.contains("Button::new(\"undo-history-redo\")"),
+            dialogs_source.contains("Button::new(\"undo-history-redo\")"),
             "history dialog must expose a dedicated redo button"
         );
     }
@@ -1196,16 +1196,19 @@ mod view_hint_and_keymap_format_tests {
             "settings_ui.rs must reference the exported macro"
         );
         let main_source = include_str!("main.rs");
+        let dialogs_source = include_str!("dialogs.rs");
         assert!(
-            main_source.contains("TERMINAL_COMMAND_DESCRIPTION")
-                || main_source.contains("terminal_command_description!()"),
-            "main.rs must use the canonical terminal description"
+            dialogs_source.contains("TERMINAL_COMMAND_DESCRIPTION")
+                || dialogs_source.contains("terminal_command_description!()"),
+            "dialogs.rs must use the canonical terminal description"
         );
         let stale = "F4 で開くターミナルの起動コマンド（空白で無効化）";
-        assert!(
-            !main_source.contains(stale),
-            "main.rs must not repeat the stale Alt+T dialog wording"
-        );
+        for (file, src) in [("main.rs", main_source), ("dialogs.rs", dialogs_source)] {
+            assert!(
+                !src.contains(stale),
+                "{file} must not repeat the stale Alt+T dialog wording"
+            );
+        }
     }
 }
 
@@ -3681,13 +3684,15 @@ mod tests {
         // AF03: ラベル編集ダイアログは共通フッター + 削除案内を組み立てる。
         assert_eq!(DIALOG_FOOTER_DELETE_SUFFIX, "空にして確定すると削除");
         assert!(
-            main_source.contains("DIALOG_FOOTER_DELETE_SUFFIX"),
+            dialogs_source.contains("DIALOG_FOOTER_DELETE_SUFFIX"),
             "label dialog must compose the shared delete hint"
         );
-        assert!(
-            !main_source.contains("Enter で確定 / 空にして確定すると削除 / Esc でキャンセル"),
-            "label dialog must not inline the composed footer"
-        );
+        for (file, src) in [("main.rs", main_source), ("dialogs.rs", dialogs_source)] {
+            assert!(
+                !src.contains("Enter で確定 / 空にして確定すると削除 / Esc でキャンセル"),
+                "label dialog in {file} must not inline the composed footer"
+            );
+        }
     }
 
     #[test]
@@ -4493,11 +4498,11 @@ mod preview_safety_source_guard_tests {
 
     #[test]
     fn preview_image_has_an_async_decode_fallback() {
-        let main_source = include_str!("main.rs");
-        let dialog = main_source
+        let dialogs_source = include_str!("dialogs.rs");
+        let dialog = dialogs_source
             .split("fn preview_dialog(")
             .nth(1)
-            .expect("main.rs must define preview_dialog")
+            .expect("dialogs.rs must define preview_dialog")
             .split("fn ")
             .next()
             .expect("preview_dialog must terminate");
