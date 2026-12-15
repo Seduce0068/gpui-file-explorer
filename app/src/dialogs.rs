@@ -14,10 +14,12 @@ use gpui_kit::gpui::{
 use crate::keymap::help_overrides_line;
 use crate::layout::effective_dialog_width;
 use crate::modals::ModalKind;
-use crate::model::{display_path, human_datetime, human_size};
+use crate::model::{display_path, human_datetime, human_size, SortKey};
+use crate::settings_status::settings_reset_status;
+use crate::settings_ui::{render_settings_content, SettingsUiPalette};
 use crate::strings::{
     DIALOG_FOOTER_HINT, EMPTY_SEARCH, FUZZY_JUMP_LABEL, FUZZY_JUMP_OVERLAY_FOOTER_HINT,
-    HELP_SECTIONS,
+    HELP_SECTIONS, THEME_LABEL_DARK, THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
 };
 use crate::Explorer;
 
@@ -485,6 +487,84 @@ impl Explorer {
                 .justify_center()
                 .child(backdrop)
                 .child(form),
+        )
+    }
+
+    /// Full-screen dimming layer with the centered preferences card.
+    pub(super) fn settings_dialog(
+        &self,
+        viewport_width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let state = self.settings_ui()?;
+        // The effective (resolved) theme decides which palette the card uses.
+        let palette = if self.settings.theme.is_dark() {
+            SettingsUiPalette::dark()
+        } else {
+            SettingsUiPalette::light()
+        };
+        let theme_options = [
+            ("dark", THEME_LABEL_DARK),
+            ("light", THEME_LABEL_LIGHT),
+            ("system", THEME_LABEL_SYSTEM),
+        ];
+        let view_options = [("details", "一覧"), ("icons", "アイコン")];
+        let sort_options = [
+            ("name", SortKey::Name.label()),
+            ("kind", SortKey::Kind.label()),
+            ("size", SortKey::Size.label()),
+            ("modified", SortKey::Modified.label()),
+        ];
+        let content = render_settings_content::<Explorer>(
+            &palette,
+            state,
+            &theme_options,
+            &view_options,
+            &sort_options,
+            viewport_width,
+            cx,
+        );
+        let backdrop = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(gpui::black().opacity(0.45))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    this.dismiss_settings_ui(cx);
+                }),
+            );
+        // AW11: keep the backup notice visible below the card for as long as
+        // the session holds it; the startup status bar line is transient.
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .child(content);
+        if let Some(notice) = settings_reset_status(&self.settings) {
+            let color = self.palette.status_color(&notice);
+            card = card.child(
+                div()
+                    .max_w(px(640.0))
+                    .text_xs()
+                    .text_color(rgb(color))
+                    .child(notice),
+            );
+        }
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(backdrop)
+                .child(card),
         )
     }
 }
