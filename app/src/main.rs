@@ -12,6 +12,7 @@ mod bookmark_ops;
 mod cli;
 mod column_prefs;
 mod debug_hooks;
+mod dialog_controllers;
 mod dialogs;
 mod empty_state;
 mod fuzzy;
@@ -95,10 +96,7 @@ use crate::load_state::{
 use crate::mounts::MountPoint;
 use crate::op_token::{clear_op_token, install_op_token, op_is_active, OpToken};
 use crate::places::{build_places, sidebar_destinations, Place};
-use crate::properties::{
-    read_properties_snapshot, should_apply_properties_read, should_invalidate_props_read,
-    PropertiesErrorReaction,
-};
+use crate::properties::should_invalidate_props_read;
 use crate::search_summary::{
     search_summary_notices, walked_root_count, SearchRunStats, SEARCH_GLOBAL_CAP,
 };
@@ -113,13 +111,11 @@ use crate::settings_nav::{
 #[cfg(test)]
 use crate::settings_status::settings_with_live_save_error;
 use crate::settings_status::{
-    keymap_bind_caption, keymap_limit_status, keymap_unbind_caption, saved_search_save_status,
-    set_view_status, settings_change_affects_list, settings_discard_status,
-    settings_editor_write_failure_reason, settings_read_only_status,
-    settings_reconciled_after_save, settings_restoring_preview_fields,
-    settings_restoring_recent_search, settings_theme_resync_needed, settings_validation_status,
-    settings_write_needs_rollback, settings_write_status, startup_save_failure_status,
-    theme_choice_label,
+    keymap_limit_status, saved_search_save_status, set_view_status, settings_change_affects_list,
+    settings_discard_status, settings_read_only_status, settings_reconciled_after_save,
+    settings_restoring_preview_fields, settings_restoring_recent_search,
+    settings_theme_resync_needed, settings_validation_status, settings_write_needs_rollback,
+    settings_write_status, startup_save_failure_status, theme_choice_label,
 };
 use crate::status_format::{
     format_open_path_error, format_trash_all_failed_message, join_status_notices,
@@ -156,8 +152,8 @@ use crate::watcher::{removed_paths, DirWatcher, FsEvent};
 use gfe_core::model::{
     clamp_index, create_unique_folder, display_path, entry_for_path, fingerprint, first_index,
     grid_row_count, is_hidden_name, last_index, parent_dir, read_entries,
-    read_entries_with_failures, resolve_location_input, sort_entries, step_selection, Entry,
-    ReadEntriesOutcome, Selection, SortKey, SortSpec,
+    read_entries_with_failures, sort_entries, step_selection, Entry, ReadEntriesOutcome, Selection,
+    SortKey, SortSpec,
 };
 use gfe_core::ops::{CancelFlag, ConflictPolicy, OpError, OpStats};
 use gfe_core::search::{
@@ -197,9 +193,9 @@ macro_rules! transfer_event {
     };
 }
 
-use keymap::*;
-
+#[cfg(test)]
 use fuzzy::*;
+use keymap::*;
 
 /// Which listing the window currently shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,31 +228,25 @@ impl RowDragPaths {
 #[cfg(test)]
 use crate::strings::STATUS_SETTINGS_SAVE_CHANGED_ON_DISK;
 use crate::strings::{
-    EMPTY_AREA_MENU_NEW_FOLDER, EMPTY_AREA_MENU_RELOAD, ERR_FOLDER_CREATE, FUZZY_JUMP_LABEL,
-    KEYMAP_FORMAT_HINT, LABEL_CANCEL, PARENT_FOLDER_LABEL, SEARCH_IN_PROGRESS_LABEL,
-    STATUS_BOOKMARKS_ONLY_DIRECTORY, STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT,
-    STATUS_CANNOT_OPEN_SUFFIX, STATUS_CHANGED, STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND,
-    STATUS_DROP_NO_DESTINATION, STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY,
-    STATUS_ERROR_PREFIX, STATUS_FILE_NO_NEW_TAB_PREFIX, STATUS_FOLDER_CREATED,
-    STATUS_FOLDER_CREATED_ELSEWHERE_HINT, STATUS_FOLDER_CREATING, STATUS_FOLDER_NO_PREVIEW,
-    STATUS_FUZZY_JUMP_ONLY_DIRECTORY, STATUS_INVALID_CLI_DIR, STATUS_KEYMAP_FORMAT_INVALID,
-    STATUS_KEYMAP_INVALID_PREFIX, STATUS_LAST_TAB, STATUS_LOCATION_ONLY_DIRECTORY,
-    STATUS_MAX_TABS_PREFIX, STATUS_MAX_TABS_SUFFIX, STATUS_MISSING_COUNT_SUFFIX,
-    STATUS_NEW_FOLDER_ONLY_DIRECTORY, STATUS_NOT_DIRECTORY, STATUS_NOT_FOUND_SUFFIX,
-    STATUS_NO_CLIPBOARD, STATUS_NO_SELECTION, STATUS_OPENED_DEFAULT_SUFFIX,
-    STATUS_OP_FAILED_SUFFIX, STATUS_OP_IN_PROGRESS_SUFFIX, STATUS_OP_RUNNING,
-    STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_PATH_COPIED, STATUS_PATH_GONE,
-    STATUS_PREVIEW_ONLY_DIRECTORY, STATUS_PROPERTIES_ONLY_DIRECTORY, STATUS_REDO_EMPTY,
-    STATUS_REDO_FAILED, STATUS_REDO_NO_TARGET, STATUS_RENAME_EXISTS_PREFIX, STATUS_RENAME_FAILED,
-    STATUS_RENAME_NO_PARENT, STATUS_RENAME_SAVED_PREFIX, STATUS_RESCAN_FAILED,
-    STATUS_RESTORE_EMPTY, STATUS_RESTORE_FAILED, STATUS_REVEALED_PREFIX,
-    STATUS_SAME_DIRECTORY_NO_MOVE, STATUS_SAVED_SEARCH_NAME_REQUIRED,
-    STATUS_SAVED_SEARCH_QUERY_REQUIRED, STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN,
-    STATUS_SEARCH_ONLY_DIRECTORY, STATUS_SEARCH_PROMPT, STATUS_SEARCH_STALE, STATUS_SETTINGS_SAVED,
-    STATUS_SKIP_REASON_MISSING, STATUS_SKIP_REASON_SAME_DIRECTORY, STATUS_SKIP_REASON_SPECIAL,
-    STATUS_SPECIAL_FILE_NO_COPY, STATUS_SYMLINK_NO_PREVIEW, STATUS_TABS_ONLY_DIRECTORY,
-    STATUS_TAB_MOVED_LEFT, STATUS_TAB_MOVED_RIGHT, STATUS_TAB_RESTORED, STATUS_TAB_RESTORE_EMPTY,
-    STATUS_TARGET_GONE, STATUS_TARGET_MISSING, STATUS_TERMINAL_COMMAND_DISABLED,
+    EMPTY_AREA_MENU_NEW_FOLDER, EMPTY_AREA_MENU_RELOAD, ERR_FOLDER_CREATE, KEYMAP_FORMAT_HINT,
+    LABEL_CANCEL, PARENT_FOLDER_LABEL, SEARCH_IN_PROGRESS_LABEL, STATUS_BOOKMARKS_ONLY_DIRECTORY,
+    STATUS_CANCELLED, STATUS_CANCELLING, STATUS_CANCEL_HINT, STATUS_CANNOT_OPEN_SUFFIX,
+    STATUS_CHANGED, STATUS_DROP_EMPTY, STATUS_DROP_NOT_FOUND, STATUS_DROP_NO_DESTINATION,
+    STATUS_DROP_ONLY_DIRECTORY, STATUS_DROP_SAME_DIRECTORY, STATUS_ERROR_PREFIX,
+    STATUS_FOLDER_CREATED, STATUS_FOLDER_CREATED_ELSEWHERE_HINT, STATUS_FOLDER_CREATING,
+    STATUS_INVALID_CLI_DIR, STATUS_KEYMAP_INVALID_PREFIX, STATUS_LAST_TAB, STATUS_MAX_TABS_PREFIX,
+    STATUS_MAX_TABS_SUFFIX, STATUS_MISSING_COUNT_SUFFIX, STATUS_NEW_FOLDER_ONLY_DIRECTORY,
+    STATUS_NOT_DIRECTORY, STATUS_NOT_FOUND_SUFFIX, STATUS_NO_CLIPBOARD, STATUS_NO_SELECTION,
+    STATUS_OPENED_DEFAULT_SUFFIX, STATUS_OP_FAILED_SUFFIX, STATUS_OP_IN_PROGRESS_SUFFIX,
+    STATUS_OP_RUNNING, STATUS_PARTIAL_FAILURE_SUFFIX, STATUS_PATH_COPIED, STATUS_REDO_EMPTY,
+    STATUS_REDO_FAILED, STATUS_REDO_NO_TARGET, STATUS_RESCAN_FAILED, STATUS_RESTORE_EMPTY,
+    STATUS_RESTORE_FAILED, STATUS_REVEALED_PREFIX, STATUS_SAME_DIRECTORY_NO_MOVE,
+    STATUS_SAVED_SEARCH_NAME_REQUIRED, STATUS_SAVED_SEARCH_QUERY_REQUIRED,
+    STATUS_SEARCH_EMPTY_QUERY, STATUS_SEARCH_NOT_OPEN, STATUS_SEARCH_ONLY_DIRECTORY,
+    STATUS_SEARCH_PROMPT, STATUS_SEARCH_STALE, STATUS_SETTINGS_SAVED, STATUS_SKIP_REASON_MISSING,
+    STATUS_SKIP_REASON_SAME_DIRECTORY, STATUS_SKIP_REASON_SPECIAL, STATUS_SPECIAL_FILE_NO_COPY,
+    STATUS_TABS_ONLY_DIRECTORY, STATUS_TAB_MOVED_LEFT, STATUS_TAB_MOVED_RIGHT, STATUS_TAB_RESTORED,
+    STATUS_TAB_RESTORE_EMPTY, STATUS_TARGET_GONE, STATUS_TARGET_MISSING,
     STATUS_TERMINAL_COMMAND_INVALID, STATUS_THEME_CHANGED_PREFIX, STATUS_TRASH_LOADING,
     STATUS_TRASH_NO_COPY, STATUS_TRASH_NO_CUT, STATUS_TRASH_NO_HIDDEN, STATUS_TRASH_NO_PASTE,
     STATUS_TRASH_NO_RENAME, STATUS_TRASH_NO_SORT, STATUS_TRASH_NO_TERMINAL_PREFIX,
@@ -2578,226 +2568,6 @@ impl Explorer {
         self.open_terminal(dir, cx);
     }
 
-    // ------------------------------------------------ terminal command settings
-
-    /// Alt+T: open the terminal-command settings dialog, prefilled with the
-    /// persisted command (or the platform default when none is configured).
-    fn open_terminal_command_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal_command_editor().is_some() {
-            return;
-        }
-        let current = self.settings.terminal_command.trim();
-        let value = if current.is_empty() {
-            Settings::default().terminal_command
-        } else {
-            current.to_string()
-        };
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
-        let subscription =
-            cx.subscribe(&input, |this, _input, event: &InputEvent, cx| match event {
-                InputEvent::Change => {
-                    if let Some(editor) = this.terminal_command_editor_mut() {
-                        if clear_dialog_error(&mut editor.error) {
-                            cx.notify();
-                        }
-                    }
-                }
-                InputEvent::PressEnter { .. } => this.confirm_terminal_command(cx),
-                _ => {}
-            });
-        let focus = input.read(cx).focus_handle(cx).clone();
-        focus.focus(window, cx);
-        self.set_active_modal(
-            Some(ActiveModal::TerminalCommandEditor(Box::new(
-                TerminalCommandState {
-                    input,
-                    _subscription: subscription,
-                    error: None,
-                },
-            ))),
-            cx,
-        );
-        cx.notify();
-    }
-
-    fn close_terminal_command_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_modal_if(ModalKind::TerminalCommandEditor, cx) {
-            self.focus_handle.focus(window, cx);
-            self.focus_list_on_next_render = true;
-            cx.notify();
-        }
-    }
-
-    /// Enter in the dialog: persist the normalized command, save settings,
-    /// close the dialog and return focus to the list. Invalid input (oversized
-    /// or containing control characters) keeps the dialog open with an error.
-    fn confirm_terminal_command(&mut self, cx: &mut Context<Self>) {
-        let raw = {
-            let Some(editor) = self.terminal_command_editor() else {
-                return;
-            };
-            editor.input.read(cx).value().to_string()
-        };
-        let command = normalize_terminal_command(&raw).unwrap_or_default();
-        // Snapshot before previewing the command: a failed write leaves disk at
-        // the old value, so rollback restores the persisted command (D13).
-        let snapshot = self.settings.clone();
-        if !self.settings.set_terminal_command(&command) {
-            self.set_terminal_command_error(STATUS_TERMINAL_COMMAND_INVALID, cx);
-            return;
-        }
-        let saved = self.save_settings();
-        if settings_write_needs_rollback(saved) {
-            self.rollback_settings(snapshot, cx);
-            // AZ04: keep the dialog open and show why the write failed. The
-            // rolled-back settings no longer hold the typed command, so a bare
-            // status-bar notice with a closed dialog would silently discard it.
-            let reason = settings_editor_write_failure_reason(&self.settings, saved);
-            self.set_terminal_command_error(&reason, cx);
-            return;
-        }
-        self.close_modal_if(ModalKind::TerminalCommandEditor, cx);
-        self.focus_list_on_next_render = true;
-        self.status = settings_write_status(
-            &self.settings,
-            saved,
-            true,
-            if command.is_empty() {
-                STATUS_TERMINAL_COMMAND_DISABLED.to_string()
-            } else {
-                format!("ターミナル起動コマンドを設定しました: {command}")
-            },
-        );
-        cx.notify();
-    }
-
-    fn set_terminal_command_error(&mut self, error: &str, cx: &mut Context<Self>) {
-        if let Some(editor) = self.terminal_command_editor_mut() {
-            editor.error = Some(error.to_string());
-        }
-        // AJ03: ダイアローグ内のエラーだけに留めず、設定カードと同じ
-        // エラー接頭辞付きでステータスバーにもミラーする。これにより
-        // status_color の赤分類が両経路で一貫して適用される。
-        self.status = settings_validation_status(error);
-        cx.notify();
-    }
-
-    // ------------------------------------------------------------ keymap settings
-
-    /// Alt+K: open the keymap dialog, prefilled with an action name. The chord
-    /// is typed after a space (`open_preview ctrl+shift+p`); raw key capture is
-    /// deliberately avoided because GPUI's `key_down` is global and a modal
-    /// input cannot claim arbitrary chords without stealing Escape / F1.
-    fn open_keymap_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keymap_editor().is_some() {
-            return;
-        }
-        let input = cx.new(|cx| InputState::new(window, cx).default_value("open_preview "));
-        let subscription =
-            cx.subscribe(&input, |this, _input, event: &InputEvent, cx| match event {
-                InputEvent::Change => {
-                    if let Some(editor) = this.keymap_editor_mut() {
-                        if clear_dialog_error(&mut editor.error) {
-                            cx.notify();
-                        }
-                    }
-                }
-                InputEvent::PressEnter { .. } => this.confirm_keymap(cx),
-                _ => {}
-            });
-        let focus = input.read(cx).focus_handle(cx).clone();
-        focus.focus(window, cx);
-        self.set_active_modal(
-            Some(ActiveModal::KeymapEditor(Box::new(KeymapEditorState {
-                input,
-                _subscription: subscription,
-                error: None,
-            }))),
-            cx,
-        );
-        cx.notify();
-    }
-
-    fn close_keymap_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_modal_if(ModalKind::KeymapEditor, cx) {
-            self.focus_handle.focus(window, cx);
-            self.focus_list_on_next_render = true;
-            cx.notify();
-        }
-    }
-
-    /// Enter in the dialog: parse `action chord` (bind) or `unbind action`
-    /// (remove), apply it to the persisted overrides, save settings and rebuild
-    /// the live table immediately. Invalid input keeps the dialog open with an
-    /// error; Esc closes it.
-    fn confirm_keymap(&mut self, cx: &mut Context<Self>) {
-        let raw = {
-            let Some(editor) = self.keymap_editor() else {
-                return;
-            };
-            editor.input.read(cx).value().to_string()
-        };
-        let Some(command) = parse_keymap_input(&raw) else {
-            self.set_keymap_error(STATUS_KEYMAP_FORMAT_INVALID, cx);
-            return;
-        };
-        // Snapshot before previewing the keymap change: a failed write leaves
-        // disk at the old value, so rollback must restore both settings.keymap
-        // and the derived live table (D13).
-        let snapshot = self.settings.clone();
-        // `attempted` records whether anything reached `save()`. Bind always
-        // changes the overrides; unbind only does so when an override was really
-        // removed (K02). Mirrors the `clear_bookmark_label` no-op pattern.
-        let (status, attempted) = match command {
-            KeymapInput::Bind { action, chord } => {
-                if !upsert_keymap_override(&mut self.settings.keymap, &action, &chord) {
-                    self.set_keymap_error(&keymap_limit_status(), cx);
-                    return;
-                }
-                (keymap_bind_caption(&action, &chord), true)
-            }
-            KeymapInput::Unbind { action } => {
-                let removed = remove_keymap_override(&mut self.settings.keymap, &action);
-                (keymap_unbind_caption(removed, &action), removed)
-            }
-        };
-        // Rebuild the live table so the change works without a restart, exactly
-        // as a binding read from settings.json at startup would. Unbinding a
-        // persisted override restores that action's default binding.
-        self.keymap = KeyMap::from_settings(&self.settings);
-        // A no-op unbind never reaches `save()`, so there is nothing to skip:
-        // its own "解除する設定はありません" caption must survive instead of being
-        // masked by STATUS_SETTINGS_READ_ONLY in a read-only session (K02).
-        let saved = if attempted {
-            self.save_settings()
-        } else {
-            true
-        };
-        if settings_write_needs_rollback(saved) {
-            self.rollback_settings(snapshot, cx);
-            // AZ04: same retry path as the terminal-command dialog and the
-            // settings card: the concrete reason lives in `editor.error` while
-            // the dialog stays open, instead of being lost on close.
-            let reason = settings_editor_write_failure_reason(&self.settings, saved);
-            self.set_keymap_error(&reason, cx);
-            return;
-        }
-        self.close_modal_if(ModalKind::KeymapEditor, cx);
-        self.focus_list_on_next_render = true;
-        self.status = settings_write_status(&self.settings, saved, attempted, status);
-        cx.notify();
-    }
-
-    fn set_keymap_error(&mut self, error: &str, cx: &mut Context<Self>) {
-        if let Some(editor) = self.keymap_editor_mut() {
-            editor.error = Some(error.to_string());
-        }
-        // AJ03: 設定カードの検証エラーと同じく、ステータスバーにもミラーする。
-        // ダイアログを閉じた後も理由が残り、赤 classified で表示される。
-        self.status = settings_validation_status(error);
-        cx.notify();
-    }
-
     // --------------------------------------------------------------- shortcuts
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -4567,880 +4337,6 @@ impl Explorer {
                 self.op_task = Some(task);
             }
         }
-        cx.notify();
-    }
-
-    // ----------------------------------------------------------------- preview
-
-    fn open_preview_selected(&mut self, cx: &mut Context<Self>) {
-        if self.view != ViewSource::Directory {
-            self.status = STATUS_PREVIEW_ONLY_DIRECTORY.to_string();
-            cx.notify();
-            return;
-        }
-        let Some(entry) = self.entries.get(self.selected) else {
-            return;
-        };
-        if entry.is_dir {
-            self.status = STATUS_FOLDER_NO_PREVIEW.to_string();
-            cx.notify();
-            return;
-        }
-        if entry.is_symlink {
-            self.status = STATUS_SYMLINK_NO_PREVIEW.to_string();
-            cx.notify();
-            return;
-        }
-        let path = entry.path.clone();
-        let title = entry.name_text.clone();
-        self.open_preview(path, title, cx);
-    }
-
-    /// Release every verified thumbnail (with asset eviction) and forget
-    /// remembered failures. Called when the directory changes and when
-    /// thumbnails are turned off; the generation bump makes loads still in
-    /// flight for the old listing discard their result instead of
-    /// repopulating a cache that was just cleared.
-    fn clear_thumbnail_caches(&mut self, cx: &mut Context<Self>) {
-        self.thumbnail_generation = self.thumbnail_generation.wrapping_add(1);
-        self.thumbnail_pending.clear();
-        self.thumbnail_failed.clear();
-        self.thumbnail_failed_order.clear();
-        self.thumbnail_cache_order.clear();
-        self.thumbnail_notify_task = None;
-        for (_, cached) in self.thumbnail_cache.drain() {
-            cached.remove_asset(cx);
-        }
-    }
-
-    /// Coalesce thumbnail completion redraws into a single debounced `cx.notify()`
-    /// so rapid scrolling does not trigger a redraw storm on every individual image.
-    fn schedule_thumbnail_notify(&mut self, cx: &mut Context<Self>) {
-        if self.thumbnail_notify_task.is_some() {
-            return;
-        }
-        let timer = cx.background_executor().timer(THUMBNAIL_NOTIFY_DEBOUNCE);
-        let task = cx.spawn(async move |this, cx| {
-            timer.await;
-            let _ = this.update(cx, |this, cx| {
-                this.thumbnail_notify_task = None;
-                cx.notify();
-            });
-        });
-        self.thumbnail_notify_task = Some(task);
-    }
-
-    /// Verified, downsampled thumbnail for `entry` (#45), or `None` while
-    /// loading/failed/throttled (the row then renders its generic icon fallback).
-    ///
-    /// First sight of a file version acquires one slot (capped at
-    /// [`MAX_CONCURRENT_THUMBNAIL_LOADS`]) and spawns one background load
-    /// through `preview::read_thumbnail_image` — enforcing the byte cap,
-    /// `O_NOFOLLOW`, content sniffing, declared-dimension pixel cap, and
-    /// background downsampling to `<= 128x128` px — then caches the compact
-    /// image by [`ThumbnailKey`]. When all slots are busy during fast scrolling,
-    /// off-screen rows are skipped until a slot frees and the debounced notify
-    /// re-renders only the currently visible rows.
-    fn thumbnail_image_for(
-        &mut self,
-        entry: &Entry,
-        cx: &mut Context<Self>,
-    ) -> Option<Arc<gpui_kit::Image>> {
-        let key = thumbnail_key(entry);
-        if let Some(image) = self.thumbnail_cache.get(&key) {
-            let image = image.clone();
-            thumbnail_order_touch(&mut self.thumbnail_cache_order, &key);
-            return Some(image);
-        }
-        if self.thumbnail_pending.contains(&key) || self.thumbnail_failed.contains(&key) {
-            return None;
-        }
-        let format = preview::image_format_for_name(&entry.name_text)?;
-        if !try_acquire_thumbnail_slot(&self.thumbnail_inflight, MAX_CONCURRENT_THUMBNAIL_LOADS) {
-            return None;
-        }
-        let slot_guard = ThumbnailSlotGuard(self.thumbnail_inflight.clone());
-        let path = entry.path.clone();
-        let generation = self.thumbnail_generation;
-        let svg_renderer = cx.svg_renderer();
-        self.thumbnail_pending.insert(key.clone());
-        let background = cx.background_spawn(async move {
-            let _slot = slot_guard;
-            preview::read_thumbnail_image(&path, format, preview::MAX_IMAGE_BYTES, svg_renderer)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = background.await;
-            let _ = this.update(cx, |this, cx| {
-                match thumbnail_completion_action(
-                    generation,
-                    this.thumbnail_generation,
-                    this.settings.show_thumbnails,
-                ) {
-                    ThumbnailCompletionAction::DiscardSilent => return,
-                    ThumbnailCompletionAction::DiscardAndNotify => {
-                        this.schedule_thumbnail_notify(cx);
-                        return;
-                    }
-                    ThumbnailCompletionAction::ApplyAndNotify => {}
-                }
-                this.thumbnail_pending.remove(&key);
-                match result {
-                    Ok(image) => {
-                        let displaced = thumbnail_cache_insert_bounded(
-                            &mut this.thumbnail_cache,
-                            &mut this.thumbnail_cache_order,
-                            key,
-                            Arc::new(gpui_kit::Image::from_bytes(image.format, image.bytes)),
-                            MAX_THUMBNAIL_CACHE_ENTRIES,
-                        );
-                        for cached in displaced {
-                            cached.remove_asset(cx);
-                        }
-                    }
-                    Err(_) => {
-                        thumbnail_failed_insert_bounded(
-                            &mut this.thumbnail_failed,
-                            &mut this.thumbnail_failed_order,
-                            key,
-                            MAX_THUMBNAIL_FAILED_ENTRIES,
-                        );
-                    }
-                }
-                this.schedule_thumbnail_notify(cx);
-            });
-        })
-        .detach();
-        None
-    }
-
-    /// Read a text or image preview on the background executor (bounded,
-    /// read-only). Known image extensions load as an image, everything else
-    /// as text.
-    fn open_preview(&mut self, path: PathBuf, title: String, cx: &mut Context<Self>) {
-        let image_format = preview::image_format_for_name(&title);
-        let serial = self.preview_serial.wrapping_add(1);
-        self.preview_serial = serial;
-        let expected_path = path.clone();
-        // The previous preview's decoded image (or any other active modal) is
-        // evicted and cleaned up by `set_active_modal` (BC04/#46).
-        self.set_active_modal(
-            Some(ActiveModal::Preview(Box::new(PreviewState {
-                path: path.clone(),
-                serial,
-                title,
-                loading: true,
-                text: None,
-                image_asset: None,
-                error: None,
-                truncated: false,
-                size: 0,
-                task: None,
-            }))),
-            cx,
-        );
-        cx.notify();
-        let background = cx.background_spawn(async move {
-            match image_format {
-                Some(format) => {
-                    preview::read_image_preview(&path, format, preview::MAX_IMAGE_BYTES)
-                        .map(|image| (Some(image), None))
-                }
-                None => {
-                    let read = preview::read_preview(&path, preview::MAX_PREVIEW_BYTES)?;
-                    Ok((None, Some(read)))
-                }
-            }
-        });
-        let task = cx.spawn(async move |this, cx| {
-            let result = background.await;
-            let _ = this.update(cx, |this, cx| {
-                let preview_report = this.debug.preview_report;
-                let Some(preview) = this.preview_mut() else {
-                    return;
-                };
-                // Consecutive navigation replaces the overlay quickly. A read
-                // from an older file must never paint over the newer one.
-                if preview.serial != serial || preview.path != expected_path {
-                    return;
-                }
-                preview.loading = false;
-                preview.task = None;
-                if preview_report {
-                    match &result {
-                        Ok((Some(image), _)) => eprintln!(
-                            "preview-report: ok kind=image format={:?} bytes={}",
-                            image.format,
-                            image.bytes.len()
-                        ),
-                        Ok((None, Some(read))) => eprintln!(
-                            "preview-report: ok kind=text bytes={} truncated={} chars={}",
-                            read.size,
-                            read.truncated,
-                            read.text.chars().count()
-                        ),
-                        Ok((None, None)) => {
-                            eprintln!("preview-report: ok kind=unknown")
-                        }
-                        Err(error) => eprintln!("preview-report: error {error}"),
-                    }
-                }
-                match result {
-                    Ok((image, text)) => {
-                        // Create the asset exactly once and keep it in the
-                        // PreviewState so subsequent renders reuse the same
-                        // decoded image instead of allocating a new source.
-                        let new_asset = image.as_ref().map(|image| {
-                            Arc::new(gpui_kit::Image::from_bytes(
-                                image.format,
-                                image.bytes.clone(),
-                            ))
-                        });
-                        if let Some(image) = &image {
-                            preview.size = image.bytes.len() as u64;
-                        }
-                        if let Some(old) = preview.image_asset.take() {
-                            old.remove_asset(cx);
-                        }
-                        preview.image_asset = new_asset;
-                        if let Some(read) = text {
-                            preview.truncated = read.truncated;
-                            preview.size = read.size;
-                            preview.text = Some(read.text);
-                        }
-                    }
-                    Err(error) => preview.error = Some(error),
-                }
-                cx.notify();
-            });
-        });
-        if let Some(preview) = self.preview_mut() {
-            preview.task = Some(task);
-        }
-    }
-
-    fn close_preview(&mut self, cx: &mut Context<Self>) {
-        self.close_modal_if(ModalKind::Preview, cx);
-        self.focus_list_on_next_render = true;
-        cx.notify();
-    }
-
-    /// Move to the next/previous previewable file (F6-34). Folders and symlinks
-    /// are skipped; the list selection follows so closing the overlay leaves
-    /// the cursor on the file that was last shown.
-    fn move_preview(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let current = self.preview().and_then(|preview| {
-            self.entries
-                .iter()
-                .position(|entry| entry.path == preview.path)
-        });
-        let Some(index) = preview::step_preview_index(&self.entries, current, delta) else {
-            return;
-        };
-        let entry = &self.entries[index];
-        let path = entry.path.clone();
-        let title = entry.name_text.clone();
-        self.select_single_index(index, cx);
-        self.open_preview(path, title, cx);
-    }
-
-    /// Open the previewed file in a new tab (F6-34): tabs hold directories, so
-    /// the file's parent becomes the new tab and the file is selected there.
-    fn preview_open_in_new_tab(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.preview().map(|preview| preview.path.clone()) else {
-            return;
-        };
-        let Some(parent) = preview::preview_parent(&path).map(Path::to_path_buf) else {
-            self.status = format!("{STATUS_FILE_NO_NEW_TAB_PREFIX}{STATUS_CANNOT_OPEN_SUFFIX}");
-            cx.notify();
-            return;
-        };
-        if !parent.is_dir() {
-            self.status = format!("{STATUS_PATH_GONE}: {}", display_path(&parent));
-            cx.notify();
-            return;
-        }
-        if !self.try_new_tab(cx) {
-            return;
-        }
-        self.sync_active_tab();
-        self.tabs.new_tab(parent.clone());
-        let tab = self.tabs.active().clone();
-        self.close_preview(cx);
-        let saved = self.load_tab(tab, cx);
-        // `load_tab` clears pending selection; set it afterwards so the file
-        // that was previewed is focused in the freshly opened tab.
-        self.pending_select = Some(path);
-        self.status = settings_write_status(
-            &self.settings,
-            saved,
-            true,
-            format!("新しいタブで開きました: {}", display_path(&parent)),
-        );
-        cx.notify();
-    }
-
-    // ---------------------------------------------------------------- location
-
-    /// Open the Ctrl+L location bar with the current path prefilled.
-    fn open_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view != ViewSource::Directory {
-            self.status = STATUS_LOCATION_ONLY_DIRECTORY.to_string();
-            cx.notify();
-            return;
-        }
-        if let Some(location) = self.location() {
-            let focus = location.input.read(cx).focus_handle(cx).clone();
-            focus.focus(window, cx);
-            return;
-        }
-        let value = display_path(&self.cwd);
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
-        let subscription =
-            cx.subscribe(&input, |this, _input, event: &InputEvent, cx| match event {
-                InputEvent::Change => {
-                    if let Some(location) = this.location_mut() {
-                        if clear_dialog_error(&mut location.error) {
-                            cx.notify();
-                        }
-                    }
-                }
-                InputEvent::PressEnter { .. } => this.confirm_location(cx),
-                _ => {}
-            });
-        let focus = input.read(cx).focus_handle(cx).clone();
-        focus.focus(window, cx);
-        self.set_active_modal(
-            Some(ActiveModal::Location(Box::new(LocationState {
-                input,
-                _subscription: subscription,
-                error: None,
-            }))),
-            cx,
-        );
-        cx.notify();
-    }
-
-    fn close_location(&mut self, cx: &mut Context<Self>) {
-        self.close_modal_if(ModalKind::Location, cx);
-        self.focus_list_on_next_render = true;
-        cx.notify();
-    }
-
-    fn confirm_location(&mut self, cx: &mut Context<Self>) {
-        let Some(location) = self.location() else {
-            return;
-        };
-        let value = location.input.read(cx).value().to_string();
-        let home = dirs::home_dir();
-        let resolved = match resolve_location_input(&self.cwd, &value, home.as_deref()) {
-            Ok(path) => path,
-            Err(error) => {
-                self.set_location_error(error, cx);
-                return;
-            }
-        };
-        if !resolved.is_dir() {
-            self.set_location_error(
-                format!("{STATUS_NOT_DIRECTORY}: {}", display_path(&resolved)),
-                cx,
-            );
-            return;
-        }
-        self.close_modal_if(ModalKind::Location, cx);
-        self.focus_list_on_next_render = true;
-        self.navigate_to(resolved, cx);
-    }
-
-    fn set_location_error(&mut self, error: String, cx: &mut Context<Self>) {
-        if let Some(location) = self.location_mut() {
-            location.error = Some(error);
-        }
-        cx.notify();
-    }
-
-    // -------------------------------------------------------------- fuzzy jump
-
-    /// Ctrl+P: build the candidate list from cached state and open the overlay.
-    /// No filesystem walk happens here; only confirming a candidate navigates.
-    fn open_fuzzy_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view != ViewSource::Directory {
-            self.status = STATUS_FUZZY_JUMP_ONLY_DIRECTORY.to_string();
-            cx.notify();
-            return;
-        }
-        if self.fuzzy().is_some() {
-            return;
-        }
-        let candidates = self.build_fuzzy_candidates();
-        let results = rank_fuzzy(&candidates, "", FUZZY_MAX_RESULTS);
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(format!("ファイル名／フォルダ名で{FUZZY_JUMP_LABEL}…"))
-        });
-        let subscription =
-            cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
-                InputEvent::Change => {
-                    let query = input.read(cx).value().to_string();
-                    this.apply_fuzzy_query(&query, cx);
-                }
-                InputEvent::PressEnter { .. } => this.confirm_fuzzy(cx),
-                _ => {}
-            });
-        let focus = input.read(cx).focus_handle(cx).clone();
-        focus.focus(window, cx);
-        self.set_active_modal(
-            Some(ActiveModal::Fuzzy(Box::new(FuzzyState {
-                input,
-                _subscription: subscription,
-                candidates,
-                results,
-                selected: 0,
-            }))),
-            cx,
-        );
-        cx.notify();
-    }
-
-    /// Projection of the cached tabs / bookmarks / recent / ancestors /
-    /// entries into ranked-overlay candidates. Pure except for reading the
-    /// already-in-memory `Explorer` fields (F6-51).
-    fn build_fuzzy_candidates(&self) -> Vec<FuzzyCandidate> {
-        let labels: Vec<(PathBuf, String)> = self
-            .bookmarks
-            .iter()
-            .filter_map(|path| {
-                self.settings
-                    .bookmark_label(path)
-                    .map(|label| (path.clone(), label.to_string()))
-            })
-            .collect();
-        let tabs: Vec<PathBuf> = self.tabs.tabs().iter().map(|tab| tab.cwd.clone()).collect();
-        fuzzy_candidates(
-            &self.cwd,
-            &tabs,
-            &self.bookmarks,
-            &self.recent,
-            &self.entries,
-            &labels,
-        )
-    }
-
-    fn close_fuzzy(&mut self, cx: &mut Context<Self>) {
-        self.close_modal_if(ModalKind::Fuzzy, cx);
-        self.focus_list_on_next_render = true;
-        cx.notify();
-    }
-
-    fn apply_fuzzy_query(&mut self, query: &str, cx: &mut Context<Self>) {
-        if let Some(fuzzy) = self.fuzzy_mut() {
-            fuzzy.results = rank_fuzzy(&fuzzy.candidates, query, FUZZY_MAX_RESULTS);
-            fuzzy.selected = 0;
-        }
-        cx.notify();
-    }
-
-    fn move_fuzzy_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if let Some(fuzzy) = self.fuzzy_mut() {
-            if fuzzy.results.is_empty() {
-                return;
-            }
-            let len = fuzzy.results.len() as isize;
-            fuzzy.selected = ((fuzzy.selected as isize + delta).rem_euclid(len)) as usize;
-        }
-        cx.notify();
-    }
-
-    /// Enter: confirm the highlighted candidate. The path is cloned first so
-    /// the `self.fuzzy` borrow ends before navigation mutates `self`.
-    fn confirm_fuzzy(&mut self, cx: &mut Context<Self>) {
-        let path = {
-            let Some(fuzzy) = self.fuzzy() else {
-                return;
-            };
-            let Some(index) = fuzzy.results.get(fuzzy.selected) else {
-                return;
-            };
-            let Some(candidate) = fuzzy.candidates.get(*index) else {
-                return;
-            };
-            candidate.path.clone()
-        };
-        self.confirm_fuzzy_path(path, cx);
-    }
-
-    /// Navigate to a chosen candidate. Files reveal themselves by selecting
-    /// the row in their parent directory (the same mechanism as "new folder"),
-    /// so no external application is launched from a jump.
-    fn confirm_fuzzy_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.close_modal_if(ModalKind::Fuzzy, cx);
-        self.focus_list_on_next_render = true;
-        if path.is_dir() {
-            self.navigate_to(path.clone(), cx);
-            self.status = format!("{FUZZY_JUMP_LABEL}: {}", display_path(&path));
-        } else if let Some(parent) = path.parent() {
-            let parent = parent.to_path_buf();
-            if parent.is_dir() {
-                self.navigate_to(parent, cx);
-                // `set_cwd` clears the pending selection, so set it afterwards.
-                self.pending_select = Some(path.clone());
-                self.status = format!("{FUZZY_JUMP_LABEL}: {}", display_path(&path));
-            } else {
-                self.status = format!("{STATUS_PATH_GONE}: {}", display_path(&path));
-            }
-        } else {
-            self.status = format!("{STATUS_PATH_GONE}: {}", display_path(&path));
-        }
-        cx.notify();
-    }
-
-    // -------------------------------------------------------------------- help
-
-    // -------------------------------------------------------------- properties
-
-    /// Open the read-only properties dialog for `path`.
-    ///
-    /// The blocking metadata reads run on the background executor; only the
-    /// finished snapshot is applied here (never from render).
-    fn open_properties(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.open_properties_impl(path, cx, false);
-    }
-
-    /// Debug-hook variant: kick off the recursive size scan as soon as the
-    /// metadata snapshot lands, preserving the old synchronous hand-off to
-    /// `start_dir_size` without blocking the UI thread.
-    fn open_properties_with_size(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.open_properties_impl(path, cx, true);
-    }
-
-    fn open_properties_impl(&mut self, path: PathBuf, cx: &mut Context<Self>, start_size: bool) {
-        // Every open and close bumps the serial. A metadata read from a
-        // superseded open must not resurrect the dialog, overwrite a newer
-        // snapshot, or fire a late status/reload from its error path.
-        let serial = self.props_serial.wrapping_add(1);
-        self.props_serial = serial;
-        // Dropping the previous waiter cancels its pending read as well.
-        self.props_read_task = None;
-
-        let read_path = path.clone();
-        let background = cx.background_spawn(async move { read_properties_snapshot(&read_path) });
-        let task = cx.spawn(async move |this, cx| {
-            let result = background.await;
-            let _ = this.update(cx, |this, cx| {
-                if !should_apply_properties_read(this.props_serial, serial) {
-                    return;
-                }
-                let snapshot = match result {
-                    Ok(snapshot) => snapshot,
-                    Err(error) => {
-                        let reaction = PropertiesErrorReaction::for_error(&error);
-                        let (status, reload) = reaction.apply(&path, &error);
-                        this.status = status;
-                        // A permission failure or any other io error must not
-                        // discard the visible listing (only a gone path does).
-                        if reload {
-                            this.reload(cx);
-                        }
-                        return;
-                    }
-                };
-                let kind = if snapshot.is_symlink {
-                    "シンボリックリンク"
-                } else if snapshot.is_dir {
-                    "フォルダ"
-                } else {
-                    "ファイル"
-                };
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| display_path(&path));
-                // Reopening (possibly for a different path) or replacing any
-                // other modal cancels prior tasks via `set_active_modal`.
-                this.set_active_modal(
-                    Some(ActiveModal::Properties(Box::new(PropsState {
-                        name,
-                        path,
-                        kind,
-                        is_dir: snapshot.is_dir,
-                        size: snapshot.size,
-                        modified: snapshot.modified,
-                        permissions: snapshot.permissions,
-                        symlink_target: snapshot.symlink_target,
-                        size_loading: false,
-                        dir_size: None,
-                        size_task: None,
-                        size_cancel: None,
-                    }))),
-                    cx,
-                );
-                if start_size {
-                    this.start_dir_size(cx);
-                }
-                cx.notify();
-            });
-        });
-        // Keep the waiter alive until the read lands; a later open replaces it
-        // and a close drops it, cancelling any superseded read.
-        self.props_read_task = Some(task);
-    }
-
-    fn open_selected_properties(&mut self, cx: &mut Context<Self>) {
-        if self.view != ViewSource::Directory {
-            self.status = STATUS_PROPERTIES_ONLY_DIRECTORY.to_string();
-            cx.notify();
-            return;
-        }
-        let Some(entry) = self.entries.get(self.selected) else {
-            return;
-        };
-        self.open_properties(entry.path.clone(), cx);
-    }
-
-    fn close_properties(&mut self, cx: &mut Context<Self>) {
-        // Invalidate any in-flight metadata read first: its late completion
-        // must not resurrect the dialog or trigger a status/reload after close.
-        self.props_serial = self.props_serial.wrapping_add(1);
-        self.props_read_task = None;
-        self.close_modal_if(ModalKind::Properties, cx);
-        cx.notify();
-    }
-
-    /// Calculate a directory's recursive size on the background executor.
-    /// Read-only; symlinks are not followed; closing the dialog cancels it.
-    fn start_dir_size(&mut self, cx: &mut Context<Self>) {
-        let Some(props) = self.properties() else {
-            return;
-        };
-        if !props.is_dir || props.size_loading {
-            return;
-        }
-        let path = props.path.clone();
-        let check_path = path.clone();
-        let cancel = Arc::new(CancelFlag::new());
-        let scan_cancel = cancel.clone();
-        if let Some(props) = self.properties_mut() {
-            props.size_loading = true;
-            props.dir_size = None;
-            props.size_cancel = Some(cancel.clone());
-        }
-        cx.notify();
-        let background = cx.background_spawn(async move { ops::dir_stats(&path, &cancel) });
-        let task = cx.spawn(async move |this, cx| {
-            let stats = background.await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(props) = this.properties_mut() else {
-                    return;
-                };
-                // Only the scan still represented by the current state may
-                // write back. If the dialog was closed/reopened for another
-                // file (or a fresh scan replaced this one), these stats are
-                // stale and must not clobber the current snapshot/task.
-                let current = props.path == check_path
-                    && props
-                        .size_cancel
-                        .as_ref()
-                        .is_some_and(|active| Arc::ptr_eq(active, &scan_cancel));
-                if !current {
-                    return;
-                }
-                props.size_loading = false;
-                props.size_task = None;
-                props.size_cancel = None;
-                props.dir_size = Some(stats);
-                cx.notify();
-            });
-        });
-        if let Some(props) = self.properties_mut() {
-            props.size_task = Some(task);
-        }
-    }
-
-    // ------------------------------------------------------------------ rename
-
-    /// Open the inline rename dialog for the selected entry (F2 / menu).
-    fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.renaming().is_some() {
-            return;
-        }
-        // A manual F2 (or a debug hook) satisfies any queued post-creation
-        // rename too; never fire a second dialog on a later render.
-        self.pending_rename = None;
-        let Some(entry) = self.entries.get(self.selected) else {
-            return;
-        };
-        let target = entry.path.clone();
-        let original = entry.name_text.clone();
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(original.clone()));
-        let subscription =
-            cx.subscribe(&input, |this, _input, event: &InputEvent, cx| match event {
-                InputEvent::Change => {
-                    if let Some(rename) = this.renaming_mut() {
-                        if clear_dialog_error(&mut rename.error) {
-                            cx.notify();
-                        }
-                    }
-                }
-                InputEvent::PressEnter { .. } => this.confirm_rename(cx),
-                _ => {}
-            });
-        let focus = input.read(cx).focus_handle(cx).clone();
-        focus.focus(window, cx);
-        self.set_active_modal(
-            Some(ActiveModal::Renaming(Box::new(RenameState {
-                target,
-                original,
-                input,
-                _subscription: subscription,
-                error: None,
-                op: None,
-            }))),
-            cx,
-        );
-        cx.notify();
-    }
-
-    /// Validate the typed name and rename on the background executor.
-    ///
-    /// Safety: the new name is validated, an existing destination is rejected
-    /// before spawning, and the engine refuses to overwrite. On error the
-    /// dialog stays open and the original file is untouched.
-    fn confirm_rename(&mut self, cx: &mut Context<Self>) {
-        if self.op_task.is_some() {
-            self.status = STATUS_OP_RUNNING.to_string();
-            cx.notify();
-            return;
-        }
-        let Some(rename) = self.renaming() else {
-            return;
-        };
-        let value = rename.input.read(cx).value().to_string();
-        let target = rename.target.clone();
-        let original = rename.original.clone();
-        if value == original {
-            self.close_rename(cx);
-            return;
-        }
-        if let Err(error) = ops::validate_file_name(&value) {
-            self.set_rename_error(&error.to_string(), cx);
-            return;
-        }
-        let Some(parent) = target.parent().map(|parent| parent.to_path_buf()) else {
-            self.set_rename_error(STATUS_RENAME_NO_PARENT, cx);
-            return;
-        };
-        let destination = parent.join(&value);
-        if destination.exists() {
-            self.set_rename_error(
-                &format!("{STATUS_RENAME_EXISTS_PREFIX}{}", destination.display()),
-                cx,
-            );
-            return;
-        }
-
-        let Some(token) = self.begin_op(cx) else {
-            return;
-        };
-        // Record ownership so Esc on this dialog cancels only this op, never
-        // an unrelated transfer that happened to be running when F2 was hit.
-        if let Some(rename) = self.renaming_mut() {
-            rename.op = Some(token.clone());
-        }
-        self.status = format!("名前を変更しています…{STATUS_CANCEL_HINT}");
-        cx.notify();
-        let rename_source = target.clone();
-        let cancel = token.cancel.clone();
-        let background = cx.background_spawn(async move {
-            if cancel.is_cancelled() {
-                None
-            } else {
-                Some(ops::rename_entry(&rename_source, &value))
-            }
-        });
-        let rename_original = target;
-        let task = cx.spawn(async move |this, cx| {
-            let result = background.await;
-            let _ = this.update(cx, |this, cx| {
-                if !this.finish_op(&token, false) {
-                    return;
-                }
-                match result {
-                    Some(Ok(new_path)) => {
-                        this.suppress_for(SELF_OP_SUPPRESS);
-                        tracing::info!(
-                            op = "rename",
-                            path = %display_path(&new_path),
-                            "file operation completed"
-                        );
-                        this.undo.push(UndoAction::Rename {
-                            from: rename_original,
-                            to: new_path.clone(),
-                        });
-                        this.status = format!(
-                            "{STATUS_RENAME_SAVED_PREFIX}{} → {}",
-                            original,
-                            new_path
-                                .file_name()
-                                .map(|name| name.to_string_lossy().into_owned())
-                                .unwrap_or_default()
-                        );
-                        this.pending_select = Some(new_path);
-                        this.close_rename(cx);
-                        this.reload(cx);
-                        this.restore_focus_next_frame();
-                    }
-                    None => {
-                        this.status = STATUS_CANCELLED.to_string();
-                        this.close_rename(cx);
-                    }
-                    Some(Err(error)) => {
-                        this.set_rename_error(&format!("{STATUS_RENAME_FAILED}: {error}"), cx);
-                        // AM01: ステータスのミラーは set_rename_error に一本化する。
-                    }
-                }
-                cx.notify();
-            });
-        });
-        self.op_task = Some(task);
-    }
-
-    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Esc must also stop a rename that was already submitted and is now
-        // running in the background, not merely close the dialog. Only cancel
-        // when this dialog still owns the active op token: Esc on a dialog
-        // that never submitted (or whose rename already settled) must not
-        // abort an unrelated transfer.
-        let owns_op = self
-            .renaming()
-            .and_then(|rename| rename.op.as_ref())
-            .is_some_and(|token| self.is_current_op(token));
-        if owns_op {
-            self.cancel_op(cx);
-        }
-        if self.close_modal_if(ModalKind::Renaming, cx) {
-            self.focus_handle.focus(window, cx);
-            cx.notify();
-        }
-    }
-
-    fn close_rename(&mut self, cx: &mut Context<Self>) {
-        if self.close_modal_if(ModalKind::Renaming, cx) {
-            // The dialog's input is dropped here; schedule focus restoration
-            // so the unchanged-name and cancelled paths don't leave focus on
-            // a destroyed input (the success path schedules it as well).
-            self.restore_focus_next_frame();
-            cx.notify();
-        }
-    }
-
-    fn set_rename_error(&mut self, message: &str, cx: &mut Context<Self>) {
-        if let Some(rename) = self.renaming_mut() {
-            rename.error = Some(message.to_string());
-        }
-        // AM01: 同期的な入力検証エラーも設定カードと同じくステータスバーへ
-        // ミラーする。ミラーしないとダイアログが赤いまま前回の成功 green が
-        // 残り、表示が矛盾する（非同期失敗は既に STATUS_RENAME_FAILED を
-        // 設定していたが、同期側が欠けていた）。
-        self.status = settings_validation_status(message);
         cx.notify();
     }
 
@@ -7531,6 +6427,9 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use crate::strings::{
+        STATUS_KEYMAP_FORMAT_INVALID, STATUS_RENAME_EXISTS_PREFIX, STATUS_RENAME_NO_PARENT,
+    };
     // Explicit imports only: the crate-root `use gpui_kit::*` would shadow the
     // built-in `#[test]` attribute if pulled in via `use super::*`.
     use super::{
@@ -7551,7 +6450,6 @@ mod tests {
     use crate::settings::{Settings, SettingsSaveError};
     use crate::settings_status::settings_reset_status;
     use crate::strings::{
-        STATUS_KEYMAP_FORMAT_INVALID, STATUS_RENAME_EXISTS_PREFIX, STATUS_RENAME_NO_PARENT,
         STATUS_SETTINGS_RESET_PREFIX, STATUS_UNDO_EXISTS_SUFFIX, STATUS_UNDO_MISSING_SUFFIX,
     };
     use crate::trash_view;
@@ -7836,8 +6734,12 @@ mod tests {
         assert_eq!(
             before_main_tests
                 .matches(concat!("self", ".rollback_settings("))
-                .count(),
-            // BM09 adds one legitimate rollback call in `set_column_width`.
+                .count()
+                + include_str!("dialog_controllers.rs")
+                    .matches(concat!("self", ".rollback_settings("))
+                    .count(),
+            // BM09 adds one legitimate rollback call in `set_column_width`;
+            // 2 calls moved to `dialog_controllers.rs` (#46).
             8,
             "small test blocks must not add rollback literals"
         );
@@ -8137,7 +7039,7 @@ mod tests {
         // 同じく `settings_validation_status` を通してステータスバーへミラーする。
         // ヘルパーは GPUI Context を要するため、ここではソース配線を固定し、
         // 実際のミラー文言が赤に分類されることを確認する。
-        let source = include_str!("main.rs");
+        let source = include_str!("dialog_controllers.rs");
         for (helper, param) in [
             ("fn set_keymap_error(", "error"),
             ("fn set_terminal_command_error(", "error"),
@@ -9211,17 +8113,17 @@ mod tests {
     // longer silently discard the typed command or keymap entry.
     #[test]
     fn settings_editor_dialogs_keep_open_on_write_failure() {
-        let source = include_str!("main.rs");
+        let source = include_str!("dialog_controllers.rs");
         for (start, end, set_error, close) in [
             (
-                "    fn confirm_terminal_command(&mut self, cx: &mut Context<Self>) {",
-                "    fn set_terminal_command_error(",
+                "    pub(super) fn confirm_terminal_command(&mut self, cx: &mut Context<Self>) {",
+                "    pub(super) fn set_terminal_command_error(",
                 "self.set_terminal_command_error(&reason, cx);",
                 "self.close_modal_if(ModalKind::TerminalCommandEditor, cx);",
             ),
             (
-                "    fn confirm_keymap(&mut self, cx: &mut Context<Self>) {",
-                "    fn set_keymap_error(",
+                "    pub(super) fn confirm_keymap(&mut self, cx: &mut Context<Self>) {",
+                "    pub(super) fn set_keymap_error(",
                 "self.set_keymap_error(&reason, cx);",
                 "self.close_modal_if(ModalKind::KeymapEditor, cx);",
             ),
@@ -9670,13 +8572,15 @@ mod tests {
     #[test]
     fn rollback_is_called_by_all_seven_preview_then_write_paths() {
         let source = include_str!("main.rs");
+        let dialog_controllers_source = include_str!("dialog_controllers.rs");
         let needle = concat!("self", ".rollback_settings(");
         let rollback_call = concat!("self", ".rollback_settings(snapshot, cx);");
         // Count only production sites: a test may quote the call as a literal
         // (e.g. to assert a failure branch still rolls back), which would
         // otherwise inflate the count without adding a write path.
         let production = production_text(source);
-        let call_sites = production.matches(needle).count();
+        let call_sites =
+            production.matches(needle).count() + dialog_controllers_source.matches(needle).count();
         // BA17: the exact count is a maintenance trap (a legitimate helper
         // extraction changes it). The per-region structural checks below are
         // the real contract; keep only a floor here.
@@ -9688,8 +8592,8 @@ mod tests {
         // unconditional call, nor detect a success branch that no longer
         // refreshes the view or publishes a status. Inspect each region.
         let guard = "if settings_write_needs_rollback(saved)";
-        let check = |start: &str, end: &str, success: &str, refresh: Option<&str>| {
-            let region = source_region(source, start, end);
+        let check = |src: &str, start: &str, end: &str, success: &str, refresh: Option<&str>| {
+            let region = source_region(src, start, end);
             let write = region
                 .find("self.save_settings()")
                 .unwrap_or_else(|| panic!("missing save in {start}"));
@@ -9727,42 +8631,49 @@ mod tests {
             }
         };
         check(
+            source,
             "    fn set_view(&mut self, mode: ViewLayout, cx: &mut Context<Self>) {",
             "    fn select_all(&mut self, cx: &mut Context<Self>) {",
             "self.status = set_view_status(",
             None,
         );
         check(
-            "    fn confirm_terminal_command(&mut self, cx: &mut Context<Self>) {",
-            "    fn set_terminal_command_error(",
+            dialog_controllers_source,
+            "    pub(super) fn confirm_terminal_command(&mut self, cx: &mut Context<Self>) {",
+            "    pub(super) fn set_terminal_command_error(",
             "self.status = settings_write_status(",
             None,
         );
         check(
-            "    fn confirm_keymap(&mut self, cx: &mut Context<Self>) {",
-            "    fn set_keymap_error(",
+            dialog_controllers_source,
+            "    pub(super) fn confirm_keymap(&mut self, cx: &mut Context<Self>) {",
+            "    pub(super) fn set_keymap_error(",
             "self.status = settings_write_status(",
             None,
         );
         check(
+            source,
             "    fn toggle_hidden(&mut self, cx: &mut Context<Self>) {",
             "    /// Apply an already-resolved mode to the component theme, the legacy",
             "self.status = settings_write_status(",
             Some("self.rebuild_view(keep)"),
         );
         check(
+            source,
             "    fn toggle_theme(&mut self, cx: &mut Context<Self>) {",
             "    fn set_sort(&mut self, key: SortKey, cx: &mut Context<Self>) {",
             "self.status = settings_write_status(",
             None,
         );
         check(
+            source,
             "    fn set_sort(&mut self, key: SortKey, cx: &mut Context<Self>) {",
             "    fn new_folder(&mut self, cx: &mut Context<Self>) {",
             "self.status = settings_write_status(",
             Some("self.apply_search_filter(cx)"),
         );
         check(
+            source,
             "                // Persist before refreshing the list: on failure the rollback",
             "/// What the command line asks the process to do before starting GPUI.",
             "self.status = settings_write_status(&self.settings, saved, true, success);",
