@@ -4565,9 +4565,13 @@ mod preview_safety_source_guard_tests {
     #[test]
     fn preview_image_assets_are_released_on_every_replacement_path() {
         let main_source = include_str!("main.rs");
+        let modal_accessors_source = include_str!("modal_accessors.rs");
         let dialog_controllers_source = include_str!("dialog_controllers.rs");
         let modals_source = include_str!("modals.rs");
         let definition_and_calls = main_source.matches("release_preview_image_asset(").count()
+            + modal_accessors_source
+                .matches("release_preview_image_asset(")
+                .count()
             + modals_source
                 .matches("release_preview_image_asset(")
                 .count();
@@ -4575,11 +4579,11 @@ mod preview_safety_source_guard_tests {
             definition_and_calls >= 2,
             "release helper must be defined and called by set_active_modal"
         );
-        let set_modal = main_source
+        let set_modal = modal_accessors_source
             .split("fn set_active_modal(")
             .nth(1)
-            .expect("main.rs must define set_active_modal")
-            .split("\n    fn ")
+            .expect("modal_accessors.rs must define set_active_modal")
+            .split("\n    pub(super) fn ")
             .next()
             .expect("set_active_modal must terminate");
         assert!(
