@@ -226,7 +226,7 @@ fn history_footer_dismiss_chord_matches_the_undo_history_key_route() {
         helper.contains("KeyAction::ToggleUndoHistory"),
         "Ctrl+Shift+U (ToggleUndoHistory) must be a close action"
     );
-    let keymap_source = include_str!("../keymap.rs");
+    let keymap_source = include_str!("../keymap/mod.rs");
     assert!(
         keymap_source.contains("binding(\"u\", true, false, Some(true), ToggleUndoHistory)"),
         "the advertised chord must still be bound to ToggleUndoHistory"
