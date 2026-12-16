@@ -95,7 +95,7 @@ jobs:
       - name: PWA 構文・単体テスト
         run: |
           node --check pwa/sw.js
-          node --check pwa/main.js
+          node --input-type=module --check < pwa/main.js
           node --test pwa/main.test.js
 
       - name: .desktop ファイル検証
