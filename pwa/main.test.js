@@ -2175,3 +2175,20 @@ test('Issue #48: vm で本番 onPickDirectory → 検索 → 権限拒否フォ�
   assert.equal(renders.at(-1).options.heading, '一覧（core API）');
   assert.equal(renders.at(-1).entries[0].name, 'README.md');
 });
+
+test('Issue #48: index.html defines a strict same-origin CSP allowing wasm without unsafe-inline', () => {
+  const html = readPwaFile('index.html');
+  const match = html.match(
+    /<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"\s*\/>/
+  );
+  assert.ok(match, 'index.html must include a Content-Security-Policy meta tag');
+  const csp = match[1];
+  assert.ok(csp.includes("default-src 'self'"), `missing default-src self: ${csp}`);
+  assert.ok(
+    csp.includes("script-src 'self' 'wasm-unsafe-eval'"),
+    `script-src must allow self and wasm-unsafe-eval: ${csp}`
+  );
+  assert.ok(csp.includes("object-src 'none'"), `missing object-src none: ${csp}`);
+  assert.ok(!csp.includes("'unsafe-inline'"), `CSP must not allow unsafe-inline: ${csp}`);
+  assert.ok(!csp.includes("'unsafe-eval'"), `CSP must not allow unsafe-eval: ${csp}`);
+});
