@@ -27,7 +27,7 @@ fn thumbnail_guard_uses_the_cached_entry_is_file_flag() {
         model_source.contains("meta.is_file()"),
         "the cached is_file flag must be derived from construction-time metadata"
     );
-    let preview_source = include_str!("../preview.rs");
+    let preview_source = include_str!("../preview/mod.rs");
     assert!(
         preview_source.contains("!entry_is_symlink && entry_is_file"),
         "the pure thumbnail decision must require a regular file"
