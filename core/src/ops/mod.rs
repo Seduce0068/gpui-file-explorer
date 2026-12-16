@@ -354,8 +354,13 @@ fn resolve_destination(
 }
 
 /// Reject copying/moving a directory into itself or one of its descendants.
+///
+/// Inspects `symlink_metadata` so a symlink *pointing* at a directory is
+/// treated as a symlink inode (matching `copy_recursive` / `move_entry`)
+/// rather than falsely rejected when copied or moved into its target directory.
 fn ensure_not_into_itself(src: &Path, dest_dir: &Path) -> Result<(), OpError> {
-    if !src.is_dir() {
+    let meta = fs::symlink_metadata(src).map_err(|e| io_error(src, e))?;
+    if !meta.file_type().is_dir() {
         return Ok(());
     }
     let canonical_src = fs::canonicalize(src).map_err(|e| io_error(src, e))?;
@@ -421,7 +426,9 @@ pub fn remove_entry_safe(path: &Path) -> Result<(), OpError> {
 /// per entry just like [`dir_stats`]; a cancelled estimate returns the partial
 /// sum gathered so far instead of walking a huge tree to completion (BB16).
 pub fn total_bytes(paths: &[PathBuf], cancel: &CancelFlag) -> u64 {
-    paths.iter().map(|path| total_bytes_of(path, cancel)).sum()
+    paths.iter().fold(0u64, |acc, path| {
+        acc.saturating_add(total_bytes_of(path, cancel))
+    })
 }
 
 /// Aggregate statistics for a directory tree (read-only).
@@ -472,32 +479,33 @@ pub fn dir_stats(root: &Path, cancel: &CancelFlag) -> DirStats {
 }
 
 fn total_bytes_of(path: &Path, cancel: &CancelFlag) -> u64 {
-    if cancel.is_cancelled() {
-        return 0;
-    }
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return 0;
-    };
-    if metadata.file_type().is_symlink() {
-        return 0;
-    }
-    if metadata.is_file() {
-        return metadata.len();
-    }
-    if metadata.is_dir() {
-        let Ok(reader) = fs::read_dir(path) else {
-            return 0;
-        };
-        let mut total = 0u64;
-        for entry in reader.flatten() {
-            if cancel.is_cancelled() {
-                break;
-            }
-            total += total_bytes_of(&entry.path(), cancel);
+    let mut total = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        if cancel.is_cancelled() {
+            break;
         }
-        return total;
+        let Ok(metadata) = fs::symlink_metadata(&current) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        if metadata.is_file() {
+            total = total.saturating_add(metadata.len());
+        } else if metadata.is_dir() {
+            let Ok(reader) = fs::read_dir(&current) else {
+                continue;
+            };
+            for entry in reader.flatten() {
+                if cancel.is_cancelled() {
+                    return total;
+                }
+                stack.push(entry.path());
+            }
+        }
     }
-    0
+    total
 }
 
 mod copy;
