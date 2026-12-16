@@ -335,14 +335,14 @@ GPUI のキー入力イベントはグローバルに配信されるため、ダ
 
 ## P1（実装済み）
 
-- [x] **安全なファイル操作エンジン**（`core/src/ops.rs`（gfe_core）、UI 接続済み・ユニットテストあり）
+- [x] **安全なファイル操作エンジン**（`core/src/ops/`（gfe_core）、UI 接続済み・ユニットテストあり）
   - 上書き禁止が既定（`ConflictPolicy::{Fail, Skip, Rename}`。`Overwrite` は意図的に無し）
   - コピーは `.partial-*` へ書き、完了後に O_EXCL 予約 + rename で配置（部分ファイルを残さない）
   - シンボリックリンクはリンクとしてコピーし、削除時は**絶対に辿らない**（`symlink_metadata`）
   - 移動は同一 FS なら `rename`、`EXDEV` は「コピー成功後にのみ元を削除」
   - キャンセル（`CancelFlag`）で部分ファイルを掃除。ディレクトリを自身の配下へコピー/移動する操作を拒否
   - リネームは上書き拒否 + 大小文字のみ変更を 2 段階 rename で対応
-  - `core/src/ops.rs`（gfe_core）のユニットテスト（件数は `cargo test --workspace` の実行結果を参照）:
+  - `core/src/ops/`（gfe_core）のユニットテスト（件数は `cargo test --workspace` の実行結果を参照）:
     上書き拒否 / Skip / Rename / 再帰コピー / symlink / キャンセル /
     /dev/shm による実クロスデバイス移動フォールバック / 安全削除。
 - [x] **UI 接続（コピー/切り取り/貼り付け）**: `Ctrl+C` / `Ctrl+X` / `Ctrl+V` と右クリックメニュー。
@@ -512,9 +512,9 @@ fingerprint の変化検出、パンくず生成、一意な新規フォルダ�
 実 inotify でのファイル作成イベント検知。
 P1 以降のモジュールも対象:
 
-- 安全なファイル操作（`core/src/ops.rs`（gfe_core）、`dir_stats` を含む。上書き拒否 / Skip /
+- 安全なファイル操作（`core/src/ops/`（gfe_core）、`dir_stats` を含む。上書き拒否 / Skip /
   Rename / 再帰コピー / symlink 非追跡 / キャンセル / EXDEV フォールバック）
-- 名前・内容検索（`core/src/search.rs`（gfe_core）、深さ/結果上限・バイナリ除外・行番号・スコープ）
+- 名前・内容検索（`core/src/search/`（gfe_core）、深さ/結果上限・バイナリ除外・行番号・スコープ）
 - テキスト/画像プレビュー（`preview.rs`、magic 判定・サイズ上限・シンボリックリンク拒否）
 - タブ（`tabs.rs`、追加/切替/close/循環/並べ替え）
 - アンドゥ（`undo.rs`、名前変更とゴミ箱復元の LIFO スタック）
@@ -683,7 +683,7 @@ sudo dpkg -r gpui-file-explorer
   プロセス終了コード監視などの導入が必要です。
 - 設定の保存は tmp + rename + `sync_all()` です。`Settings::save_to` は
   rename 後に親ディレクトリも `File::open` + `sync_all()` で fsync します
-  （`app/src/settings.rs` の BF16）。fsync 失敗は警告ログのみで、
+  （`app/src/settings/persistence.rs` の BF16）。fsync 失敗は警告ログのみで、
   書き込み自体は成功として扱います。
   `version` は現状 1 固定です。未知の version（新しいビルドが書いた設定）
   は値を保持したまま**読み取り専用**として扱い、保存を no-op にして

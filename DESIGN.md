@@ -953,11 +953,11 @@ pub fn confirm_and_trash(
 - ルール:
   - 未知フィールドは無視（`#[serde(default)]` + 将来追加に寛容）。欠損フィールドは既定値。
   - 破損 JSON: `settings.json.broken-<epochナノ秒>-<PID>` に退避して既定値で
-    起動（起動失敗にしない）。`Settings::backup_path_for`（`app/src/settings.rs`）が
+    起動（起動失敗にしない）。`Settings::backup_path_for`（`app/src/settings/persistence.rs`）が
     UNIX epoch からのナノ秒とプロセス ID を付与して衝突を避ける。退避に失敗した
     場合は読み取り専用で起動し、元ファイルを上書きしない。
   - `last_dir` が存在しない/ディレクトリでない場合は `$HOME`（`dirs::home_dir()`）へフォールバック。
-  - 保存は**原子的**（as-built: `app/src/settings.rs` の `Settings::save_to` が
+  - 保存は**原子的**（as-built: `app/src/settings/persistence.rs` の `Settings::save_to` が
     `settings.json.tmp-<epochナノ秒>-<PID>` を `create_new(true)` で予約し、
     `write_all` → `sync_all()` → `fs::rename` の順で反映した後、
     親ディレクトリも `File::open` + `sync_all()` で fsync する（BF16。
@@ -1134,19 +1134,20 @@ app/
 
 | モジュール | テスト内容 |
 | --- | --- |
-| `core/src/model.rs` | dirs first / 自然順 / 大小文字無視 / サイズ・更新日時ソート、`visible_entries`、`Selection` の Replace/Toggle/Range、`fingerprint`、`human_age_at` |
-| `core/src/search.rs` | 名前検索、内容検索（NUL/不正 UTF-8 除外、行番号、1MiB 上限）、`merge_search_results` |
-| `core/src/ops.rs` | FNV-1a KAT、内容ハッシュ検証、`sync_all` 伝播、hard_link 公開、rename 予約、EXDEV |
+| `core/src/model/` | dirs first / 自然順 / 大小文字無視 / サイズ・更新日時ソート、`visible_entries`、`Selection` の Replace/Toggle/Range、`fingerprint`、`human_age_at` |
+| `core/src/search/` | 名前検索、内容検索（NUL/不正 UTF-8 除外、行番号、1MiB 上限）、`merge_search_results` |
+| `core/src/ops/` | FNV-1a KAT、内容ハッシュ検証、`sync_all` 伝播、hard_link 公開、rename 予約、EXDEV |
 | `core/src/error.rs` | `FsErrorKind` 分類、`raw_os_error` 保持、clone 後の errno |
 | `core/src/trash_view.rs` | in-memory 一覧・復元の純関数、RestoreByIdOutcome 分割 |
-| `app/src/settings.rs` | salvage / enum / nested-key レジストリ、誤型救出、原子的保存、並列ロード隔離 |
+| `app/src/settings/` | salvage / enum / nested-key レジストリ、誤型救出、原子的保存、並列ロード隔離 |
 | `app/src/history.rs` | Push で forward 消去、Back/Forward の往復、Up（親）、ルートで no-op |
-| `app/src/watcher.rs` | イベント正規化（notify 型 → FsEvent）、unwatch 再試行、複数 rename ペア |
-| `app/src/main.rs` | キーガード、undo/redo 不変条件、source-guard（行番号は使わずシンボル名で参照） |
+| `app/src/watcher/` | イベント正規化（notify 型 → FsEvent）、unwatch 再試行、複数 rename ペア |
+| `app/src/main.rs` / `app/src/tests/` | キーガード、undo/redo 不変条件、source-guard（行番号は使わずシンボル名で参照） |
 
-> as-built（2026-11-24）: core 抽出後、ロジックとテストは `core/src/*.rs` に同居する。
-> 設計当初の `model/*.rs` / `fs/*.rs` という分割は採用しなかったため、
-> 旧パスは存在しない（シンボル名で参照すること）。
+> as-built（2026-12-16）: core 抽出および Issue #46 段階分割後、`core/src/{model,search,ops}/` と
+> `app/src/{settings,settings_ui,strings,preview,keymap,system_icons,settings_status,watcher}/` は
+> ディレクトリモジュール（`mod.rs` + 機能サブモジュール + 外部テストファイル）として構成する
+> （設計当初の `fs/*.rs` 分割は採用していないため、シンボル名で参照すること）。
 
 ### 10.3 GUI 受入手順（Kubuntu/Wayland）
 
