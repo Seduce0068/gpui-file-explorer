@@ -105,7 +105,7 @@ impl BoxedCause {
 impl Clone for BoxedCause {
     /// A cloned cause cannot clone the boxed trait object. When the cause is an
     /// `io::Error` with an OS error code, rebuild it with
-    /// [`std::io::Error::from_raw_os_error`] so callers can still read errno
+    /// `std::io::Error::from_raw_os_error` so callers can still read errno
     /// through [`Self::raw_os_error`]; otherwise keep the rendered text as the
     /// original fallback. The chain and the message survive either way.
     fn clone(&self) -> Self {

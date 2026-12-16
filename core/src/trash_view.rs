@@ -42,7 +42,7 @@ impl TrashItem {
 }
 
 /// Split a trash listing into the items addressed by `ids` and a count of ids
-/// with no match. This is the pure core of [`restore_by_id`]: no filesystem
+/// with no match. This is the pure core of `restore_by_id`: no filesystem
 /// access, so the id match / missing accounting can be tested deterministically
 /// instead of depending on a usable system trash directory.
 ///
@@ -222,7 +222,7 @@ pub fn items_for_paths(items: &[TrashItem], paths: &[PathBuf]) -> Vec<TrashItem>
 /// Map already-trashed paths to their trash ids using a listing read earlier.
 ///
 /// Pure (no filesystem access): callers can take a snapshot with the blocking
-/// [`list`] on the background executor and reuse the ids here for undo
+/// `list` on the background executor and reuse the ids here for undo
 /// bookkeeping without ever walking the trash directories on the UI thread.
 /// When multiple trash items share the same `original_path()`, the one with
 /// the latest `time_deleted` is chosen so undo targets the most recently
