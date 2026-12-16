@@ -462,7 +462,7 @@ fn refused_save_reconcile_and_rollback_keep_live_only_state() {
     // included, so a commented-out carry-over line used to satisfy this
     // oracle. Strip `//` and `/* */` comments before the `contains` check so
     // it only reports real production code.
-    let settings_status_source = include_str!("../settings_status.rs");
+    let settings_status_source = include_str!("../settings_status/mod.rs");
     let helper_start = settings_status_source
         .find("fn settings_with_live_save_error(")
         .expect("missing settings_with_live_save_error in settings_status.rs");

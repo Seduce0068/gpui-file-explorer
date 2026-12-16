@@ -1491,7 +1491,7 @@ fn keymap_no_unbind_notice_carries_the_canonical_recovery_hint() {
     // main.rs の no-op 分岐が正規ヒントを連結し、 inline リテラルを
     // 再導入していないことを固定する。
     let main_source = include_str!("../main.rs");
-    let settings_status_source = include_str!("../settings_status.rs");
+    let settings_status_source = include_str!("../settings_status/mod.rs");
     assert!(
         settings_status_source
             .contains("{STATUS_KEYMAP_NO_UNBIND_PREFIX}{action}{STATUS_KEYMAP_NO_UNBIND_HINT}"),
@@ -1988,7 +1988,7 @@ fn keymap_rejection_literals_have_one_definition() {
     }
     let main_source = include_str!("../main.rs");
     let dialog_controllers_source = include_str!("../dialog_controllers.rs");
-    let settings_status_source = include_str!("../settings_status.rs");
+    let settings_status_source = include_str!("../settings_status/mod.rs");
     for name in [
         "STATUS_KEYMAP_FORMAT_INVALID",
         "STATUS_KEYMAP_LIMIT_PREFIX",
