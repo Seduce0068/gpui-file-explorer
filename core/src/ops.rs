@@ -457,7 +457,20 @@ struct ContentDigest {
 type ExpectedDigests = HashMap<PathBuf, ContentDigest>;
 
 fn digest_of_file(path: &Path, cancel: &CancelFlag) -> Result<ContentDigest, OpError> {
+    #[cfg(unix)]
+    let pre = fs::symlink_metadata(path).map_err(|e| io_error(path, e))?;
     let mut file = fs::File::open(path).map_err(|e| io_error(path, e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata().map_err(|e| io_error(path, e))?;
+        if !opened.is_file() || opened.dev() != pre.dev() || opened.ino() != pre.ino() {
+            return Err(OpError::InvalidTarget(format!(
+                "対象が開いた後に置換されました: {}",
+                path.display()
+            )));
+        }
+    }
     let mut buffer = vec![0u8; COPY_CHUNK_SIZE];
     let mut hash = FNV1A_OFFSET;
     let mut len = 0u64;
@@ -500,7 +513,7 @@ fn copy_file_atomic(
     progress: &mut dyn FnMut(u64),
 ) -> Result<(u64, ContentDigest), OpError> {
     #[cfg(unix)]
-    let metadata = fs::metadata(src).map_err(|e| io_error(src, e))?;
+    let metadata = fs::symlink_metadata(src).map_err(|e| io_error(src, e))?;
     let parent = dest
         .parent()
         .ok_or_else(|| OpError::InvalidTarget("コピー先の親がありません".to_string()))?;
@@ -524,6 +537,17 @@ fn copy_file_atomic(
     // Open the source before reserving a temp name so a missing/unreadable
     // source leaves no partial behind at all.
     let mut input = fs::File::open(src).map_err(|e| io_error(src, e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = input.metadata().map_err(|e| io_error(src, e))?;
+        if !opened.is_file() || opened.dev() != metadata.dev() || opened.ino() != metadata.ino() {
+            return Err(OpError::InvalidTarget(format!(
+                "コピー元が開いた後に置換されました: {}",
+                src.display()
+            )));
+        }
+    }
 
     // The O_EXCL reservation loop lives in `reserve_partial`; the injected
     // generator keeps the timestamp / PID / counter / nonce scheme unchanged.
@@ -1122,6 +1146,12 @@ pub fn remove_entry_safe(path: &Path) -> Result<(), OpError> {
         // children prevents removing the directory itself on Windows, and
         // mirrors `copy_recursive` / `verify_entry` above.
         let mut children: Vec<PathBuf> = Vec::new();
+        // Re-verify immediately before traversing: a swapped-in symlink
+        // must not redirect the recursive delete outside this directory.
+        let recheck = fs::symlink_metadata(path).map_err(|e| io_error(path, e))?;
+        if recheck.file_type().is_symlink() || !recheck.is_dir() {
+            return fs::remove_file(path).map_err(|e| io_error(path, e));
+        }
         let reader = fs::read_dir(path).map_err(|e| io_error(path, e))?;
         for entry in reader {
             let entry = entry.map_err(|e| io_error(path, e))?;
@@ -1130,6 +1160,13 @@ pub fn remove_entry_safe(path: &Path) -> Result<(), OpError> {
         children.sort();
         for child in children {
             remove_entry_safe(&child)?;
+        }
+        let recheck = fs::symlink_metadata(path).map_err(|e| io_error(path, e))?;
+        if recheck.file_type().is_symlink() || !recheck.is_dir() {
+            return Err(OpError::InvalidTarget(format!(
+                "削除対象が途中で置換されました: {}",
+                path.display()
+            )));
         }
         return fs::remove_dir(path).map_err(|e| io_error(path, e));
     }

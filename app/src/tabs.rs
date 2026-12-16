@@ -24,7 +24,10 @@ impl Tab {
 }
 
 /// Ordered tabs with one active tab. Invariant: `tabs` is never empty.
+const MAX_CLOSED_TABS: usize = 20;
+
 #[derive(Debug, Clone)]
+
 pub struct Tabs {
     tabs: Vec<Tab>,
     active: usize,
@@ -119,6 +122,9 @@ impl Tabs {
         }
         let closed = self.tabs.remove(self.active);
         self.closed.push(closed);
+        if self.closed.len() > MAX_CLOSED_TABS {
+            self.closed.remove(0);
+        }
         if self.active >= self.tabs.len() {
             self.active = self.tabs.len() - 1;
         }
