@@ -108,7 +108,7 @@ struct Explorer {
 
 impl Explorer {
     fn new(cx: &mut Context<Self>) -> Self {
-        let cwd = std::env::args()
+        let cwd = std::env::args_os()
             .nth(1)
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))

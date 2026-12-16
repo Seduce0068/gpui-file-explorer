@@ -540,6 +540,20 @@ fn copy_file_atomic(
         )
     })?;
 
+    // Apply the source mode to the partial *before* writing content, so the
+    // in-progress file never exists with umask-default (typically world-
+    // readable) permissions. Failure removes the partial and aborts the copy
+    // rather than publishing a file with unintended permissions.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = metadata.permissions().mode();
+        if let Err(error) = output.set_permissions(fs::Permissions::from_mode(mode)) {
+            let _ = fs::remove_file(&partial);
+            return Err(io_error(dest, error));
+        }
+    }
+
     let result = (|| -> Result<(u64, ContentDigest), OpError> {
         let mut buffer = vec![0u8; COPY_CHUNK_SIZE];
         let mut total = 0u64;
@@ -680,12 +694,18 @@ fn copy_file_atomic(
         }
     }
 
-    // Preserve the Unix permission bits (best effort).
+    // Preserve the Unix permission bits. The partial already received the
+    // source mode at creation time; re-applying after publish is a belt-and-
+    // braces assertion, and a failure removes the destination instead of
+    // silently keeping unintended permissions.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = metadata.permissions().mode();
-        let _ = fs::set_permissions(dest, fs::Permissions::from_mode(mode));
+        if let Err(error) = fs::set_permissions(dest, fs::Permissions::from_mode(mode)) {
+            let _ = fs::remove_file(dest);
+            return Err(io_error(dest, error));
+        }
     }
 
     stats.files += 1;
@@ -751,6 +771,18 @@ fn copy_recursive(
         return Ok(());
     }
     if metadata.is_dir() {
+        // Create with owner-only permissions first so children are never
+        // copied into a world-accessible directory; the source mode is
+        // applied once copying completes (below).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(dest)
+                .map_err(|e| io_error(dest, e))?;
+        }
+        #[cfg(not(unix))]
         fs::create_dir(dest).map_err(|e| io_error(dest, e))?;
         *dest_created = true;
         stats.dirs += 1;
@@ -779,7 +811,9 @@ fn copy_recursive(
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = metadata.permissions().mode();
-            let _ = fs::set_permissions(dest, fs::Permissions::from_mode(mode));
+            if let Err(error) = fs::set_permissions(dest, fs::Permissions::from_mode(mode)) {
+                return Err(io_error(dest, error));
+            }
         }
         return Ok(());
     }
