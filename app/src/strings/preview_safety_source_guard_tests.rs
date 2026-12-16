@@ -18,7 +18,7 @@ fn thumbnail_guard_uses_the_cached_entry_is_file_flag() {
             && !main_source.contains("entry.is_file())"),
         "#45: thumbnail_eligible must not stat per row via a method call"
     );
-    let model_source = include_str!("../../../core/src/model.rs");
+    let model_source = include_str!("../../../core/src/model/mod.rs");
     assert!(
         model_source.contains("pub is_file: bool"),
         "Entry must cache the regular-file flag at construction"
