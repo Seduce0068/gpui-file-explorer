@@ -499,7 +499,7 @@ fn terminal_description_macro_is_exported_for_other_modules() {
         TERMINAL_COMMAND_DESCRIPTION,
         terminal_command_description!()
     );
-    let settings_hint = include_str!("../settings_ui/mod.rs");
+    let settings_hint = include_str!("../settings_ui/catalog.rs");
     assert!(
         settings_hint.contains("crate::strings::terminal_command_description!()"),
         "settings_ui.rs must reference the exported macro"

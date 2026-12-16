@@ -2354,7 +2354,8 @@ fn clearing_search_restores_all_tabs_without_touching_dirty() {
     // search subscription may only notify — never mark dirty. This codebase
     // already pins cross-file contracts with `include_str!` assertions.
     let source = include_str!("mod.rs");
-    let search_row = source
+    let render_source = include_str!("render.rs");
+    let search_row = render_source
         .lines()
         .find(|line| line.contains("Input::new(&state.search_input)"))
         .expect("search input must be rendered");
@@ -2388,7 +2389,7 @@ fn av03_settings_card_scrolls_only_the_body() {
     // Save・Cancel + キー凡例のあるフッターは固定で残る。スクロール id と
     // overflow は body だけを包む子 div に置き、外側のカードは高さ上限のみ
     // 持つ（include_str! による source-guard）。
-    let source = include_str!("mod.rs");
+    let source = include_str!("render.rs");
     let render = source
         .split("    div()\n        .w(px(card_width))")
         .nth(1)
