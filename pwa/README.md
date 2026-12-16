@@ -153,10 +153,10 @@ precache パスも更新してください（`ls pwa/pkg/snippets` で確認）�
 **iOS Safari は File System Access API に非対応。** Apple Developer Program の
 年会費が必ずかかるため iOS はアプリ版を出さず PWA のみ対応する方針に沿い、
 ホーム画面への追加（PWA インストール）までは可能だが、実ファイルの選択はできない。
-現状は選択したフォルダ名を `state.rootName` に保持するだけで、一覧・検索は
-`demoJson()` の in-memory API 経路で表示する（ルート名は core へ渡さない）。
-実ツリーの走査には OPFS 等の FileSystem ポートが必要
-（`notes/wasm-browser-notes.md` §2 を参照）。
+FSA API 対応ブラウザでは `onPickDirectory()` が `handle.entries()` を走査して
+選択フォルダ直下の実エントリ（名前・種別・サイズ・更新日時）を読み込み、一覧・検索へ
+反映する（PR #55 / Issue #48）。権限拒否時や非対応ブラウザでは内蔵サンプルの
+デモモードへ安全にフォールバックし、いつでもデモ一覧へ戻せる。
 
 ## キーボード操作とアクセシビリティ
 

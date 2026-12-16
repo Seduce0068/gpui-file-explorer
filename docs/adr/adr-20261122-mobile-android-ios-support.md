@@ -309,6 +309,12 @@ macOS は実機動作検証を行わない。
   iOS アプリ版は提供しない。主因はコスト（Apple Developer Program の年会費が
   必ずかかる）であり、ユーザーが明示した理由として記録する。
 
+## 2026-12-16 追補（Issue #48 スコープ再定義）
+
+- 現行 CI・開発環境に Android SDK / NDK / JDK が存在しないため、Android ネイティブ側の
+  `staticlib` / JNI / SAF 実装は将来の Android ツールチェーン整備フェーズへ延期し、`android/` は
+  Compose UI 骨格（scaffold）として維持する。モバイル実稼働経路は `pwa/`（`handle.entries()` 実読込 + CSP + CI ゲート）を優先運用する。
+
 ## 参照
 
 - `app/Cargo.toml`, `Cargo.lock`（ルート）, `app/src/trash_view.rs`
