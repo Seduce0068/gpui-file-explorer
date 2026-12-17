@@ -295,6 +295,10 @@ impl Settings {
                     settings.theme_choice = match legacy {
                         "light" => ThemeChoice::Light,
                         "dark" => ThemeChoice::Dark,
+                        "warm_light" => ThemeChoice::WarmLight,
+                        "nord" => ThemeChoice::Nord,
+                        "high_contrast_light" => ThemeChoice::HighContrastLight,
+                        "high_contrast_dark" => ThemeChoice::HighContrastDark,
                         "system" => ThemeChoice::System,
                         // A genuinely unknown string was detected above; keep
                         // its safe fallback choice.
@@ -367,8 +371,12 @@ impl Settings {
         // `theme`. `System` has no `ThemeMode` variant: the UI resolves it
         // against the observed appearance via `resolve_theme` at runtime.
         match self.theme_choice {
-            ThemeChoice::Light => self.theme = ThemeMode::Light,
-            ThemeChoice::Dark => self.theme = ThemeMode::Dark,
+            ThemeChoice::Light | ThemeChoice::WarmLight | ThemeChoice::HighContrastLight => {
+                self.theme = ThemeMode::Light;
+            }
+            ThemeChoice::Dark | ThemeChoice::Nord | ThemeChoice::HighContrastDark => {
+                self.theme = ThemeMode::Dark;
+            }
             ThemeChoice::System => {}
         }
 

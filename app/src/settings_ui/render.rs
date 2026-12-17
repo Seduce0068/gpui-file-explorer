@@ -279,6 +279,41 @@ pub fn render_settings_content<V: SettingsUiHost>(
         SettingsTab::Appearance => {
             let mut column = div().w_full().flex().flex_col().gap_2();
             if show_appearance_theme {
+                let swatches = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(rgb(palette.overlay))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(palette.subtext))
+                            .child("現在のプレビュー配色（キャンセルで元に戻ります）"),
+                    )
+                    .child(
+                        div().flex().items_center().gap_1().children(
+                            [
+                                palette.surface,
+                                palette.text,
+                                palette.accent,
+                                palette.green,
+                                palette.red,
+                            ]
+                            .into_iter()
+                            .map(|color| {
+                                div()
+                                    .size(px(14.0))
+                                    .rounded_full()
+                                    .bg(rgb(color))
+                                    .border_1()
+                                    .border_color(rgb(palette.text))
+                            }),
+                        ),
+                    );
                 column = column
                     .child(section_title(palette, "テーマ"))
                     .child(setting_row(
@@ -286,7 +321,8 @@ pub fn render_settings_content<V: SettingsUiHost>(
                         "配色",
                         APPEARANCE_THEME_DESCRIPTION,
                         theme_radios,
-                    ));
+                    ))
+                    .child(swatches);
             }
             if show_appearance_view {
                 column = column

@@ -1181,6 +1181,10 @@ pub const STATUS_THEME_CHANGED_PREFIX: &str = "テーマ: ";
 /// テーマ設定の表示名。`theme_choice_label` と設定オーバーレイの選択肢で共用する（H08）。
 pub const THEME_LABEL_DARK: &str = "ダーク";
 pub const THEME_LABEL_LIGHT: &str = "ライト";
+pub const THEME_LABEL_WARM_LIGHT: &str = "ウォームライト";
+pub const THEME_LABEL_NORD: &str = "ノード";
+pub const THEME_LABEL_HIGH_CONTRAST_LIGHT: &str = "ハイコントラスト（ライト）";
+pub const THEME_LABEL_HIGH_CONTRAST_DARK: &str = "ハイコントラスト（ダーク）";
 pub const THEME_LABEL_SYSTEM: &str = "システム";
 /// ゴミ箱操作の全件失敗と部分失敗（後者は `（{n} 件失敗: 「{name}」: {reason}）` の一部）。
 pub const STATUS_TRASH_ALL_FAILED: &str = "ゴミ箱へ移動できません";

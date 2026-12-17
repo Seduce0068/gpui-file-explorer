@@ -108,6 +108,22 @@ pub struct SettingsUiPalette {
 }
 
 impl SettingsUiPalette {
+    /// Derive the settings dialog palette from the active `AppPalette` so
+    /// every theme preset (WarmLight, Nord, High Contrast, etc.) renders
+    /// consistently inside the preferences overlay.
+    pub(crate) const fn from_app_palette(p: &crate::palette::AppPalette) -> Self {
+        Self {
+            surface: p.surface,
+            overlay: p.overlay,
+            text: p.text,
+            subtext: p.subtext,
+            muted: p.muted,
+            accent: p.blue,
+            green: p.green,
+            red: p.red,
+        }
+    }
+
     /// Catppuccin Mocha tuned so every foreground color meets WCAG 2.1 AA
     /// (>= 4.5:1 contrast) against both `surface` and `overlay` (#46).
     pub const fn dark() -> Self {
@@ -744,7 +760,11 @@ pub fn settings_row_is_visible(tab: SettingsTab, key: &str, query: &str) -> bool
 pub fn settings_theme_next(choice: &str) -> &'static str {
     match choice {
         "dark" => "light",
-        "light" => "system",
+        "light" => "warm_light",
+        "warm_light" => "nord",
+        "nord" => "high_contrast_light",
+        "high_contrast_light" => "high_contrast_dark",
+        "high_contrast_dark" => "system",
         _ => "dark",
     }
 }

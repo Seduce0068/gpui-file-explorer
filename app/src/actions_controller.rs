@@ -101,7 +101,7 @@ impl Explorer {
         // post-rollback restore) makes a pending reload-resync redundant.
         self.theme_resync_pending = false;
         self.settings.theme = mode;
-        self.palette = AppPalette::for_mode(mode);
+        self.palette = AppPalette::for_choice(self.settings.theme_choice, mode);
         // A dark app theme must resolve Breeze icons from breeze-dark first;
         // this also drops cached paths resolved under the previous mode.
         self.system_icon_resolver.set_prefer_dark(mode.is_dark());
@@ -152,6 +152,22 @@ impl Explorer {
         let resolved = resolve_theme(choice, system);
         self.settings.theme_choice = choice;
         self.apply_theme_mode(resolved, choice == ThemeChoice::System, cx);
+    }
+
+    /// Temporarily preview a theme choice in the live UI without mutating
+    /// `self.settings.theme_choice` (reverted on Settings Cancel).
+    pub(super) fn preview_theme_choice(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
+        let system: ThemeMode = cx.window_appearance().into();
+        let resolved = resolve_theme(choice, system);
+        self.palette = AppPalette::for_choice(choice, resolved);
+        self.system_icon_resolver
+            .set_prefer_dark(resolved.is_dark());
+        if choice == ThemeChoice::System {
+            Theme::sync_system_appearance(None, cx);
+        } else {
+            Theme::change(resolved, None, cx);
+        }
+        cx.notify();
     }
 
     /// Undo an in-memory settings preview after a failed disk write (D13).

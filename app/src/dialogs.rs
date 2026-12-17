@@ -21,8 +21,9 @@ use crate::strings::{
     DIALOG_FOOTER_DELETE_SUFFIX, DIALOG_FOOTER_HINT, EMPTY_SEARCH, FUZZY_JUMP_LABEL,
     FUZZY_JUMP_OVERLAY_FOOTER_HINT, HELP_SECTIONS, KEYMAP_DIALOG_FOOTER_GUIDANCE,
     KEYMAP_INPUT_HINT, LABEL_CANCEL, LOADING, PREVIEW_OVERLAY_FOOTER_HINT, STATUS_UNDO_EMPTY,
-    STATUS_UNDO_HISTORY_HINT, TERMINAL_COMMAND_DESCRIPTION, THEME_LABEL_DARK, THEME_LABEL_LIGHT,
-    THEME_LABEL_SYSTEM,
+    STATUS_UNDO_HISTORY_HINT, TERMINAL_COMMAND_DESCRIPTION, THEME_LABEL_DARK,
+    THEME_LABEL_HIGH_CONTRAST_DARK, THEME_LABEL_HIGH_CONTRAST_LIGHT, THEME_LABEL_LIGHT,
+    THEME_LABEL_NORD, THEME_LABEL_SYSTEM, THEME_LABEL_WARM_LIGHT,
 };
 use crate::{preview, Explorer};
 
@@ -500,15 +501,15 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let state = self.settings_ui()?;
-        // The effective (resolved) theme decides which palette the card uses.
-        let palette = if self.settings.theme.is_dark() {
-            SettingsUiPalette::dark()
-        } else {
-            SettingsUiPalette::light()
-        };
+        // Derive directly from the active (or live-previewed) AppPalette.
+        let palette = SettingsUiPalette::from_app_palette(&self.palette);
         let theme_options = [
             ("dark", THEME_LABEL_DARK),
             ("light", THEME_LABEL_LIGHT),
+            ("warm_light", THEME_LABEL_WARM_LIGHT),
+            ("nord", THEME_LABEL_NORD),
+            ("high_contrast_light", THEME_LABEL_HIGH_CONTRAST_LIGHT),
+            ("high_contrast_dark", THEME_LABEL_HIGH_CONTRAST_DARK),
             ("system", THEME_LABEL_SYSTEM),
         ];
         let view_options = [("details", "一覧"), ("icons", "アイコン")];

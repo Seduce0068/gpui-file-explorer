@@ -80,6 +80,10 @@ impl Explorer {
         let theme_choice = match self.settings.theme_choice {
             crate::settings::ThemeChoice::Dark => "dark",
             crate::settings::ThemeChoice::Light => "light",
+            crate::settings::ThemeChoice::WarmLight => "warm_light",
+            crate::settings::ThemeChoice::Nord => "nord",
+            crate::settings::ThemeChoice::HighContrastLight => "high_contrast_light",
+            crate::settings::ThemeChoice::HighContrastDark => "high_contrast_dark",
             crate::settings::ThemeChoice::System => "system",
         };
         state.set_theme_choice(theme_choice);
@@ -151,11 +155,20 @@ impl SettingsUiHost for Explorer {
                 }
             }
             SettingsUiAction::SetTheme(value) => {
+                let preview = match value.as_str() {
+                    "light" => crate::settings::ThemeChoice::Light,
+                    "warm_light" => crate::settings::ThemeChoice::WarmLight,
+                    "nord" => crate::settings::ThemeChoice::Nord,
+                    "high_contrast_light" => crate::settings::ThemeChoice::HighContrastLight,
+                    "high_contrast_dark" => crate::settings::ThemeChoice::HighContrastDark,
+                    "system" => crate::settings::ThemeChoice::System,
+                    _ => crate::settings::ThemeChoice::Dark,
+                };
                 if let Some(state) = self.settings_ui_mut() {
                     state.set_theme_choice(value);
                     state.dirty = true;
-                    cx.notify();
                 }
+                self.preview_theme_choice(preview, cx);
             }
             SettingsUiAction::SetView(value) => {
                 if let Some(state) = self.settings_ui_mut() {
@@ -221,6 +234,8 @@ impl SettingsUiHost for Explorer {
                 }
             }
             SettingsUiAction::Cancel => {
+                let persisted = self.settings.theme_choice;
+                self.apply_theme_choice(persisted, cx);
                 self.close_modal_if(ModalKind::SettingsUi, cx);
                 self.focus_list_on_next_render = true;
                 cx.notify();
@@ -316,6 +331,10 @@ impl SettingsUiHost for Explorer {
 
                 let theme = match theme_choice.as_str() {
                     "light" => crate::settings::ThemeChoice::Light,
+                    "warm_light" => crate::settings::ThemeChoice::WarmLight,
+                    "nord" => crate::settings::ThemeChoice::Nord,
+                    "high_contrast_light" => crate::settings::ThemeChoice::HighContrastLight,
+                    "high_contrast_dark" => crate::settings::ThemeChoice::HighContrastDark,
                     "system" => crate::settings::ThemeChoice::System,
                     _ => crate::settings::ThemeChoice::Dark,
                 };

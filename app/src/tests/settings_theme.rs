@@ -123,7 +123,7 @@ fn all_theme_choices_share_one_application_path() {
     );
     for step in [
         "self.settings.theme = mode;",
-        "self.palette = AppPalette::for_mode(mode);",
+        "self.palette = AppPalette::for_choice(self.settings.theme_choice, mode);",
         "self.system_icon_resolver.set_prefer_dark(mode.is_dark());",
         "Theme::sync_system_appearance(None, cx);",
         "Theme::change(mode, None, cx);",
@@ -302,7 +302,15 @@ fn settings_next_helpers_match_the_rendered_option_order() {
         "        let content = render_settings_content::<Explorer>(",
     );
 
-    let theme = ["dark", "light", "system"];
+    let theme = [
+        "dark",
+        "light",
+        "warm_light",
+        "nord",
+        "high_contrast_light",
+        "high_contrast_dark",
+        "system",
+    ];
     let view = ["details", "icons"];
     let sort = ["name", "kind", "size", "modified"];
     for options in [theme.as_slice(), view.as_slice(), sort.as_slice()] {
@@ -338,6 +346,10 @@ fn settings_next_helpers_match_the_rendered_option_order() {
     for choice in [
         crate::settings::ThemeChoice::Dark,
         crate::settings::ThemeChoice::Light,
+        crate::settings::ThemeChoice::WarmLight,
+        crate::settings::ThemeChoice::Nord,
+        crate::settings::ThemeChoice::HighContrastLight,
+        crate::settings::ThemeChoice::HighContrastDark,
         crate::settings::ThemeChoice::System,
     ] {
         let serialized = serde_json::to_string(&choice).unwrap();
