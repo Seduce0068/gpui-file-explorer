@@ -966,3 +966,73 @@ fn sidebar_and_breadcrumb_wire_middle_click_new_tab_and_active_accent() {
         "breadcrumb segments must expose full path tooltip on hover"
     );
 }
+
+#[test]
+fn list_grid_focus_zero_shift_dir_new_tab_menu_and_hidden_counter() {
+    let list_view = include_str!("../list_view.rs");
+    let entry_menu = source_region(
+        list_view,
+        "    pub(super) fn entry_menu(",
+        "    pub(super) fn sort_header_cell(",
+    );
+    assert!(
+        entry_menu.contains("this.tabs.can_open_tab()"),
+        "entry_menu must check tab capacity live for the Open in New Tab item"
+    );
+    assert!(
+        entry_menu.contains("PopupMenuItem::new(\"新しいタブで開く\")")
+            && entry_menu.contains(".disabled(!can_open_tab)")
+            && entry_menu.contains("this.new_tab_at(target, cx)"),
+        "directory entry_menu must expose 新しいタブで開く wired to new_tab_at"
+    );
+
+    let sort_cell = source_region(
+        list_view,
+        "    pub(super) fn sort_header_cell(",
+        "    pub(super) fn sort_header(",
+    );
+    assert!(
+        sort_cell.contains(".when(active, |cell| cell.font_weight(FontWeight::SEMIBOLD))"),
+        "active sort header column must use semibold weight"
+    );
+
+    let list_row = source_region(
+        list_view,
+        "    pub(super) fn list_row(",
+        "    pub(super) fn grid_cell(",
+    );
+    let grid_cell = source_region(list_view, "    pub(super) fn grid_cell(", "\n}\n");
+    for (name, body) in [("list_row", list_row), ("grid_cell", grid_cell)] {
+        assert!(
+            body.contains(".border_l_2()"),
+            "{name} must reserve a fixed 2px left border"
+        );
+        assert!(
+            !body.contains(".when(focused, |row| row.border_l_2()")
+                && !body.contains(".when(focused, |cell| cell.border_l_2()"),
+            "{name} must not toggle border_l_2 conditionally on focus (causes 2px horizontal shift)"
+        );
+    }
+
+    let bars = include_str!("../bars.rs");
+    let status_bar = source_region(
+        bars,
+        "    pub(super) fn status_bar(",
+        "    /// Horizontal tab bar",
+    );
+    assert!(
+        status_bar.contains(".id(\"hidden-counter\")")
+            && status_bar.contains("this.toggle_hidden(cx)")
+            && status_bar.contains("if self.view == ViewSource::Trash"),
+        "status bar hidden counter must toggle hidden files outside Trash"
+    );
+    let tab_bar = source_region(
+        bars,
+        "    pub(super) fn tab_bar(",
+        "    pub(super) fn toolbar(",
+    );
+    assert!(
+        tab_bar.contains("Tooltip::new(\"新しいタブ (Ctrl+T)\")"),
+        "tab-new button must expose a shortcut tooltip"
+    );
+}
