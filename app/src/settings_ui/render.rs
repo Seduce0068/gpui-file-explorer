@@ -13,9 +13,10 @@ use gpui_kit::*;
 use crate::settings::COLUMN_KEYS;
 
 use super::catalog::{
-    APPEARANCE_THEME_DESCRIPTION, APPEARANCE_THEME_KEYWORDS, APPEARANCE_VIEW_DESCRIPTION,
-    APPEARANCE_VIEW_KEYWORDS, FILES_COLUMN_DESCRIPTION, FILES_COLUMN_KEYWORDS,
-    FILES_HIDDEN_DESCRIPTION, FILES_HIDDEN_KEYWORDS, FILES_SORT_DESCRIPTION, FILES_SORT_KEYWORDS,
+    APPEARANCE_ICONS_DESCRIPTION, APPEARANCE_ICONS_KEYWORDS, APPEARANCE_THEME_DESCRIPTION,
+    APPEARANCE_THEME_KEYWORDS, APPEARANCE_VIEW_DESCRIPTION, APPEARANCE_VIEW_KEYWORDS,
+    FILES_COLUMN_DESCRIPTION, FILES_COLUMN_KEYWORDS, FILES_HIDDEN_DESCRIPTION,
+    FILES_HIDDEN_KEYWORDS, FILES_SORT_DESCRIPTION, FILES_SORT_KEYWORDS,
     FILES_THUMBNAILS_DESCRIPTION, FILES_THUMBNAILS_KEYWORDS, PERSONALIZE_INFO_KEYWORDS,
     PERSONALIZE_PALETTE_CHANGE_HINT, PERSONALIZE_PALETTE_KEYWORDS, SETTINGS_KEYMAP_INPUT_HINT,
     SHORTCUTS_DEFAULTS_KEYWORDS, SHORTCUTS_DEFAULT_LINES, SHORTCUTS_KEYMAP_KEYWORDS,
@@ -256,9 +257,15 @@ pub fn render_settings_content<V: SettingsUiHost>(
         .on_click(cx.listener(|this: &mut V, checked: &bool, _window, cx| {
             this.on_settings_action(SettingsUiAction::ToggleThumbnails(*checked), cx);
         }));
+    let default_app_icons_switch = Switch::new("settings-default-app-icons")
+        .checked(state.use_default_app_icons)
+        .on_click(cx.listener(|this: &mut V, checked: &bool, _window, cx| {
+            this.on_settings_action(SettingsUiAction::ToggleDefaultAppIcons(*checked), cx);
+        }));
 
     let show_appearance_theme = matches_query(query, APPEARANCE_THEME_KEYWORDS);
     let show_appearance_view = matches_query(query, APPEARANCE_VIEW_KEYWORDS);
+    let show_appearance_icons = matches_query(query, APPEARANCE_ICONS_KEYWORDS);
     let show_files_hidden = matches_query(query, FILES_HIDDEN_KEYWORDS);
     let show_files_thumbnails = matches_query(query, FILES_THUMBNAILS_KEYWORDS);
     let show_files_sort = matches_query(query, FILES_SORT_KEYWORDS);
@@ -333,6 +340,17 @@ pub fn render_settings_content<V: SettingsUiHost>(
                         "既定のビュー",
                         APPEARANCE_VIEW_DESCRIPTION,
                         view_radios,
+                    ));
+            }
+            if show_appearance_icons {
+                column = column
+                    .child(divider(palette))
+                    .child(section_title(palette, "ファイルアイコン"))
+                    .child(setting_row(
+                        palette,
+                        "標準で開くアプリのアイコンを表示",
+                        APPEARANCE_ICONS_DESCRIPTION,
+                        default_app_icons_switch,
                     ));
             }
             column

@@ -28,7 +28,10 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+mod default_app;
+use default_app::DefaultAppResolver;
 
 /// Maximum number of `(icon name, target size)` entries retained in
 /// [`SystemIconResolver`]'s lookup cache to prevent unbounded growth in
@@ -46,6 +49,7 @@ use crate::model::Entry;
 /// `text-rust`/`inode-directory`, `places` holds folder variants, and `apps`
 /// covers a few executable-specific icons.
 const CONTEXTS: [&str; 4] = ["mimetypes", "places", "apps", "emblems"];
+const APP_CONTEXTS: [&str; 4] = ["apps", "mimetypes", "places", "emblems"];
 const EXTENSIONS: [&str; 2] = ["svg", "png"];
 
 /// Common size directories used by freedesktop themes. Breeze uses plain
@@ -161,6 +165,15 @@ pub struct SystemIconResolver {
     /// separately so [`Self::set_prefer_dark`] can skip cache invalidation when
     /// the effective theme did not actually change.
     prefer_dark: bool,
+    /// Whether regular files resolve the icon of their XDG default handler
+    /// (`mimeapps.list` -> `.desktop` `Icon=`) before falling back to MIME
+    /// icons.
+    prefer_default_app_icons: bool,
+    /// Lazily-loaded XDG default-application resolver.
+    default_app: DefaultAppResolver,
+    /// Legacy pixmap directories checked when a `.desktop` `Icon=` name is not
+    /// present in any freedesktop icon theme.
+    pixmap_dirs: Vec<PathBuf>,
 }
 
 impl Default for SystemIconResolver {
@@ -206,7 +219,12 @@ impl SystemIconResolver {
         let mut roots = Vec::new();
         if let Some(local_data) = dirs::data_local_dir() {
             push_unique_path(&mut roots, local_data.join("icons"));
+            push_unique_path(&mut roots, local_data.join("flatpak/exports/share/icons"));
         }
+        push_unique_path(
+            &mut roots,
+            PathBuf::from("/var/lib/flatpak/exports/share/icons"),
+        );
         push_unique_path(&mut roots, PathBuf::from("/usr/share/icons"));
         push_unique_path(&mut roots, PathBuf::from("/usr/local/share/icons"));
 
@@ -225,6 +243,12 @@ impl SystemIconResolver {
             roots,
             themes,
             prefer_dark: false,
+            prefer_default_app_icons: true,
+            default_app: DefaultAppResolver::new(),
+            pixmap_dirs: vec![
+                PathBuf::from("/usr/share/pixmaps"),
+                PathBuf::from("/usr/local/share/pixmaps"),
+            ],
         }
     }
 
@@ -252,14 +276,68 @@ impl SystemIconResolver {
     /// a Breeze `emblem-symbolic-link` fallback); regular files first consult
     /// the extension table and then fall back to the icon for their
     /// [`FileKind`]. Returns `None` when no installed theme provides the icon.
+    /// Toggle whether regular files prefer the icon of their configured XDG
+    /// default application before falling back to freedesktop MIME-type icons.
+    pub fn set_prefer_default_app_icons(&mut self, prefer: bool) {
+        self.prefer_default_app_icons = prefer;
+    }
+
     pub fn icon_path_for_entry(&mut self, entry: &Entry, size: u32) -> Option<PathBuf> {
         // Delegate the state classification to `icons::kind_for_entry` so the
         // directory > symlink > extension priority has a single source of
         // truth (AK06). `icon_name_for_kind` derives its `is_dir` argument from
         // the resulting `FileKind`, preserving the previous output exactly.
         let kind = kind_for_entry(entry);
+        if self.prefer_default_app_icons && !matches!(kind, FileKind::Folder | FileKind::Symlink) {
+            let ext = extension_of(&entry.name_text);
+            if let Some(app_icon) = self.default_app.icon_name_for_file(kind, ext) {
+                if let Some(path) = self.icon_path_for_app_icon(&app_icon, size) {
+                    return Some(path);
+                }
+            }
+        }
         let name = icon_name_for_kind(kind, &entry.name_text);
         self.icon_path_for_name(name, size)
+    }
+
+    /// Resolve an application `Icon=` value from a `.desktop` file: absolute
+    /// paths are returned directly if present, otherwise theme lookup searches
+    /// `apps` first and falls back to `/usr/share/pixmaps`.
+    pub fn icon_path_for_app_icon(&mut self, icon: &str, size: u32) -> Option<PathBuf> {
+        let icon_path = Path::new(icon);
+        if icon_path.is_absolute() {
+            return icon_path.is_file().then(|| icon_path.to_path_buf());
+        }
+        let size = size.max(1);
+        let key = (format!("app:{icon}"), size);
+        if let Some(cached) = self.cache.get(&key) {
+            return cached.clone();
+        }
+        let mut found = self.search_themes(icon, size, &APP_CONTEXTS);
+        if found.is_none() {
+            found = self.search_pixmaps(icon);
+        }
+        self.insert_cache_entry(key, found.clone());
+        found
+    }
+
+    fn search_pixmaps(&self, icon: &str) -> Option<PathBuf> {
+        if icon.contains('/') || icon.contains('\\') || icon.contains("..") {
+            return None;
+        }
+        for dir in &self.pixmap_dirs {
+            let direct = dir.join(icon);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            for ext in EXTENSIONS {
+                let candidate = dir.join(format!("{icon}.{ext}"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
     }
 
     /// Resolve an icon by its freedesktop icon name, e.g. `"text-rust"` or
@@ -272,17 +350,22 @@ impl SystemIconResolver {
             return cached.clone();
         }
 
+        let found = self.search_themes(name, size, &CONTEXTS);
+        self.insert_cache_entry(key, found.clone());
+        found
+    }
+
+    fn search_themes(&mut self, name: &str, size: u32, contexts: &[&str]) -> Option<PathBuf> {
         let variants = icon_name_variants(name);
         let size_dirs = size_dir_candidates(size);
-        let mut found = None;
 
-        'search: for root in &self.roots {
+        for root in &self.roots {
             for theme in &self.themes {
                 let theme_dir = root.join(theme);
                 if !cached_is_dir(&mut self.dir_exists_cache, theme_dir.clone()) {
                     continue;
                 }
-                for context in CONTEXTS {
+                for context in contexts {
                     let context_dir = theme_dir.join(context);
                     if !cached_is_dir(&mut self.dir_exists_cache, context_dir.clone()) {
                         continue;
@@ -296,8 +379,7 @@ impl SystemIconResolver {
                             for extension in EXTENSIONS {
                                 let candidate = dir.join(format!("{variant}.{extension}"));
                                 if candidate.is_file() {
-                                    found = Some(candidate);
-                                    break 'search;
+                                    return Some(candidate);
                                 }
                             }
                         }
@@ -305,9 +387,7 @@ impl SystemIconResolver {
                 }
             }
         }
-
-        self.insert_cache_entry(key, found.clone());
-        found
+        None
     }
 
     /// Insert an entry into the bounded icon lookup cache, evicting the oldest

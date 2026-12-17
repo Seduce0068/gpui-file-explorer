@@ -63,6 +63,22 @@ pub(super) const APPEARANCE_VIEW_KEYWORDS: &[&str] = &[
     "キーボード",
     "切替",
 ];
+pub(super) const APPEARANCE_ICONS_KEYWORDS: &[&str] = &[
+    "アイコン",
+    "標準アプリ",
+    "既定アプリ",
+    "開くアプリ",
+    "アプリ",
+    "ファイルアイコン",
+    "use_default_app_icons",
+    "icon",
+    "default",
+    "app",
+    "外観",
+    "表示",
+];
+pub(super) const APPEARANCE_ICONS_DESCRIPTION: &str =
+    "各ファイルを標準で開くアプリのアイコンを表示します（見つからない場合は MIME アイコンに自動フォールバック）";
 pub(super) const FILES_HIDDEN_KEYWORDS: &[&str] = &[
     "隠しファイル",
     "hidden",
@@ -613,7 +629,11 @@ pub(super) const PERSONALIZE_INFO_KEYWORDS: &[&str] = &[
 /// Every searchable keyword group of a tab, in visible row order.
 pub(super) fn tab_keyword_groups(tab: SettingsTab) -> &'static [&'static [&'static str]] {
     match tab {
-        SettingsTab::Appearance => &[APPEARANCE_THEME_KEYWORDS, APPEARANCE_VIEW_KEYWORDS],
+        SettingsTab::Appearance => &[
+            APPEARANCE_THEME_KEYWORDS,
+            APPEARANCE_VIEW_KEYWORDS,
+            APPEARANCE_ICONS_KEYWORDS,
+        ],
         SettingsTab::Files => &[
             FILES_HIDDEN_KEYWORDS,
             FILES_THUMBNAILS_KEYWORDS,

@@ -607,7 +607,9 @@ pub(super) fn salvage_settings(raw: &serde_json::Value) -> SalvageResult {
             "version" => salvage_scalar::<u32>(value),
             "last_dir" => salvage_scalar::<Option<PathBuf>>(value),
             "sort" => salvage_scalar::<SortSpec>(value),
-            "show_hidden" | "show_thumbnails" => salvage_scalar::<bool>(value),
+            "show_hidden" | "show_thumbnails" | "use_default_app_icons" => {
+                salvage_scalar::<bool>(value)
+            }
             "column_prefs" => salvage_scalar::<ColumnPrefs>(value),
             // Enum deserializers always accept a string and substitute a
             // fallback; the raw cross-check makes that load read-only.

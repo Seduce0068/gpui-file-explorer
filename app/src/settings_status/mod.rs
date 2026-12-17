@@ -282,6 +282,7 @@ pub(crate) fn settings_restoring_preview_fields(snapshot: &Settings, live: &Sett
     restored.view = snapshot.view;
     restored.show_hidden = snapshot.show_hidden;
     restored.show_thumbnails = snapshot.show_thumbnails;
+    restored.use_default_app_icons = snapshot.use_default_app_icons;
     restored.sort = snapshot.sort;
     restored.column_prefs = snapshot.column_prefs.clone();
     restored.keymap = snapshot.keymap.clone();

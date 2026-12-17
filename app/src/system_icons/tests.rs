@@ -64,6 +64,9 @@ fn fixture_resolver(tree: &TempIconTree, themes: &[&str]) -> SystemIconResolver 
         roots: vec![tree.root().to_path_buf()],
         themes: themes.iter().map(|theme| theme.to_string()).collect(),
         prefer_dark: false,
+        prefer_default_app_icons: false,
+        default_app: super::default_app::DefaultAppResolver::from_paths(Vec::new(), Vec::new()),
+        pixmap_dirs: Vec::new(),
     }
 }
 
@@ -488,6 +491,9 @@ fn fixture_resolution_prefers_the_first_search_root() {
         roots: vec![first.root().to_path_buf(), second.root().to_path_buf()],
         themes: vec!["hicolor".to_string()],
         prefer_dark: false,
+        prefer_default_app_icons: false,
+        default_app: super::default_app::DefaultAppResolver::from_paths(Vec::new(), Vec::new()),
+        pixmap_dirs: Vec::new(),
     };
     assert_eq!(
         resolver.icon_path_for_name("text-rust", 16),
@@ -902,4 +908,120 @@ fn set_prefer_dark_clears_lookup_cache_and_eviction_queue() {
     assert!(resolver.cache_order.is_empty());
     assert_eq!(resolver.cache_capacity, 4);
     assert_eq!(resolver.icon_path_for_name("text-rust", 16), Some(dark));
+}
+
+#[test]
+fn default_app_icon_resolves_from_mimeapps_and_desktop_entry() {
+    let tree = TempIconTree::new("default-app-basic");
+    let app_icon = tree.put("hicolor", "apps", "48", "org.kde.okular", "svg");
+    let mime_icon = tree.put("hicolor", "mimetypes", "48", "application-pdf", "svg");
+
+    let mimeapps = tree.root().join("mimeapps.list");
+    std::fs::write(
+        &mimeapps,
+        "[Default Applications]\napplication/pdf=org.kde.okular.desktop;\n",
+    )
+    .unwrap();
+    let apps_dir = tree.root().join("applications");
+    std::fs::create_dir_all(&apps_dir).unwrap();
+    std::fs::write(
+        apps_dir.join("org.kde.okular.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Okular\nIcon=org.kde.okular\n\n[Desktop Action NewWindow]\nIcon=other-icon\n",
+    )
+    .unwrap();
+
+    let mut resolver = SystemIconResolver {
+        cache: std::collections::HashMap::new(),
+        cache_order: std::collections::VecDeque::new(),
+        cache_capacity: super::ICON_CACHE_MAX_ENTRIES,
+        dir_exists_cache: std::collections::HashMap::new(),
+        roots: vec![tree.root().to_path_buf()],
+        themes: vec!["hicolor".to_string()],
+        prefer_dark: false,
+        prefer_default_app_icons: true,
+        default_app: super::default_app::DefaultAppResolver::from_paths(
+            vec![mimeapps],
+            vec![apps_dir],
+        ),
+        pixmap_dirs: Vec::new(),
+    };
+
+    let pdf = fixture_entry("report.pdf", false, false);
+    assert_eq!(resolver.icon_path_for_entry(&pdf, 48), Some(app_icon));
+
+    // Toggling off falls back immediately to the MIME-type icon.
+    resolver.set_prefer_default_app_icons(false);
+    assert_eq!(resolver.icon_path_for_entry(&pdf, 48), Some(mime_icon));
+
+    // Directories and symlinks never use default-app icons.
+    resolver.set_prefer_default_app_icons(true);
+    let dir_icon = tree.put("hicolor", "places", "48", "inode-directory", "svg");
+    let folder = fixture_entry("docs.pdf", true, false);
+    assert_eq!(resolver.icon_path_for_entry(&folder, 48), Some(dir_icon));
+}
+
+#[test]
+fn default_app_icon_respects_removed_associations_hidden_and_pixmaps_fallback() {
+    let tree = TempIconTree::new("default-app-precedence");
+    let pixmaps = tree.root().join("pixmaps");
+    std::fs::create_dir_all(&pixmaps).unwrap();
+    let pixmap_icon = pixmaps.join("custom-editor.png");
+    std::fs::write(&pixmap_icon, b"png").unwrap();
+
+    let abs_icon = tree.root().join("absolute-viewer.svg");
+    std::fs::write(&abs_icon, b"<svg/>").unwrap();
+
+    let mimeapps = tree.root().join("mimeapps.list");
+    std::fs::write(
+        &mimeapps,
+        "[Default Applications]\ntext/plain=hidden.desktop;../escape.desktop;\nimage/png=absviewer.desktop;\n[Removed Associations]\ntext/plain=removed.desktop;\n[Added Associations]\ntext/plain=removed.desktop;vendor-editor.desktop;\n",
+    )
+    .unwrap();
+
+    let apps_dir = tree.root().join("applications");
+    std::fs::create_dir_all(apps_dir.join("vendor")).unwrap();
+    std::fs::write(
+        apps_dir.join("hidden.desktop"),
+        "[Desktop Entry]\nHidden=true\nIcon=should-not-use\n",
+    )
+    .unwrap();
+    std::fs::write(
+        apps_dir.join("removed.desktop"),
+        "[Desktop Entry]\nIcon=removed-icon\n",
+    )
+    .unwrap();
+    std::fs::write(
+        apps_dir.join("vendor/editor.desktop"),
+        "[Desktop Entry]\nIcon=custom-editor\n",
+    )
+    .unwrap();
+    std::fs::write(
+        apps_dir.join("absviewer.desktop"),
+        format!("[Desktop Entry]\nIcon={}\n", abs_icon.display()),
+    )
+    .unwrap();
+
+    let mut resolver = SystemIconResolver {
+        cache: std::collections::HashMap::new(),
+        cache_order: std::collections::VecDeque::new(),
+        cache_capacity: super::ICON_CACHE_MAX_ENTRIES,
+        dir_exists_cache: std::collections::HashMap::new(),
+        roots: vec![tree.root().to_path_buf()],
+        themes: vec!["hicolor".to_string()],
+        prefer_dark: false,
+        prefer_default_app_icons: true,
+        default_app: super::default_app::DefaultAppResolver::from_paths(
+            vec![mimeapps],
+            vec![apps_dir],
+        ),
+        pixmap_dirs: vec![pixmaps],
+    };
+
+    // Hidden and removed entries are skipped; vendor-prefixed desktop file resolves via pixmaps.
+    let txt = fixture_entry("notes.txt", false, false);
+    assert_eq!(resolver.icon_path_for_entry(&txt, 32), Some(pixmap_icon));
+
+    // Absolute Icon= path in .desktop is returned directly.
+    let png = fixture_entry("photo.png", false, false);
+    assert_eq!(resolver.icon_path_for_entry(&png, 32), Some(abs_icon));
 }

@@ -178,6 +178,8 @@ pub enum SettingsUiAction {
     ToggleHidden(bool),
     /// NW09: show or hide image thumbnails in the list/grid.
     ToggleThumbnails(bool),
+    /// Show default-opening application icons instead of generic MIME icons.
+    ToggleDefaultAppIcons(bool),
     /// Change the sort key.
     SetSort(String),
     /// Show or hide one details-view column.
@@ -217,6 +219,8 @@ pub struct SettingsUiState {
     /// `Settings::default`, so a host that has not wired the setter yet still
     /// previews the same value it persists.
     pub show_thumbnails: bool,
+    /// Prefer default-opening application icons for regular files.
+    pub use_default_app_icons: bool,
     /// Terminal startup command editor.
     pub terminal_input: Entity<InputState>,
     /// Keymap override editor (`action=chord` entries separated by `;`).
@@ -267,6 +271,7 @@ impl SettingsUiState {
             column_prefs: ColumnPrefs::default(),
             show_hidden: false,
             show_thumbnails: true,
+            use_default_app_icons: true,
             terminal_input,
             keymap_input,
             search_input,
@@ -324,6 +329,14 @@ impl SettingsUiState {
     /// Current thumbnail toggle value, read back by the host on Save.
     pub fn get_show_thumbnails(&self) -> bool {
         self.show_thumbnails
+    }
+
+    pub fn set_use_default_app_icons(&mut self, value: bool) {
+        self.use_default_app_icons = value;
+    }
+
+    pub fn get_use_default_app_icons(&self) -> bool {
+        self.use_default_app_icons
     }
 
     /// Mark the overlay as read-only (AJ07 / AJ09).
