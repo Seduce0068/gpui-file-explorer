@@ -900,3 +900,69 @@ fn bn18_column_width_save_is_debounced_until_the_drag_settles() {
         "close must persist column widths before the entity disappears"
     );
 }
+
+#[test]
+fn sidebar_and_breadcrumb_wire_middle_click_new_tab_and_active_accent() {
+    let sidebar_src = include_str!("../sidebar.rs");
+    let sidebar_fn = source_region(sidebar_src, "    pub(super) fn sidebar(", "\n}\n");
+    assert_eq!(
+        sidebar_fn
+            .matches("self.sidebar_middle_click_handler(")
+            .count(),
+        4,
+        "place, bookmark, recent, and mount rows must each open in a new tab on middle-click"
+    );
+    assert_eq!(
+        sidebar_fn.matches("rgb(p.blue)").count(),
+        4,
+        "all 4 sidebar sections must highlight the active item with the accent bar"
+    );
+    assert_eq!(
+        sidebar_fn.matches(".border_l_2()").count(),
+        4,
+        "all 4 sidebar sections must keep a fixed 2px left border for zero-shift active accents"
+    );
+    assert_eq!(
+        sidebar_fn.matches(".border_t_1()").count(),
+        3,
+        "Bookmarks, Recent, and Drives headers must each render a top divider"
+    );
+    assert_eq!(
+        sidebar_fn.matches(".pt_2()").count(),
+        3,
+        "section divider headers must preserve 8px top padding"
+    );
+    assert_eq!(
+        sidebar_fn.matches(".pb_1()").count(),
+        3,
+        "section divider headers must use pb_1 without py_1 overriding pt_2"
+    );
+    let trash_branch = source_region(sidebar_fn, "if is_trash {", "} else if let Some(target)");
+    assert!(
+        !trash_branch.contains("sidebar_middle_click_handler"),
+        "Trash row must not wire middle-click new-tab handler"
+    );
+    let mid_helper = source_region(
+        sidebar_src,
+        "    pub(super) fn sidebar_middle_click_handler(",
+        "    /// BM08: make a sidebar location row",
+    );
+    assert!(mid_helper.contains("MouseButton::Middle"));
+    assert!(mid_helper.contains("this.new_tab_at(target.clone(), cx)"));
+
+    let bars_src = include_str!("../bars.rs");
+    let breadcrumb_region = source_region(
+        bars_src,
+        "        let mut breadcrumb = div()",
+        "        let back = icon_button(",
+    );
+    assert!(
+        breadcrumb_region.contains("MouseButton::Middle")
+            && breadcrumb_region.contains("this.new_tab_at(mid_path.clone(), cx)"),
+        "breadcrumb segments must open in a new tab on middle-click"
+    );
+    assert!(
+        breadcrumb_region.contains("Tooltip::new(full_path.clone())"),
+        "breadcrumb segments must expose full path tooltip on hover"
+    );
+}

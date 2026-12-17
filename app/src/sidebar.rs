@@ -11,8 +11,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::Icon;
 use gpui_kit::gpui::prelude::FluentBuilder;
 use gpui_kit::gpui::{
-    div, px, rgb, Context, Div, ExternalPaths, InteractiveElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled,
+    div, px, rgb, Context, Div, ExternalPaths, FontWeight, InteractiveElement, MouseButton,
+    ParentElement, Stateful, StatefulInteractiveElement, Styled,
 };
 
 use crate::bookmark_ops::labeled_display_name;
@@ -22,6 +22,23 @@ use crate::strings::*;
 use crate::{Explorer, RowDragPaths, ViewSource};
 
 impl Explorer {
+    /// Attach middle-click ("open in new tab") to a sidebar directory row.
+    pub(super) fn sidebar_middle_click_handler(
+        &self,
+        row: Stateful<Div>,
+        target: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        row.on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.new_tab_at(target.clone(), cx);
+                cx.stop_propagation();
+            }),
+        )
+    }
+
     /// BM08: make a sidebar location row a drop destination.
     ///
     /// Reuses the exact row-drop pipeline (`drop_internal_into` /
@@ -78,6 +95,7 @@ impl Explorer {
                     .px_3()
                     .py_1()
                     .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
                     .child("場所"),
             );
@@ -115,7 +133,13 @@ impl Explorer {
                 .gap_2()
                 .text_sm()
                 .text_color(if existing { rgb(p.subtext) } else { rgb(p.dim) })
-                .when(active, |row| row.bg(rgb(p.surface)).text_color(rgb(p.text)))
+                .border_l_2()
+                .border_color(if active { rgb(p.blue) } else { rgb(p.mantle) })
+                .when(active, |row| {
+                    row.bg(rgb(p.surface))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text))
+                })
                 .when(!existing, |row| {
                     row.tooltip(move |window, cx| {
                         Tooltip::new(STATUS_PLACE_GONE_HINT).build(window, cx)
@@ -140,6 +164,7 @@ impl Explorer {
                         this.focus_handle.focus(window, cx);
                         this.navigate_to(click_target.clone(), cx);
                     }));
+                row = self.sidebar_middle_click_handler(row, target.clone(), cx);
                 // BM08: a file dropped on a location goes into that folder,
                 // not into the currently displayed directory.
                 row = self.sidebar_drop_handlers(row, target, cx);
@@ -149,9 +174,14 @@ impl Explorer {
         if !self.bookmarks.is_empty() {
             scroll_area = scroll_area.child(
                 div()
+                    .mt_2()
+                    .pt_2()
+                    .pb_1()
+                    .border_t_1()
+                    .border_color(rgb(p.surface))
                     .px_3()
-                    .py_1()
                     .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
                     .child("ブックマーク"),
             );
@@ -171,7 +201,13 @@ impl Explorer {
                     .gap_2()
                     .text_sm()
                     .text_color(rgb(p.subtext))
-                    .when(active, |row| row.bg(rgb(p.surface)).text_color(rgb(p.text)))
+                    .border_l_2()
+                    .border_color(if active { rgb(p.blue) } else { rgb(p.mantle) })
+                    .when(active, |row| {
+                        row.bg(rgb(p.surface))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                    })
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(p.surface)))
                     .on_click(cx.listener(move |this, _event, window, cx| {
@@ -180,6 +216,7 @@ impl Explorer {
                     }))
                     .child(Icon::new(IconName::Star))
                     .child(div().min_w_0().truncate().child(label));
+                let row = self.sidebar_middle_click_handler(row, path.clone(), cx);
                 scroll_area = scroll_area.child(self.sidebar_drop_handlers(row, path.clone(), cx));
             }
         }
@@ -187,9 +224,14 @@ impl Explorer {
         if !recent.is_empty() {
             scroll_area = scroll_area.child(
                 div()
+                    .mt_2()
+                    .pt_2()
+                    .pb_1()
+                    .border_t_1()
+                    .border_color(rgb(p.surface))
                     .px_3()
-                    .py_1()
                     .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
                     .child("最近"),
             );
@@ -209,7 +251,13 @@ impl Explorer {
                     .gap_2()
                     .text_sm()
                     .text_color(rgb(p.subtext))
-                    .when(active, |row| row.bg(rgb(p.surface)).text_color(rgb(p.text)))
+                    .border_l_2()
+                    .border_color(if active { rgb(p.blue) } else { rgb(p.mantle) })
+                    .when(active, |row| {
+                        row.bg(rgb(p.surface))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                    })
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(p.surface)))
                     .on_click(cx.listener(move |this, _event, window, cx| {
@@ -218,15 +266,21 @@ impl Explorer {
                     }))
                     .child(Icon::new(IconName::Clock))
                     .child(div().min_w_0().truncate().child(label));
+                let row = self.sidebar_middle_click_handler(row, path.clone(), cx);
                 scroll_area = scroll_area.child(self.sidebar_drop_handlers(row, path.clone(), cx));
             }
         }
         if !self.mounts.is_empty() {
             scroll_area = scroll_area.child(
                 div()
+                    .mt_2()
+                    .pt_2()
+                    .pb_1()
+                    .border_t_1()
+                    .border_color(rgb(p.surface))
                     .px_3()
-                    .py_1()
                     .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
                     .child("ドライブ"),
             );
@@ -259,7 +313,13 @@ impl Explorer {
                     .gap_2()
                     .text_sm()
                     .text_color(rgb(p.subtext))
-                    .when(active, |row| row.bg(rgb(p.surface)).text_color(rgb(p.text)))
+                    .border_l_2()
+                    .border_color(if active { rgb(p.blue) } else { rgb(p.mantle) })
+                    .when(active, |row| {
+                        row.bg(rgb(p.surface))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                    })
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(p.surface)))
                     .on_click(cx.listener(move |this, _event, window, cx| {
@@ -269,6 +329,7 @@ impl Explorer {
                     .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
                     .child(Icon::new(IconName::HardDrive))
                     .child(div().min_w_0().truncate().child(label));
+                let row = self.sidebar_middle_click_handler(row, mount.path.clone(), cx);
                 scroll_area =
                     scroll_area.child(self.sidebar_drop_handlers(row, mount.path.clone(), cx));
             }
