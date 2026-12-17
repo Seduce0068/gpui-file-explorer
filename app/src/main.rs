@@ -461,7 +461,7 @@ impl Explorer {
         // readers of the legacy field see the effective value.
         let effective_theme = resolve_theme(settings.theme_choice, cx.window_appearance().into());
         settings.theme = effective_theme;
-        let palette = AppPalette::for_mode(effective_theme);
+        let palette = AppPalette::for_choice(settings.theme_choice, effective_theme);
         // Any active debug hook must never write to the real settings file.
         // In release `debug` is `DebugHooks::default()`, so this remains false
         // and normal persistence behaviour is preserved.

@@ -3,6 +3,7 @@
 //! `main.rs` (Issue #46).
 
 use crate::icons::FileKind;
+use crate::settings::ThemeChoice;
 use crate::strings::*;
 use gpui_kit::component::ThemeMode;
 
@@ -95,11 +96,113 @@ impl AppPalette {
         }
     }
 
+    /// Warm paper-toned light palette (Solarized/Sepia-inspired) tuned so
+    /// every foreground meets WCAG 2.1 AA (>= 4.5:1) against all surfaces.
+    pub(crate) const fn warm_light() -> Self {
+        Self {
+            base: 0xfbf6ec,
+            mantle: 0xf4ecdc,
+            surface: 0xe9dec8,
+            overlay: 0xdccdb3,
+            text: 0x262018,
+            subtext: 0x382f24,
+            muted: 0x453b2e,
+            dim: 0x4f4335,
+            blue: 0x0f4799,
+            green: 0x1b5719,
+            yellow: 0x6b4300,
+            red: 0x991b1b,
+            mauve: 0x5c2399,
+            teal: 0x08555c,
+            lavender: 0x323ea8,
+            focus: 0xefe5d0,
+        }
+    }
+
+    /// Calm Nordic slate-blue dark palette tuned so every foreground meets
+    /// WCAG 2.1 AA (>= 4.5:1) against all surfaces.
+    pub(crate) const fn nord() -> Self {
+        Self {
+            base: 0x242933,
+            mantle: 0x1e222a,
+            surface: 0x2e3440,
+            overlay: 0x3b4252,
+            text: 0xeceff4,
+            subtext: 0xd8dee9,
+            muted: 0xc5cddc,
+            dim: 0xb7c0d1,
+            blue: 0x88c0d0,
+            green: 0xa3be8c,
+            yellow: 0xebcb8b,
+            red: 0xf5a3ad,
+            mauve: 0xd4b0e0,
+            teal: 0x8fbcbb,
+            lavender: 0xa3bce8,
+            focus: 0x2a303c,
+        }
+    }
+
+    /// High-contrast light palette meeting WCAG 2.1 AAA (>= 7.0:1) on all surfaces.
+    pub(crate) const fn high_contrast_light() -> Self {
+        Self {
+            base: 0xffffff,
+            mantle: 0xf5f5f5,
+            surface: 0xeaeaea,
+            overlay: 0xdcdcdc,
+            text: 0x000000,
+            subtext: 0x141414,
+            muted: 0x242424,
+            dim: 0x2e2e2e,
+            blue: 0x002d80,
+            green: 0x004010,
+            yellow: 0x4d2e00,
+            red: 0x7a0014,
+            mauve: 0x3d007a,
+            teal: 0x003d42,
+            lavender: 0x181c7a,
+            focus: 0xe6f0ff,
+        }
+    }
+
+    /// High-contrast dark palette meeting WCAG 2.1 AAA (>= 7.0:1) on all surfaces.
+    pub(crate) const fn high_contrast_dark() -> Self {
+        Self {
+            base: 0x000000,
+            mantle: 0x0a0a0a,
+            surface: 0x181818,
+            overlay: 0x242424,
+            text: 0xffffff,
+            subtext: 0xf0f0f0,
+            muted: 0xe0e0e0,
+            dim: 0xd0d0d0,
+            blue: 0x80c4ff,
+            green: 0x7dff9b,
+            yellow: 0xffe478,
+            red: 0xff8fa3,
+            mauve: 0xd9a6ff,
+            teal: 0x70f5e8,
+            lavender: 0xa8b8ff,
+            focus: 0x142238,
+        }
+    }
+
     pub(crate) fn for_mode(mode: ThemeMode) -> Self {
         if mode.is_dark() {
             Self::dark()
         } else {
             Self::light()
+        }
+    }
+
+    pub(crate) fn for_choice(choice: ThemeChoice, resolved_mode: ThemeMode) -> Self {
+        match choice {
+            ThemeChoice::Dark => Self::dark(),
+            ThemeChoice::Light => Self::light(),
+            ThemeChoice::WarmLight => Self::warm_light(),
+            ThemeChoice::Nord => Self::nord(),
+            ThemeChoice::HighContrastLight => Self::high_contrast_light(),
+            ThemeChoice::HighContrastDark => Self::high_contrast_dark(),
+            ThemeChoice::System => Self::for_mode(resolved_mode),
         }
     }
 
@@ -791,8 +894,14 @@ mod tests {
     #[test]
     fn app_palettes_meet_wcag_aa_contrast_on_all_surfaces() {
         const WCAG_AA_NORMAL_TEXT: f64 = 4.5;
-        for (theme_name, palette) in [("dark", AppPalette::dark()), ("light", AppPalette::light())]
-        {
+        for (theme_name, palette) in [
+            ("dark", AppPalette::dark()),
+            ("light", AppPalette::light()),
+            ("warm_light", AppPalette::warm_light()),
+            ("nord", AppPalette::nord()),
+            ("high_contrast_light", AppPalette::high_contrast_light()),
+            ("high_contrast_dark", AppPalette::high_contrast_dark()),
+        ] {
             let backgrounds = [
                 ("base", palette.base),
                 ("mantle", palette.mantle),
@@ -812,12 +921,17 @@ mod tests {
                 ("teal", palette.teal),
                 ("lavender", palette.lavender),
             ];
+            let min_ratio = if theme_name.starts_with("high_contrast_") {
+                7.0
+            } else {
+                WCAG_AA_NORMAL_TEXT
+            };
             for (bg_name, bg) in backgrounds {
                 for (fg_name, fg) in foregrounds {
                     let ratio = wcag_contrast_ratio(fg, bg);
                     assert!(
-                        ratio >= WCAG_AA_NORMAL_TEXT,
-                        "{theme_name} palette {fg_name} (#{fg:06x}) on {bg_name} (#{bg:06x}) has contrast {ratio:.2}:1 (< {WCAG_AA_NORMAL_TEXT}:1)"
+                        ratio >= min_ratio,
+                        "{theme_name} palette {fg_name} (#{fg:06x}) on {bg_name} (#{bg:06x}) has contrast {ratio:.2}:1 (< {min_ratio}:1)"
                     );
                 }
             }

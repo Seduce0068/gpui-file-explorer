@@ -162,6 +162,10 @@ fn next_theme_choice_cycles_through_all_three_options() {
     let options = [
         (ThemeChoice::Dark, "dark"),
         (ThemeChoice::Light, "light"),
+        (ThemeChoice::WarmLight, "warm_light"),
+        (ThemeChoice::Nord, "nord"),
+        (ThemeChoice::HighContrastLight, "high_contrast_light"),
+        (ThemeChoice::HighContrastDark, "high_contrast_dark"),
         (ThemeChoice::System, "system"),
     ];
     for (index, (choice, persisted)) in options.iter().enumerate() {

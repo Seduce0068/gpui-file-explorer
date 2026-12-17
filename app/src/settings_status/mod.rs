@@ -10,7 +10,8 @@ use crate::strings::{
     STATUS_SAVED_SEARCH_SAVE_FAILED_PREFIX, STATUS_SETTINGS_DISCARDED, STATUS_SETTINGS_READ_ONLY,
     STATUS_SETTINGS_READ_ONLY_HINT, STATUS_SETTINGS_SAVE_CHANGED_ON_DISK,
     STATUS_SETTINGS_SAVE_FAILED, STATUS_SETTINGS_SAVE_LOCKED, STATUS_SETTINGS_SAVE_TOO_LARGE,
-    THEME_LABEL_DARK, THEME_LABEL_LIGHT, THEME_LABEL_SYSTEM,
+    THEME_LABEL_DARK, THEME_LABEL_HIGH_CONTRAST_DARK, THEME_LABEL_HIGH_CONTRAST_LIGHT,
+    THEME_LABEL_LIGHT, THEME_LABEL_NORD, THEME_LABEL_SYSTEM, THEME_LABEL_WARM_LIGHT,
 };
 
 /// Short status label for a theme preference. Both theme entry points (the
@@ -20,6 +21,10 @@ pub(crate) fn theme_choice_label(choice: ThemeChoice) -> &'static str {
     match choice {
         ThemeChoice::Light => THEME_LABEL_LIGHT,
         ThemeChoice::Dark => THEME_LABEL_DARK,
+        ThemeChoice::WarmLight => THEME_LABEL_WARM_LIGHT,
+        ThemeChoice::Nord => THEME_LABEL_NORD,
+        ThemeChoice::HighContrastLight => THEME_LABEL_HIGH_CONTRAST_LIGHT,
+        ThemeChoice::HighContrastDark => THEME_LABEL_HIGH_CONTRAST_DARK,
         ThemeChoice::System => THEME_LABEL_SYSTEM,
     }
 }
@@ -308,7 +313,7 @@ pub(crate) fn settings_theme_resync_needed(
     live_choice: ThemeChoice,
     disk: &Settings,
 ) -> bool {
-    live_palette != &AppPalette::for_mode(disk.theme)
+    live_palette != &AppPalette::for_choice(disk.theme_choice, disk.theme)
         || (live_choice == ThemeChoice::System) != (disk.theme_choice == ThemeChoice::System)
 }
 

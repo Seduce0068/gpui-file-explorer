@@ -1736,7 +1736,15 @@ fn settings_row_is_visible_tracks_the_search_filter() {
 fn settings_next_helpers_follow_the_option_lists() {
     // AX10: the row shortcuts must advance exactly one element through the
     // same value lists the radio sets render; a reordered list is a bug.
-    let theme_options = ["dark", "light", "system"];
+    let theme_options = [
+        "dark",
+        "light",
+        "warm_light",
+        "nord",
+        "high_contrast_light",
+        "high_contrast_dark",
+        "system",
+    ];
     for (index, value) in theme_options.iter().enumerate() {
         assert_eq!(
             settings_theme_next(value),
@@ -1757,7 +1765,14 @@ fn settings_next_value_helpers_cycle_and_wrap() {
     // These helpers keep the value resolution pure so the row shortcut can
     // return the existing SetTheme/SetView/ToggleHidden actions directly.
     assert_eq!(settings_theme_next("dark"), "light");
-    assert_eq!(settings_theme_next("light"), "system");
+    assert_eq!(settings_theme_next("light"), "warm_light");
+    assert_eq!(settings_theme_next("warm_light"), "nord");
+    assert_eq!(settings_theme_next("nord"), "high_contrast_light");
+    assert_eq!(
+        settings_theme_next("high_contrast_light"),
+        "high_contrast_dark"
+    );
+    assert_eq!(settings_theme_next("high_contrast_dark"), "system");
     assert_eq!(settings_theme_next("system"), "dark");
     assert_eq!(settings_theme_next(""), "dark");
     assert_eq!(settings_theme_next("unknown"), "dark");

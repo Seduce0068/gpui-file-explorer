@@ -231,6 +231,10 @@ pub enum ThemeChoice {
     Light,
     #[default]
     Dark,
+    WarmLight,
+    Nord,
+    HighContrastLight,
+    HighContrastDark,
     System,
 }
 
@@ -254,6 +258,10 @@ where
     Ok(match value.as_str() {
         "light" => ThemeChoice::Light,
         "dark" => ThemeChoice::Dark,
+        "warm_light" => ThemeChoice::WarmLight,
+        "nord" => ThemeChoice::Nord,
+        "high_contrast_light" => ThemeChoice::HighContrastLight,
+        "high_contrast_dark" => ThemeChoice::HighContrastDark,
         "system" => ThemeChoice::System,
         _ => default_theme_choice(),
     })
@@ -327,8 +335,10 @@ pub fn next_theme(current: ThemeMode) -> ThemeMode {
 /// (`cx.window_appearance().into()`), never a previously persisted theme.
 pub fn resolve_theme(choice: ThemeChoice, system: ThemeMode) -> ThemeMode {
     match choice {
-        ThemeChoice::Light => ThemeMode::Light,
-        ThemeChoice::Dark => ThemeMode::Dark,
+        ThemeChoice::Light | ThemeChoice::WarmLight | ThemeChoice::HighContrastLight => {
+            ThemeMode::Light
+        }
+        ThemeChoice::Dark | ThemeChoice::Nord | ThemeChoice::HighContrastDark => ThemeMode::Dark,
         ThemeChoice::System => system,
     }
 }
@@ -342,7 +352,11 @@ pub fn resolve_theme(choice: ThemeChoice, system: ThemeMode) -> ThemeMode {
 pub fn next_theme_choice(current: ThemeChoice) -> ThemeChoice {
     match current {
         ThemeChoice::Dark => ThemeChoice::Light,
-        ThemeChoice::Light => ThemeChoice::System,
+        ThemeChoice::Light => ThemeChoice::WarmLight,
+        ThemeChoice::WarmLight => ThemeChoice::Nord,
+        ThemeChoice::Nord => ThemeChoice::HighContrastLight,
+        ThemeChoice::HighContrastLight => ThemeChoice::HighContrastDark,
+        ThemeChoice::HighContrastDark => ThemeChoice::System,
         ThemeChoice::System => ThemeChoice::Dark,
     }
 }
