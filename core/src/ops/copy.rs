@@ -685,7 +685,7 @@ pub(super) fn verify_transfer_with_digests(
 ///
 /// Read-only and symlink-safe (never follows links). Standalone callers have
 /// no copy-time digest, so both sides are hashed and compared; [`copy_entry`]
-/// uses [`verify_transfer_with_digests`] to additionally detect a source that
+/// uses `verify_transfer_with_digests` to additionally detect a source that
 /// was rewritten during or after the copy.
 pub fn verify_transfer(
     src: &Path,
