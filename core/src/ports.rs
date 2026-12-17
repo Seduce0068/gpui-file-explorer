@@ -168,6 +168,13 @@ pub fn parse_file_uri_list(uris: &[String]) -> Vec<PathBuf> {
 
 /// 1 行の `file://` URI を検証してパスに変換する（不正なら `None`）。
 fn parse_file_uri(uri: &str) -> Option<PathBuf> {
+    let bytes = decode_file_uri_bytes(uri, cfg!(windows))?;
+    let path = PathBuf::from(decoded_path_bytes(bytes)?);
+    path.is_absolute().then_some(path)
+}
+
+/// `file://` URI をデコードし、必要に応じて Windows ドライブ表現（RFC 8089）を正規化する。
+fn decode_file_uri_bytes(uri: &str, windows_drive_syntax: bool) -> Option<Vec<u8>> {
     let line = uri.trim();
     if line.is_empty() || line.starts_with('#') {
         return None;
@@ -186,11 +193,29 @@ fn parse_file_uri(uri: &str) -> Option<PathBuf> {
     // `split_once('/')` が落とした先頭の '/' を戻し、絶対パスだけを通す。
     let encoded = format!("/{raw_path}");
     let bytes = percent_decode(encoded.as_bytes())?;
+    let bytes = normalize_decoded_uri_bytes(bytes, windows_drive_syntax);
     if bytes.is_empty() || bytes.contains(&0) {
         return None;
     }
-    let path = PathBuf::from(decoded_path_bytes(bytes)?);
-    path.is_absolute().then_some(path)
+    Some(bytes)
+}
+
+/// Windows の RFC 8089 `file:///C:/...` 形式から先頭の `/` を取り除く。
+///
+/// ドライブ相対パス（`/C:foo` のように `:` 直後に区切りがない形）は変換せず、
+/// 後段の `Path::is_absolute()` で拒否させる。Unix ではパスを変更しない。
+fn normalize_decoded_uri_bytes(bytes: Vec<u8>, windows_drive_syntax: bool) -> Vec<u8> {
+    if windows_drive_syntax
+        && bytes.len() >= 4
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && matches!(bytes[3], b'/' | b'\\')
+    {
+        bytes[1..].to_vec()
+    } else {
+        bytes
+    }
 }
 
 /// パーセントエスケープをバイト列へデコードする（不正な列は拒否）。
@@ -338,35 +363,34 @@ mod tests {
         // BE03: 有効行と不正行を交互に置く。全ての有効行が先頭にあると、
         // 最初の不正行で打ち切る（continue → break）実装でも緑になってしまう。
         // 不正行の後にも有効行が続くことで、最後まで走査することが検証できる。
-        let uris: Vec<String> = [
-            "file:///tmp/a.txt",                  // valid 1
-            "http://example.com/tmp/a.txt",       // invalid: foreign scheme
-            "FILE://localhost/tmp/b%20c.txt",     // valid 2
-            "file://remote-host/tmp/a.txt",       // invalid: foreign authority
-            "file:///tmp/%E3%81%82.txt",          // valid 3
-            "file:///tmp/%ZZ.txt",                // invalid: bad escape
-            "file:///tmp/d.txt",                  // valid 4
-            "file:///tmp/%00.txt",                // invalid: NUL
-            "/tmp/a.txt",                         // invalid: no scheme
-            "file:///tmp/e.txt",                  // valid 5
-            "file:///tmp/a\r\nfile:///tmp/b.txt", // invalid: embedded newline
-            "file://localhost/",                  // invalid: empty path
-            "file:///tmp/f.txt",                  // valid 6
-            "",                                   // invalid: blank line
-            "# comment",                          // invalid: comment
-            "file:///tmp/g.txt",                  // valid 7 (after invalid rows)
-        ]
-        .iter()
-        .map(ToString::to_string)
-        .collect();
+        let uri_root = if cfg!(windows) { "C:/tmp" } else { "tmp" };
+        let path_root = if cfg!(windows) { "C:/tmp" } else { "/tmp" };
+        let uris: Vec<String> = vec![
+            format!("file:///{uri_root}/a.txt"),              // valid 1
+            format!("http://example.com/{uri_root}/a.txt"),   // invalid: foreign scheme
+            format!("FILE://localhost/{uri_root}/b%20c.txt"), // valid 2
+            format!("file://remote-host/{uri_root}/a.txt"),   // invalid: foreign authority
+            format!("file:///{uri_root}/%E3%81%82.txt"),      // valid 3
+            format!("file:///{uri_root}/%ZZ.txt"),            // invalid: bad escape
+            format!("file:///{uri_root}/d.txt"),              // valid 4
+            format!("file:///{uri_root}/%00.txt"),            // invalid: NUL
+            format!("{path_root}/a.txt"),                     // invalid: no scheme
+            format!("file:///{uri_root}/e.txt"),              // valid 5
+            format!("file:///{uri_root}/a\r\nfile:///{uri_root}/b.txt"), // invalid: embedded newline
+            "file://localhost/".to_string(),                             // invalid: empty path
+            format!("file:///{uri_root}/f.txt"),                         // valid 6
+            String::new(),                                               // invalid: blank line
+            "# comment".to_string(),                                     // invalid: comment
+            format!("file:///{uri_root}/g.txt"), // valid 7 (after invalid rows)
+        ];
         let expected = vec![
-            PathBuf::from("/tmp/a.txt"),
-            PathBuf::from("/tmp/b c.txt"),
-            PathBuf::from("/tmp/あ.txt"),
-            PathBuf::from("/tmp/d.txt"),
-            PathBuf::from("/tmp/e.txt"),
-            PathBuf::from("/tmp/f.txt"),
-            PathBuf::from("/tmp/g.txt"),
+            PathBuf::from(format!("{path_root}/a.txt")),
+            PathBuf::from(format!("{path_root}/b c.txt")),
+            PathBuf::from(format!("{path_root}/あ.txt")),
+            PathBuf::from(format!("{path_root}/d.txt")),
+            PathBuf::from(format!("{path_root}/e.txt")),
+            PathBuf::from(format!("{path_root}/f.txt")),
+            PathBuf::from(format!("{path_root}/g.txt")),
         ];
         let parsed = parse_file_uri_list(&uris);
         // 件数と順序を明示的に固定する（長さだけ見ると並び替えを取りこぼす）。
@@ -376,15 +400,51 @@ mod tests {
 
     #[test]
     fn parse_file_uri_list_caps_the_number_of_entries() {
+        let uri_root = if cfg!(windows) { "C:/tmp" } else { "tmp" };
+        let path_root = if cfg!(windows) { "C:/tmp" } else { "/tmp" };
         let uris: Vec<String> = (0..MAX_CLIPBOARD_FILE_URIS + 16)
-            .map(|index| format!("file:///tmp/{index}"))
+            .map(|index| format!("file:///{uri_root}/{index}"))
             .collect();
         let parsed = parse_file_uri_list(&uris);
         assert_eq!(parsed.len(), MAX_CLIPBOARD_FILE_URIS);
-        assert_eq!(parsed[0], PathBuf::from("/tmp/0"));
+        assert_eq!(parsed[0], PathBuf::from(format!("{path_root}/0")));
         assert_eq!(
             parsed[MAX_CLIPBOARD_FILE_URIS - 1],
-            PathBuf::from(format!("/tmp/{}", MAX_CLIPBOARD_FILE_URIS - 1))
+            PathBuf::from(format!("{path_root}/{}", MAX_CLIPBOARD_FILE_URIS - 1))
+        );
+    }
+
+    #[test]
+    fn decode_file_uri_bytes_normalizes_windows_drive_uris_only_for_windows() {
+        assert_eq!(
+            decode_file_uri_bytes("file:///C:/Users/alice/report.txt", true),
+            Some(b"C:/Users/alice/report.txt".to_vec())
+        );
+        assert_eq!(
+            decode_file_uri_bytes("FILE://localhost/D:/dir/b%20c.txt", true),
+            Some(b"D:/dir/b c.txt".to_vec())
+        );
+        assert_eq!(
+            decode_file_uri_bytes("file:///C%3A/dir/c.txt", true),
+            Some(b"C:/dir/c.txt".to_vec())
+        );
+        assert_eq!(
+            decode_file_uri_bytes("file:///c:/", true),
+            Some(b"c:/".to_vec())
+        );
+        assert_eq!(
+            decode_file_uri_bytes("file:///C:%5Cdir%5Cfile.txt", true),
+            Some(b"C:\\dir\\file.txt".to_vec())
+        );
+        // Drive-relative URIs without a separator after ':' must not be stripped.
+        assert_eq!(
+            decode_file_uri_bytes("file:///C:relative.txt", true),
+            Some(b"/C:relative.txt".to_vec())
+        );
+        // Unix keeps the leading '/' intact even if a directory is literally named "C:".
+        assert_eq!(
+            decode_file_uri_bytes("file:///C:/Users/alice/report.txt", false),
+            Some(b"/C:/Users/alice/report.txt".to_vec())
         );
     }
 
