@@ -61,15 +61,19 @@ impl Entry {
         }
         let name_text = name.to_string_lossy().into_owned();
         let sort_key = name_text.to_lowercase();
-        // `symlink_metadata` does not follow symlinks; `metadata` does. We use
-        // the former for the symlink flag and the latter for dir-ness/size so
-        // symlinked directories stay enterable.
+        // `symlink_metadata` does not follow symlinks; only follow with
+        // `metadata` when the entry is actually a symlink so symlinked
+        // directories stay enterable while regular entries avoid a redundant
+        // `stat` syscall and TOCTOU window.
         let symlink_metadata = std::fs::symlink_metadata(&path).ok();
         let is_symlink = symlink_metadata
             .as_ref()
-            .map(|meta| meta.file_type().is_symlink())
-            .unwrap_or(false);
-        let metadata = std::fs::metadata(&path).ok();
+            .is_some_and(|meta| meta.file_type().is_symlink());
+        let metadata = if is_symlink {
+            std::fs::metadata(&path).ok()
+        } else {
+            symlink_metadata
+        };
         let is_dir = metadata.as_ref().map(|meta| meta.is_dir()).unwrap_or(false);
         let is_file = metadata.as_ref().is_some_and(|meta| meta.is_file());
         let size = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
@@ -158,7 +162,11 @@ pub fn entry_for_path(path: &Path) -> Option<Entry> {
     let sort_key = name_text.to_lowercase();
     let link_metadata = std::fs::symlink_metadata(path).ok()?;
     let is_symlink = link_metadata.file_type().is_symlink();
-    let metadata = std::fs::metadata(path).ok();
+    let metadata = if is_symlink {
+        std::fs::metadata(path).ok()
+    } else {
+        Some(link_metadata)
+    };
     let is_dir = metadata.as_ref().is_some_and(|meta| meta.is_dir());
     let is_file = metadata.as_ref().is_some_and(|meta| meta.is_file());
     let size = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
