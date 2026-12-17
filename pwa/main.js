@@ -45,6 +45,18 @@ const els = hasDom ? {
   // ソート関連（core wasm API の既定値に依存せず JS 側で並べ替える）。
   sortKey: document.getElementById('sort-key'),
   sortDir: document.getElementById('sort-dir'),
+  // 表示設定・詳細ネイティブ <dialog>（Modern Web Guidance 準拠）
+  openSettings: document.getElementById('open-settings'),
+  settingsDialog: document.getElementById('settings-dialog'),
+  themeSelect: document.getElementById('theme-select'),
+  compactMode: document.getElementById('compact-mode'),
+  settingsReset: document.getElementById('settings-reset'),
+  detailsDialog: document.getElementById('details-dialog'),
+  detailsName: document.getElementById('details-name'),
+  detailsPath: document.getElementById('details-path'),
+  detailsKind: document.getElementById('details-kind'),
+  detailsSize: document.getElementById('details-size'),
+  detailsModified: document.getElementById('details-modified'),
 } : {};
 
 const state = {
@@ -813,6 +825,172 @@ function moveSelection(delta) {
   moveFocusTo(Math.min(length - 1, Math.max(0, start + delta)), { fromKeyboard: true });
 }
 
+// --- 表示設定（テーマ・密度）とネイティブ <dialog> -----------------------
+
+const PWA_THEME_CHOICES = Object.freeze([
+  'system',
+  'light',
+  'dark',
+  'high-contrast-light',
+  'high-contrast-dark',
+]);
+const THEME_STORAGE_KEY = 'gfe.pwa.theme';
+const COMPACT_STORAGE_KEY = 'gfe.pwa.compact';
+
+function normalizeThemeChoice(value) {
+  if (typeof value !== 'string') return 'system';
+  const trimmed = value.trim().toLowerCase();
+  return PWA_THEME_CHOICES.includes(trimmed) ? trimmed : 'system';
+}
+
+function themeColorForChoice(choice, prefersDark = false) {
+  switch (normalizeThemeChoice(choice)) {
+    case 'light': return '#ffffff';
+    case 'dark': return '#161b22';
+    case 'high-contrast-light': return '#ffffff';
+    case 'high-contrast-dark': return '#000000';
+    case 'system':
+    default:
+      return prefersDark ? '#161b22' : '#1f6feb';
+  }
+}
+
+function loadStoredThemeChoice(storage) {
+  try {
+    if (!storage || typeof storage.getItem !== 'function') return 'system';
+    return normalizeThemeChoice(storage.getItem(THEME_STORAGE_KEY));
+  } catch {
+    return 'system';
+  }
+}
+
+function applyThemeChoice(choice, doc = (hasDom ? document : null), storage = null, prefersDark = false) {
+  const normalized = normalizeThemeChoice(choice);
+  if (doc && doc.documentElement) {
+    if (normalized === 'system') {
+      if (doc.documentElement.dataset) delete doc.documentElement.dataset.theme;
+      if (typeof doc.documentElement.removeAttribute === 'function') {
+        doc.documentElement.removeAttribute('data-theme');
+      }
+    } else if (doc.documentElement.dataset) {
+      doc.documentElement.dataset.theme = normalized;
+    } else if (typeof doc.documentElement.setAttribute === 'function') {
+      doc.documentElement.setAttribute('data-theme', normalized);
+    }
+  }
+  if (doc && typeof doc.querySelector === 'function') {
+    const meta = doc.querySelector('meta[name="theme-color"]');
+    if (meta && typeof meta.setAttribute === 'function') {
+      meta.setAttribute('content', themeColorForChoice(normalized, prefersDark));
+    }
+  }
+  if (storage && typeof storage.setItem === 'function') {
+    try {
+      storage.setItem(THEME_STORAGE_KEY, normalized);
+    } catch {
+      // プライベートブラウズ等でストレージ書込不可でもテーマ適用自体は継続する。
+    }
+  }
+  return normalized;
+}
+
+function loadStoredCompact(storage) {
+  try {
+    if (!storage || typeof storage.getItem !== 'function') return false;
+    return storage.getItem(COMPACT_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function applyDensity(compact, doc = (hasDom ? document : null), storage = null) {
+  const enabled = Boolean(compact);
+  if (doc && doc.documentElement) {
+    if (enabled) {
+      if (doc.documentElement.dataset) doc.documentElement.dataset.density = 'compact';
+      else if (typeof doc.documentElement.setAttribute === 'function') {
+        doc.documentElement.setAttribute('data-density', 'compact');
+      }
+    } else {
+      if (doc.documentElement.dataset) delete doc.documentElement.dataset.density;
+      if (typeof doc.documentElement.removeAttribute === 'function') {
+        doc.documentElement.removeAttribute('data-density');
+      }
+    }
+  }
+  if (storage && typeof storage.setItem === 'function') {
+    try {
+      storage.setItem(COMPACT_STORAGE_KEY, enabled ? '1' : '0');
+    } catch {
+      // ストレージ書込不可でも表示反映は継続する。
+    }
+  }
+  return enabled;
+}
+
+function openNativeDialog(dialog) {
+  if (!dialog) return false;
+  if (typeof dialog.showModal === 'function') {
+    if (!dialog.open) dialog.showModal();
+    return true;
+  }
+  if (typeof dialog.setAttribute === 'function') {
+    dialog.setAttribute('open', '');
+    return true;
+  }
+  return false;
+}
+
+function closeNativeDialog(dialog) {
+  if (!dialog) return false;
+  if (typeof dialog.close === 'function') {
+    if (dialog.open !== false) dialog.close();
+    return true;
+  }
+  if (typeof dialog.removeAttribute === 'function') {
+    dialog.removeAttribute('open');
+    return true;
+  }
+  return false;
+}
+
+function isDialogBackdropClick(dialog, event) {
+  if (!dialog || !event || event.target !== dialog) return false;
+  // キーボード由来の合成クリック（clientX === 0 && clientY === 0）はバックドロップとみなさない。
+  if (event.clientX === 0 && event.clientY === 0) return false;
+  if (typeof dialog.getBoundingClientRect !== 'function') return true;
+  const rect = dialog.getBoundingClientRect();
+  return (
+    event.clientX < rect.left ||
+    event.clientX > rect.right ||
+    event.clientY < rect.top ||
+    event.clientY > rect.bottom
+  );
+}
+
+function wireDialogBackdropClose(dialog) {
+  if (!dialog || typeof dialog.addEventListener !== 'function') return;
+  dialog.addEventListener('click', (event) => {
+    if (isDialogBackdropClick(dialog, event)) closeNativeDialog(dialog);
+  });
+}
+
+function populateDetailsDialog(entry, fields) {
+  if (!entry || !fields) return;
+  const kind = entry.isDir ? 'フォルダ' : (entry.kind ? `ファイル (${entry.kind})` : 'ファイル');
+  if (fields.name) fields.name.textContent = String(entry.name ?? '');
+  if (fields.path) fields.path.textContent = String(entry.path ?? '');
+  if (fields.kind) fields.kind.textContent = kind;
+  if (fields.size) {
+    fields.size.textContent = entry.isDir
+      ? '—'
+      : `${entry.size} B (${humanSize(entry.size)})`;
+  }
+  if (fields.modified) {
+    fields.modified.textContent = entry.modified ? String(entry.modified) : '—';
+  }
+}
+
 function showEntryMeta(entry) {
   if (!entry) return;
   const kind = entry.isDir ? 'フォルダ' : 'ファイル';
@@ -820,6 +998,16 @@ function showEntryMeta(entry) {
   setStatus(
     `詳細: ${entry.path} · size: ${entry.size} B (${humanSize(entry.size)}) · isDir: ${entry.isDir} · ${kind}`,
   );
+  if (typeof els !== 'undefined' && els && els.detailsDialog) {
+    populateDetailsDialog(entry, {
+      name: els.detailsName,
+      path: els.detailsPath,
+      kind: els.detailsKind,
+      size: els.detailsSize,
+      modified: els.detailsModified,
+    });
+    openNativeDialog(els.detailsDialog);
+  }
   // 長押し / 右クリック後の click が選択として誤処理されないようにする。
   state.suppressClickUntil = performance.now() + CLICK_SUPPRESS_MS;
 }
@@ -1537,6 +1725,66 @@ async function boot() {
   // 更新ライフサイクル（updatefound → 通知 → SKIP_WAITING → reload）もここで配線する。
   registerServiceWorker();
 
+  // 保存済みのテーマ・表示密度を復元し、表示設定 <dialog> を配線する。
+  const storage = (() => {
+    try { return window.localStorage; } catch { return null; }
+  })();
+  const darkMedia = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-color-scheme: dark)')
+    : null;
+  let activeTheme = applyThemeChoice(
+    loadStoredThemeChoice(storage),
+    document,
+    null,
+    Boolean(darkMedia && darkMedia.matches),
+  );
+  let activeCompact = applyDensity(loadStoredCompact(storage), document, null);
+  if (els.themeSelect) {
+    els.themeSelect.value = activeTheme;
+    els.themeSelect.addEventListener('change', () => {
+      activeTheme = applyThemeChoice(
+        els.themeSelect.value,
+        document,
+        storage,
+        Boolean(darkMedia && darkMedia.matches),
+      );
+      setStatus(`テーマを変更しました: ${activeTheme}`);
+    });
+  }
+  if (els.compactMode) {
+    els.compactMode.checked = activeCompact;
+    els.compactMode.addEventListener('change', () => {
+      activeCompact = applyDensity(els.compactMode.checked, document, storage);
+      setStatus(activeCompact ? 'コンパクト表示を有効にしました' : '標準表示に戻しました');
+    });
+  }
+  if (els.settingsReset) {
+    els.settingsReset.addEventListener('click', () => {
+      activeTheme = applyThemeChoice(
+        'system',
+        document,
+        storage,
+        Boolean(darkMedia && darkMedia.matches),
+      );
+      activeCompact = applyDensity(false, document, storage);
+      if (els.themeSelect) els.themeSelect.value = activeTheme;
+      if (els.compactMode) els.compactMode.checked = activeCompact;
+      setStatus('表示設定を既定に戻しました');
+    });
+  }
+  if (els.openSettings && els.settingsDialog) {
+    els.openSettings.addEventListener('click', () => openNativeDialog(els.settingsDialog));
+  }
+  wireDialogBackdropClose(els.settingsDialog);
+  wireDialogBackdropClose(els.detailsDialog);
+  if (darkMedia && typeof darkMedia.addEventListener === 'function') {
+    darkMedia.addEventListener('change', (ev) => {
+      if (activeTheme === 'system') {
+        applyThemeChoice('system', document, null, Boolean(ev.matches));
+      }
+    });
+  }
+
   els.search.addEventListener('input', () => {
     window.clearTimeout(state.debounce);
     // 新しい入力の時点で実行中リクエストを無効化する。デバウンス解除だけだと
@@ -1662,5 +1910,17 @@ if (typeof module !== 'undefined' && module.exports) {
     compareNatural,
     compareNames,
     sortEntries,
+    // Modern Web Guidance: テーマ・密度・ネイティブ <dialog> の pure helper
+    PWA_THEME_CHOICES,
+    normalizeThemeChoice,
+    themeColorForChoice,
+    loadStoredThemeChoice,
+    applyThemeChoice,
+    loadStoredCompact,
+    applyDensity,
+    openNativeDialog,
+    closeNativeDialog,
+    isDialogBackdropClick,
+    populateDetailsDialog,
   };
 }

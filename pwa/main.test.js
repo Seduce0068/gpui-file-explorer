@@ -2192,3 +2192,211 @@ test('Issue #48: index.html defines a strict same-origin CSP allowing wasm witho
   assert.ok(!csp.includes("'unsafe-inline'"), `CSP must not allow unsafe-inline: ${csp}`);
   assert.ok(!csp.includes("'unsafe-eval'"), `CSP must not allow unsafe-eval: ${csp}`);
 });
+
+
+// --- Modern Web Guidance: テーマ切替 / ネイティブ <dialog> / コンテナクエリ / WCAG ---
+const main = require('./main.js');
+
+test('PWA テーマ切替ヘルパーは未知の値を system に正規化し theme-color と storage を同期する', () => {
+  assert.deepEqual(main.PWA_THEME_CHOICES, [
+    'system',
+    'light',
+    'dark',
+    'high-contrast-light',
+    'high-contrast-dark',
+  ]);
+  assert.equal(main.normalizeThemeChoice('DARK'), 'dark');
+  assert.equal(main.normalizeThemeChoice(' high-contrast-light '), 'high-contrast-light');
+  assert.equal(main.normalizeThemeChoice('unknown-theme'), 'system');
+  assert.equal(main.normalizeThemeChoice(null), 'system');
+
+  const store = new Map();
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  let metaContent = '#1f6feb';
+  const doc = {
+    documentElement: {
+      dataset: {},
+      removeAttribute(attr) {
+        if (attr === 'data-theme') delete this.dataset.theme;
+      },
+    },
+    querySelector(sel) {
+      if (sel === 'meta[name="theme-color"]') {
+        return { setAttribute: (_k, v) => { metaContent = v; } };
+      }
+      return null;
+    },
+  };
+
+  assert.equal(main.applyThemeChoice('high-contrast-dark', doc, storage, false), 'high-contrast-dark');
+  assert.equal(doc.documentElement.dataset.theme, 'high-contrast-dark');
+  assert.equal(metaContent, '#000000');
+  assert.equal(main.loadStoredThemeChoice(storage), 'high-contrast-dark');
+
+  // system へ戻すと data-theme が消え、OS ダーク状態に応じて theme-color が追従する
+  assert.equal(main.applyThemeChoice('system', doc, storage, true), 'system');
+  assert.equal('theme' in doc.documentElement.dataset, false);
+  assert.equal(metaContent, '#161b22');
+
+  // storage が例外を投げても例外で落ちない
+  const brokenStorage = {
+    getItem() { throw new Error('denied'); },
+    setItem() { throw new Error('quota'); },
+  };
+  assert.equal(main.loadStoredThemeChoice(brokenStorage), 'system');
+  assert.equal(main.applyThemeChoice('light', doc, brokenStorage, false), 'light');
+  assert.equal(doc.documentElement.dataset.theme, 'light');
+});
+
+test('PWA コンパクト表示ヘルパーは data-density と storage を安全に同期する', () => {
+  const store = new Map();
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  const doc = {
+    documentElement: {
+      dataset: {},
+      removeAttribute(attr) {
+        if (attr === 'data-density') delete this.dataset.density;
+      },
+    },
+  };
+
+  assert.equal(main.loadStoredCompact(storage), false);
+  assert.equal(main.applyDensity(true, doc, storage), true);
+  assert.equal(doc.documentElement.dataset.density, 'compact');
+  assert.equal(main.loadStoredCompact(storage), true);
+
+  assert.equal(main.applyDensity(false, doc, storage), false);
+  assert.equal('density' in doc.documentElement.dataset, false);
+  assert.equal(main.loadStoredCompact(storage), false);
+});
+
+test('ネイティブ <dialog> の開閉と詳細描画は showModal/フォールバックと textContent 経由で安全に動作する', () => {
+  let modalOpened = false;
+  let modalClosed = false;
+  const dialog = {
+    open: false,
+    showModal() { this.open = true; modalOpened = true; },
+    close() { this.open = false; modalClosed = true; },
+  };
+  assert.equal(main.openNativeDialog(dialog), true);
+  assert.equal(modalOpened, true);
+  assert.equal(main.closeNativeDialog(dialog), true);
+  assert.equal(modalClosed, true);
+
+  // showModal 非対応環境は open 属性へフォールバックする
+  const attrs = new Map();
+  const fallbackDialog = {
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: (k) => attrs.delete(k),
+  };
+  assert.equal(main.openNativeDialog(fallbackDialog), true);
+  assert.equal(attrs.has('open'), true);
+  assert.equal(main.closeNativeDialog(fallbackDialog), true);
+
+  // バックドロップ判定: ボックス外クリックのみ true、内側パディングやキーボード合成クリックは false
+  const boxedDialog = {
+    getBoundingClientRect: () => ({ left: 100, right: 400, top: 80, bottom: 320 }),
+  };
+  assert.equal(main.isDialogBackdropClick(boxedDialog, { target: boxedDialog, clientX: 50, clientY: 150 }), true);
+  assert.equal(main.isDialogBackdropClick(boxedDialog, { target: boxedDialog, clientX: 200, clientY: 150 }), false);
+  assert.equal(main.isDialogBackdropClick(boxedDialog, { target: boxedDialog, clientX: 0, clientY: 0 }), false);
+  assert.equal(main.isDialogBackdropClick(boxedDialog, { target: {}, clientX: 50, clientY: 150 }), false);
+  assert.equal(attrs.has('open'), false);
+
+  const fields = {
+    name: { textContent: '' },
+    path: { textContent: '' },
+    kind: { textContent: '' },
+    size: { textContent: '' },
+    modified: { textContent: '' },
+  };
+  main.populateDetailsDialog(
+    {
+      name: '<img src=x onerror=alert(1)>',
+      path: '/tmp/<script>bad()</script>',
+      isDir: false,
+      kind: 'txt',
+      size: 2048,
+      modified: '2026-12-18 02:30',
+    },
+    fields,
+  );
+  assert.equal(fields.name.textContent, '<img src=x onerror=alert(1)>');
+  assert.equal(fields.path.textContent, '/tmp/<script>bad()</script>');
+  assert.equal(fields.kind.textContent, 'ファイル (txt)');
+  assert.match(fields.size.textContent, /^2048 B \(/);
+  assert.equal(fields.modified.textContent, '2026-12-18 02:30');
+});
+
+test('Modern Web Guidance: HTML/CSS はネイティブ <dialog>・コンテナクエリ・モーション軽減・厳格CSP・WCAG コントラストを満たす', () => {
+  const html = readPwaFile('index.html');
+  assert.match(html, /<dialog\s+id="settings-dialog"/);
+  assert.match(html, /<dialog\s+id="details-dialog"/);
+  assert.match(html, /<select\s+id="theme-select"/);
+  for (const choice of main.PWA_THEME_CHOICES) {
+    assert.ok(html.includes(`value="${choice}"`), `index.html must offer theme option ${choice}`);
+  }
+  // 厳格 CSP との整合性: インライン style / イベントハンドラ属性を持たないこと
+  assert.doesNotMatch(html, /\sstyle\s*=/i, 'index.html must not contain inline style attributes');
+  assert.doesNotMatch(html, /\son[a-z]+\s*=/i, 'index.html must not contain inline event handlers');
+
+  const css = readPwaFile('style.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(css, /container-type\s*:\s*inline-size/, 'style.css must define a container query root');
+  assert.match(css, /@container\s+main\s*\(/, 'style.css must use @container queries');
+  assert.match(css, /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/, 'style.css must honour prefers-reduced-motion');
+  assert.match(css, /@media\s*\(\s*prefers-contrast\s*:\s*more\s*\)/, 'style.css must honour prefers-contrast: more');
+  assert.match(css, /\.gfe-dialog::backdrop\b/, 'style.css must style native dialog backdrop');
+
+  // 全 4 明示テーマの CSS 変数から WCAG 2.1 コントラスト比を自動検証する
+  const hexToLum = (hex) => {
+    const clean = hex.replace('#', '');
+    const channels = [0, 2, 4].map((i) => {
+      const s = parseInt(clean.slice(i, i + 2), 16) / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  };
+  const contrast = (a, b) => {
+    const la = hexToLum(a);
+    const lb = hexToLum(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  const parseThemeVars = (themeName) => {
+    const re = new RegExp(`:root\\[data-theme="${themeName}"\\]\\s*\\{([\\s\\S]*?)\\}`);
+    const m = css.match(re);
+    assert.ok(m, `style.css must define :root[data-theme="${themeName}"]`);
+    const vars = {};
+    for (const [, k, v] of m[1].matchAll(/(--[a-z-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;/g)) {
+      vars[k] = v;
+    }
+    return vars;
+  };
+
+  for (const theme of ['light', 'dark', 'high-contrast-light', 'high-contrast-dark']) {
+    const v = parseThemeVars(theme);
+    const isHc = theme.startsWith('high-contrast');
+    const textMin = isHc ? 7.0 : 4.5;
+    assert.ok(
+      contrast(v['--text'], v['--surface']) >= textMin,
+      `${theme}: --text on --surface must meet ${textMin}:1`,
+    );
+    assert.ok(
+      contrast(v['--muted'], v['--surface']) >= (isHc ? 7.0 : 4.5),
+      `${theme}: --muted on --surface must meet WCAG contrast`,
+    );
+    assert.ok(
+      contrast(v['--error'], v['--surface']) >= (isHc ? 7.0 : 4.5),
+      `${theme}: --error on --surface must meet WCAG contrast`,
+    );
+    assert.ok(
+      contrast(v['--accent-text'], v['--accent']) >= (isHc ? 7.0 : 4.5),
+      `${theme}: --accent-text on --accent must meet WCAG contrast`,
+    );
+  }
+});

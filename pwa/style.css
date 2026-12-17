@@ -5,28 +5,119 @@
   --bg: #f6f8fa;
   --surface: #ffffff;
   --text: #1f2328;
-  --muted: #656d76;
+  --muted: #57606a;
   --border: #d0d7de;
   --accent: #1f6feb;
   --accent-text: #ffffff;
   --dir: #8250df;
   /* エラーメッセージ: light 面 (#ffffff) で WCAG AA 4.5:1 以上。 */
   --error: #cf222e;
+  --row-pad-block: 0.6rem;
+  --row-pad-inline: 0.75rem;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme]),
+  :root[data-theme="system"] {
     --bg: #0d1117;
     --surface: #161b22;
     --text: #e6edf3;
     --muted: #8b949e;
     --border: #30363d;
-    --accent: #388bfd;
-    --accent-text: #ffffff;
+    --accent: #58a6ff;
+    --accent-text: #0d1117;
     --dir: #bc8cff;
     /* #cf222e は dark 面 (#161b22) で 3.23:1 しか出ないため高コントラスト色へ。 */
     --error: #ff7b72;
   }
+}
+
+@media (prefers-contrast: more) {
+  :root:not([data-theme]),
+  :root[data-theme="system"] {
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --text: #000000;
+    --muted: #3d444d;
+    --border: #1f2328;
+    --accent: #0349b4;
+    --accent-text: #ffffff;
+    --dir: #512598;
+    --error: #a40e26;
+  }
+}
+
+@media (prefers-color-scheme: dark) and (prefers-contrast: more) {
+  :root:not([data-theme]),
+  :root[data-theme="system"] {
+    --bg: #000000;
+    --surface: #0a0c10;
+    --text: #ffffff;
+    --muted: #d0d7de;
+    --border: #f0f6fc;
+    --accent: #79c0ff;
+    --accent-text: #000000;
+    --dir: #e2c5ff;
+    --error: #ff9492;
+  }
+}
+
+/* 明示的なテーマ切替（data-theme） */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f8fa;
+  --surface: #ffffff;
+  --text: #1f2328;
+  --muted: #57606a;
+  --border: #d0d7de;
+  --accent: #1f6feb;
+  --accent-text: #ffffff;
+  --dir: #8250df;
+  --error: #cf222e;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d1117;
+  --surface: #161b22;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --border: #30363d;
+  --accent: #58a6ff;
+  --accent-text: #0d1117;
+  --dir: #bc8cff;
+  --error: #ff7b72;
+}
+
+:root[data-theme="high-contrast-light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --text: #000000;
+  --muted: #3d444d;
+  --border: #1f2328;
+  --accent: #0349b4;
+  --accent-text: #ffffff;
+  --dir: #512598;
+  --error: #a40e26;
+}
+
+:root[data-theme="high-contrast-dark"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --surface: #0a0c10;
+  --text: #ffffff;
+  --muted: #d0d7de;
+  --border: #f0f6fc;
+  --accent: #79c0ff;
+  --accent-text: #000000;
+  --dir: #e2c5ff;
+  --error: #ff9492;
+}
+
+:root[data-density="compact"] {
+  --row-pad-block: 0.35rem;
+  --row-pad-inline: 0.6rem;
 }
 
 * {
@@ -60,13 +151,23 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
+.app-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  max-width: 60rem;
+  margin: 0 auto;
+}
+
 .app-header h1 {
   margin: 0;
   font-size: 1.25rem;
 }
 
 .status {
-  margin: 0.25rem 0 0;
+  max-width: 60rem;
+  margin: 0.25rem auto 0;
   color: var(--muted);
   font-size: 0.875rem;
 }
@@ -76,6 +177,8 @@ body {
 }
 
 .app-main {
+  container-type: inline-size;
+  container-name: main;
   max-width: 60rem;
   margin: 0 auto;
   padding: 1rem 1rem calc(env(safe-area-inset-bottom, 0px) + 1rem);
@@ -86,6 +189,10 @@ body {
   flex-wrap: wrap;
   gap: 0.5rem;
   align-items: flex-end;
+}
+
+.controls + .controls {
+  margin-top: 0.5rem;
 }
 
 .search-field {
@@ -102,6 +209,7 @@ body {
 
 #search {
   width: 100%;
+  min-height: 44px;
   padding: 0.6rem 0.75rem;
   color: var(--text);
   background: var(--surface);
@@ -111,19 +219,33 @@ body {
 }
 
 #search:focus-visible,
-button:focus-visible {
+button:focus-visible,
+select:focus-visible,
+input[type="checkbox"]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
 button {
+  min-height: 44px;
   padding: 0.6rem 0.9rem;
   color: var(--accent-text);
   background: var(--accent);
-  border: 0;
+  border: 1px solid transparent;
   border-radius: 0.5rem;
   font: inherit;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.secondary-btn {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+.secondary-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
 }
 
 button:disabled {
@@ -163,7 +285,8 @@ button:disabled {
 }
 
 #sort-key,
-#sort-dir {
+#sort-dir,
+#theme-select {
   width: 100%;
   min-height: 44px;
   padding: 0.5rem 0.6rem;
@@ -172,12 +295,6 @@ button:disabled {
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   font: inherit;
-}
-
-#sort-key:focus-visible,
-#sort-dir:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 .mode-note {
@@ -216,7 +333,7 @@ button:disabled {
   display: flex;
   gap: 0.75rem;
   align-items: center;
-  padding: 0.6rem 0.75rem;
+  padding: var(--row-pad-block) var(--row-pad-inline);
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   content-visibility: auto;
@@ -249,7 +366,7 @@ button:disabled {
   scroll-margin-block: 4px;
 }
 
-/* BE18: ポインタ操作时にカーソル行へ視覚フィードバックを返す。
+/* BE18: ポインタ操作時にカーソル行へ視覚フィードバックを返す。
    選択行は aria-selected 側の色を優先するため対象外にする。 */
 .entry-list li[role="option"]:not([aria-selected="true"]):hover {
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
@@ -306,7 +423,113 @@ button:disabled {
   flex: 0 0 auto;
 }
 
-.empty button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+/* ネイティブ <dialog> スタイル */
+.gfe-dialog {
+  width: min(28rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+
+.gfe-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.dialog-header h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.125rem;
+}
+
+.dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.dialog-label {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.dialog-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.dialog-toggle input[type="checkbox"] {
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--accent);
+}
+
+.details-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.45rem 0.85rem;
+  margin: 0;
+}
+
+.details-list dt {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.details-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1.15rem;
+}
+
+/* コンテナクエリによるレスポンシブ最適化 */
+@container main (max-width: 34rem) {
+  .sort-field {
+    flex: 1 1 calc(50% - 0.25rem);
+  }
+
+  .entry-list li {
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+  }
+
+  .entry-meta {
+    width: 100%;
+    padding-inline-start: 1.5rem;
+  }
+}
+
+@container main (min-width: 48rem) {
+  .controls {
+    gap: 0.75rem;
+  }
+}
+
+/* モーション軽減設定（prefers-reduced-motion） */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
