@@ -615,18 +615,21 @@ fn extension_icon_names(extension: &str) -> Option<&'static [&'static str]> {
         .map(|(_, names)| *names)
 }
 
-/// Build the alternative names to try for a given primary icon name.
+/// Strip a trailing `.svg`, `.png`, or `.xpm` suffix from a relative `.desktop`
+/// `Icon=` value (checking UTF-8 char boundaries) before querying icon themes.
 fn strip_icon_extension(icon: &str) -> &str {
     for suffix in [".svg", ".png", ".xpm"] {
-        if icon.len() > suffix.len()
-            && icon[icon.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-        {
-            return &icon[..icon.len() - suffix.len()];
+        if icon.len() > suffix.len() {
+            let split = icon.len() - suffix.len();
+            if icon.is_char_boundary(split) && icon[split..].eq_ignore_ascii_case(suffix) {
+                return &icon[..split];
+            }
         }
     }
     icon
 }
 
+/// Build the alternative names to try for a given primary icon name.
 fn icon_name_variants(name: &str) -> Vec<String> {
     let mut variants = vec![name.to_string()];
     let mut push = |candidate: &str| {

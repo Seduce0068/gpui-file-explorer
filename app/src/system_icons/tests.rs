@@ -1061,4 +1061,8 @@ fn default_app_icon_strips_extension_for_themes_and_rejects_traversal() {
     assert_eq!(resolver.icon_path_for_app_icon("../firefox", 48), None);
     assert_eq!(resolver.icon_path_for_app_icon("sub/firefox", 48), None);
     assert_eq!(resolver.icon_path_for_app_icon("sub\\firefox", 48), None);
+
+    // Non-ASCII icon names must never panic on UTF-8 char-boundary checks.
+    assert_eq!(resolver.icon_path_for_app_icon("メモ", 48), None);
+    assert_eq!(resolver.icon_path_for_app_icon("メモ.png", 48), None);
 }
