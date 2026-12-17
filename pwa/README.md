@@ -92,7 +92,7 @@ precache は 1 ファイルでも失敗したら install を失敗させ、旧 S
 シェル更新は次の手順で行う。
 
 1. 静的シェルを変更したら `sw.js` の `CACHE_NAME` をインクリメントする
-   （現在 `gfe-viewer-v2`）。SW のバイト列が変わるため `updatefound` が発火する。
+   （現在 `gfe-viewer-v3`）。SW のバイト列が変わるため `updatefound` が発火する。
 2. 更新された SW が `installed` になると、`main.js` が `#sw-update`（専用の
    aria-live ノード）に
    更新通知を出し、「新しい版を読み込む」ボタンを表示する。

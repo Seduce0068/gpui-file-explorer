@@ -25,7 +25,16 @@
   </head>
   <body>
     <header class="app-header">
-      <h1>GFE Viewer</h1>
+      <div class="app-header-top">
+        <h1>GFE Viewer</h1>
+        <button
+          id="open-settings"
+          type="button"
+          class="secondary-btn"
+          aria-haspopup="dialog"
+          aria-controls="settings-dialog"
+        >表示設定</button>
+      </div>
       <p id="status" class="status" role="status" aria-live="polite">初期化中…</p>
       <!-- BI03: 更新通知は #status と別の aria-live ノードへ書く。
            通常通知が更新通知を永久に上書きできなくなるのを防ぐ（BH02）。 -->
@@ -105,6 +114,59 @@
         ></ul>
       </section>
     </main>
+
+    <!-- ネイティブ <dialog> による表示設定（ライト/ダーク/ハイコントラスト/密度） -->
+    <dialog id="settings-dialog" class="gfe-dialog" aria-labelledby="settings-dialog-title">
+      <div class="dialog-header">
+        <h2 id="settings-dialog-title">表示設定</h2>
+      </div>
+      <div class="dialog-body">
+        <label class="dialog-field">
+          <span class="dialog-label">配色テーマ</span>
+          <select id="theme-select">
+            <option value="system">システムに合わせる</option>
+            <option value="light">ライト</option>
+            <option value="dark">ダーク</option>
+            <option value="high-contrast-light">ハイコントラスト（ライト）</option>
+            <option value="high-contrast-dark">ハイコントラスト（ダーク）</option>
+          </select>
+        </label>
+        <label class="dialog-toggle">
+          <input id="compact-mode" type="checkbox" />
+          <span>コンパクト表示（行の余白を縮小）</span>
+        </label>
+      </div>
+      <div class="dialog-footer">
+        <button id="settings-reset" type="button" class="secondary-btn">既定に戻す</button>
+        <form method="dialog">
+          <button id="settings-close" value="close">閉じる</button>
+        </form>
+      </div>
+    </dialog>
+
+    <!-- ネイティブ <dialog> による項目詳細モーダル（textContent のみで安全に描画） -->
+    <dialog id="details-dialog" class="gfe-dialog" aria-labelledby="details-dialog-title">
+      <div class="dialog-header">
+        <h2 id="details-dialog-title">項目の詳細</h2>
+      </div>
+      <dl class="details-list">
+        <dt>名前</dt>
+        <dd id="details-name"></dd>
+        <dt>パス</dt>
+        <dd id="details-path"></dd>
+        <dt>種類</dt>
+        <dd id="details-kind"></dd>
+        <dt>サイズ</dt>
+        <dd id="details-size"></dd>
+        <dt>更新日時</dt>
+        <dd id="details-modified"></dd>
+      </dl>
+      <div class="dialog-footer">
+        <form method="dialog">
+          <button id="details-close" value="close">閉じる</button>
+        </form>
+      </div>
+    </dialog>
 
     <script type="module" src="./main.js"></script>
   </body>
