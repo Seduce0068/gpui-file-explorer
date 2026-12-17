@@ -823,3 +823,85 @@ fn rollback_is_called_by_all_seven_preview_then_write_paths() {
         None,
     );
 }
+
+#[test]
+fn reset_defaults_guards_read_only_previews_reverts_on_cancel_and_restores_sort_on_save() {
+    let settings_source = include_str!("../settings_controller.rs");
+    let ui_mod_source = include_str!("../settings_ui/mod.rs");
+
+    let reset_arm = source_region(
+        settings_source,
+        "            SettingsUiAction::ResetDefaults => {",
+        "            SettingsUiAction::Cancel => {",
+    );
+    let ro_pos = reset_arm
+        .find("self.settings.ui_is_read_only()")
+        .expect("ResetDefaults must guard read-only sessions");
+    let apply_pos = reset_arm
+        .find("state.apply_display_defaults()")
+        .expect("ResetDefaults must delegate field resets to apply_display_defaults");
+    assert!(
+        ro_pos < apply_pos,
+        "read-only guard must run before mutating state"
+    );
+    assert!(
+        reset_arm.contains("self.status.clear()"),
+        "ResetDefaults must clear stale status when state.error was cleared"
+    );
+    assert!(
+        reset_arm.contains("self.preview_theme_choice(defaults.theme_choice, cx)"),
+        "ResetDefaults must live-preview the default theme"
+    );
+    assert!(
+        reset_arm.contains("set_prefer_default_app_icons(defaults.use_default_app_icons)"),
+        "ResetDefaults must live-preview the default app-icon preference"
+    );
+
+    let cancel_arm = source_region(
+        settings_source,
+        "            SettingsUiAction::Cancel => {",
+        "            SettingsUiAction::Save => {",
+    );
+    assert!(
+        cancel_arm.contains("self.apply_theme_choice(persisted, cx)"),
+        "Cancel must revert any theme live preview including ResetDefaults"
+    );
+    assert!(
+        cancel_arm.contains("set_prefer_default_app_icons(self.settings.use_default_app_icons)"),
+        "Cancel must revert the default-app-icon live preview"
+    );
+
+    let save_arm = source_region(
+        settings_source,
+        "            SettingsUiAction::Save => {",
+        "                // Persist before refreshing the list",
+    );
+    assert!(
+        save_arm.contains("resolved_sort_spec_for_save("),
+        "Save must route sort persistence through resolved_sort_spec_for_save"
+    );
+
+    let apply_fn = source_region(
+        ui_mod_source,
+        "    pub fn apply_display_defaults(&mut self) -> DisplayDefaults {",
+        "/// Decide what `Enter` should do in the settings dialog.",
+    );
+    for required in [
+        "DisplayDefaults::shipped()",
+        "self.set_theme_choice(defaults.theme_str)",
+        "self.set_view_choice(defaults.view_str)",
+        "self.set_sort_choice(defaults.sort_str)",
+        "self.set_show_hidden(defaults.show_hidden)",
+        "self.set_show_thumbnails(defaults.show_thumbnails)",
+        "self.set_use_default_app_icons(defaults.use_default_app_icons)",
+        "self.column_prefs = defaults.column_prefs.clone()",
+        "self.reset_sort_spec = true",
+        "self.error = None",
+        "self.dirty = true",
+    ] {
+        assert!(
+            apply_fn.contains(required),
+            "apply_display_defaults must execute `{required}`"
+        );
+    }
+}

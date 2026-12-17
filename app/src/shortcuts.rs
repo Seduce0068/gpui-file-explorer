@@ -141,6 +141,7 @@ impl Explorer {
                                 view: &state.view_choice,
                                 hidden: state.show_hidden,
                                 thumbnails: state.show_thumbnails,
+                                default_app_icons: state.use_default_app_icons,
                             };
                             settings_row_shortcut(state.tab, key, values)
                         })

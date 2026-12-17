@@ -243,6 +243,27 @@ impl SettingsUiHost for Explorer {
                     cx.notify();
                 }
             }
+            SettingsUiAction::ResetDefaults => {
+                if self.settings.ui_is_read_only() {
+                    return;
+                }
+                let reset = if let Some(state) = self.settings_ui_mut() {
+                    let had_error = state.error.is_some();
+                    let defaults = state.apply_display_defaults();
+                    Some((defaults, had_error))
+                } else {
+                    None
+                };
+                if let Some((defaults, had_error)) = reset {
+                    if had_error {
+                        self.status.clear();
+                    }
+                    self.preview_theme_choice(defaults.theme_choice, cx);
+                    self.system_icon_resolver
+                        .set_prefer_default_app_icons(defaults.use_default_app_icons);
+                    cx.notify();
+                }
+            }
             SettingsUiAction::Cancel => {
                 let persisted = self.settings.theme_choice;
                 let persisted_str = match persisted {
@@ -282,6 +303,7 @@ impl SettingsUiHost for Explorer {
                     show_hidden,
                     show_thumbnails,
                     use_default_app_icons,
+                    reset_sort_spec,
                 ) = {
                     let Some(state) = self.settings_ui() else {
                         return;
@@ -296,6 +318,7 @@ impl SettingsUiHost for Explorer {
                         state.show_hidden,
                         state.show_thumbnails,
                         state.use_default_app_icons,
+                        state.reset_sort_spec,
                     )
                 };
 
@@ -392,10 +415,11 @@ impl SettingsUiHost for Explorer {
                     "modified" => SortKey::Modified,
                     _ => SortKey::Name,
                 };
-                // The form only edits the key. Keep the persisted direction
-                // (and `dirs_first`) untouched instead of deriving a default
-                // from the chosen key.
-                self.settings.sort.key = sort_key;
+                self.settings.sort = crate::settings_ui::resolved_sort_spec_for_save(
+                    self.settings.sort,
+                    sort_key,
+                    reset_sort_spec,
+                );
                 // Re-run the persisted-value validation before writing: the UI
                 // only emits known keys and valid widths, but a defensive pass
                 // keeps the on-disk file canonical even for future callers.
