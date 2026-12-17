@@ -48,7 +48,7 @@ impl Explorer {
         move |menu, _window, menu_cx| {
             let (batch_paths, can_open_tab) = weak
                 .update(menu_cx, |this, _cx| {
-                    (this.batch_paths_for_row(&path), this.tabs.can_open_tab())
+                    (this.batch_paths_for_row(&path), this.can_open_tab())
                 })
                 .unwrap_or_else(|_| (vec![path.clone()], false));
             let batch_count = batch_paths.len();

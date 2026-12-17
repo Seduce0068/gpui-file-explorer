@@ -451,6 +451,7 @@ impl Explorer {
                     } else {
                         div()
                             .id("hidden-counter")
+                            .aria_label(format!("隠し {hidden_count} 件を表示"))
                             .text_color(rgb(p.subtext))
                             .cursor_pointer()
                             .hover(|style| style.text_color(rgb(p.text)))
@@ -634,7 +635,7 @@ impl Explorer {
                 .text_color(rgb(p.subtext))
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(p.surface)))
-                .tooltip(|window, cx| Tooltip::new("新しいタブ (Ctrl+T)").build(window, cx))
+                .tooltip(|window, cx| Tooltip::new(TAB_MENU_NEW_TAB).build(window, cx))
                 .child("+")
                 .on_click(cx.listener(|this, _event, window, cx| {
                     this.focus_handle.focus(window, cx);

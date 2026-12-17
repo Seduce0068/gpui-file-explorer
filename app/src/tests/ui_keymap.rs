@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use super::{source_region, unique_source_marker};
+use super::{source_region, unique_source_marker, without_comments};
 use crate::model::Entry;
 // Explicit imports only: the crate-root `use gpui_kit::*` would shadow the
 // built-in `#[test]` attribute if pulled in via `use crate::*`.
@@ -970,38 +970,48 @@ fn sidebar_and_breadcrumb_wire_middle_click_new_tab_and_active_accent() {
 #[test]
 fn list_grid_focus_zero_shift_dir_new_tab_menu_and_hidden_counter() {
     let list_view = include_str!("../list_view.rs");
-    let entry_menu = source_region(
+    let entry_menu = without_comments(source_region(
         list_view,
         "    pub(super) fn entry_menu(",
         "    pub(super) fn sort_header_cell(",
+    ));
+    assert!(
+        entry_menu.contains("this.can_open_tab()")
+            && !entry_menu.contains("this.tabs.can_open_tab()"),
+        "entry_menu must check Explorer::can_open_tab() (Directory view + tab capacity)"
+    );
+    let dir_new_tab_branch = source_region(
+        &entry_menu,
+        "if is_dir {\n                let new_tab_weak",
+        "menu = menu\n                .item(\n                    PopupMenuItem::new(\"ファイルマネージャで表示\")",
     );
     assert!(
-        entry_menu.contains("this.tabs.can_open_tab()"),
-        "entry_menu must check tab capacity live for the Open in New Tab item"
-    );
-    assert!(
-        entry_menu.contains("PopupMenuItem::new(\"新しいタブで開く\")")
-            && entry_menu.contains(".disabled(!can_open_tab)")
-            && entry_menu.contains("this.new_tab_at(target, cx)"),
-        "directory entry_menu must expose 新しいタブで開く wired to new_tab_at"
+        dir_new_tab_branch.contains("PopupMenuItem::new(\"新しいタブで開く\")")
+            && dir_new_tab_branch.contains(".disabled(!can_open_tab)")
+            && dir_new_tab_branch.contains("this.new_tab_at(target, cx)"),
+        "folder-only if is_dir branch must expose 新しいタブで開く wired to new_tab_at"
     );
 
-    let sort_cell = source_region(
+    let sort_cell = without_comments(source_region(
         list_view,
         "    pub(super) fn sort_header_cell(",
         "    pub(super) fn sort_header(",
-    );
+    ));
     assert!(
         sort_cell.contains(".when(active, |cell| cell.font_weight(FontWeight::SEMIBOLD))"),
         "active sort header column must use semibold weight"
     );
 
-    let list_row = source_region(
+    let list_row = without_comments(source_region(
         list_view,
         "    pub(super) fn list_row(",
         "    pub(super) fn grid_cell(",
-    );
-    let grid_cell = source_region(list_view, "    pub(super) fn grid_cell(", "\n}\n");
+    ));
+    let grid_cell = without_comments(source_region(
+        list_view,
+        "    pub(super) fn grid_cell(",
+        "\n}\n",
+    ));
     for (name, body) in [("list_row", list_row), ("grid_cell", grid_cell)] {
         assert!(
             body.contains(".border_l_2()"),
@@ -1015,24 +1025,45 @@ fn list_grid_focus_zero_shift_dir_new_tab_menu_and_hidden_counter() {
     }
 
     let bars = include_str!("../bars.rs");
-    let status_bar = source_region(
+    let status_bar = without_comments(source_region(
         bars,
         "    pub(super) fn status_bar(",
-        "    /// Horizontal tab bar",
+        "    pub(super) fn tab_bar(",
+    ));
+    let hidden_slot = source_region(
+        &status_bar,
+        "&& hidden_count > 0\n                    && !self.settings.show_hidden",
+        "if !visible_slots.contains(&SecondarySlot::UndoCount)",
+    );
+    let trash_hidden = source_region(
+        hidden_slot,
+        "if self.view == ViewSource::Trash {",
+        "} else {",
     );
     assert!(
-        status_bar.contains(".id(\"hidden-counter\")")
-            && status_bar.contains("this.toggle_hidden(cx)")
-            && status_bar.contains("if self.view == ViewSource::Trash"),
-        "status bar hidden counter must toggle hidden files outside Trash"
+        !trash_hidden.contains("hidden-counter") && !trash_hidden.contains("toggle_hidden"),
+        "Trash hidden counter must remain non-clickable"
     );
-    let tab_bar = source_region(
+    let dir_hidden = source_region(
+        hidden_slot,
+        "} else {\n                        div()\n                            .id(\"hidden-counter\")",
+        "                } else {",
+    );
+    assert!(
+        dir_hidden.contains(".aria_label(")
+            && dir_hidden.contains("Tooltip::new(")
+            && dir_hidden.contains("this.focus_handle.focus(window, cx)")
+            && dir_hidden.contains("this.toggle_hidden(cx)"),
+        "Directory hidden counter must expose aria_label, tooltip, focus restoration, and toggle_hidden"
+    );
+
+    let tab_bar = without_comments(source_region(
         bars,
         "    pub(super) fn tab_bar(",
         "    pub(super) fn toolbar(",
-    );
+    ));
     assert!(
-        tab_bar.contains("Tooltip::new(\"新しいタブ (Ctrl+T)\")"),
-        "tab-new button must expose a shortcut tooltip"
+        tab_bar.contains("Tooltip::new(TAB_MENU_NEW_TAB)"),
+        "tab-new button must reuse TAB_MENU_NEW_TAB for its shortcut tooltip"
     );
 }
