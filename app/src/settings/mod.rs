@@ -238,6 +238,35 @@ pub enum ThemeChoice {
     System,
 }
 
+impl ThemeChoice {
+    /// Persisted snake_case key shared by settings JSON and the settings UI.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::WarmLight => "warm_light",
+            Self::Nord => "nord",
+            Self::HighContrastLight => "high_contrast_light",
+            Self::HighContrastDark => "high_contrast_dark",
+            Self::System => "system",
+        }
+    }
+
+    /// Parse a persisted snake_case theme key into a [`ThemeChoice`].
+    pub fn parse_str(value: &str) -> Option<Self> {
+        match value {
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            "warm_light" => Some(Self::WarmLight),
+            "nord" => Some(Self::Nord),
+            "high_contrast_light" => Some(Self::HighContrastLight),
+            "high_contrast_dark" => Some(Self::HighContrastDark),
+            "system" => Some(Self::System),
+            _ => None,
+        }
+    }
+}
+
 /// Serde fallback for a missing `theme_choice` key. Kept as a named function
 /// so the field-level `#[serde(default = ...)]` is explicit and testable.
 fn default_theme_choice() -> ThemeChoice {
@@ -255,16 +284,7 @@ where
     D: serde::Deserializer<'de>,
 {
     let value = String::deserialize(deserializer)?;
-    Ok(match value.as_str() {
-        "light" => ThemeChoice::Light,
-        "dark" => ThemeChoice::Dark,
-        "warm_light" => ThemeChoice::WarmLight,
-        "nord" => ThemeChoice::Nord,
-        "high_contrast_light" => ThemeChoice::HighContrastLight,
-        "high_contrast_dark" => ThemeChoice::HighContrastDark,
-        "system" => ThemeChoice::System,
-        _ => default_theme_choice(),
-    })
+    Ok(ThemeChoice::parse_str(value.as_str()).unwrap_or_else(default_theme_choice))
 }
 
 /// Deserialize the legacy resolved theme, falling back to [`default_theme`]

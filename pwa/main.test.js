@@ -2307,6 +2307,25 @@ test('ネイティブ <dialog> の開閉と詳細描画は showModal/フォー�
   assert.equal(main.isDialogBackdropClick(boxedDialog, { target: boxedDialog, clientX: 200, clientY: 150 }), false);
   assert.equal(main.isDialogBackdropClick(boxedDialog, { target: boxedDialog, clientX: 0, clientY: 0 }), false);
   assert.equal(main.isDialogBackdropClick(boxedDialog, { target: {}, clientX: 50, clientY: 150 }), false);
+
+  // wireDialogBackdropClose の実クリック配線: ボックス外のみ close() が呼ばれる
+  let clickHandler = null;
+  let closeCalls = 0;
+  const wiredDialog = {
+    open: true,
+    getBoundingClientRect: () => ({ left: 100, right: 400, top: 80, bottom: 320 }),
+    addEventListener: (ev, fn) => { if (ev === "click") clickHandler = fn; },
+    close: () => { closeCalls += 1; wiredDialog.open = false; },
+  };
+  main.wireDialogBackdropClose(wiredDialog);
+  assert.equal(typeof clickHandler, "function");
+  clickHandler({ target: wiredDialog, clientX: 200, clientY: 150 });
+  assert.equal(closeCalls, 0);
+  clickHandler({ target: wiredDialog, clientX: 0, clientY: 0 });
+  assert.equal(closeCalls, 0);
+  clickHandler({ target: wiredDialog, clientX: 20, clientY: 150 });
+  assert.equal(closeCalls, 1);
+  assert.equal(wiredDialog.open, false);
   assert.equal(attrs.has('open'), false);
 
   const fields = {
@@ -2418,6 +2437,18 @@ test('Modern Web Guidance: HTML/CSS はネイティブ <dialog>・コンテナ�
     assert.ok(
       contrast(v['--control-border'], v['--surface']) >= borderMin,
       `${theme}: --control-border on --surface must meet ${borderMin}:1 (WCAG 1.4.11)`,
+    );
+    assert.ok(
+      contrast(v['--text'], v['--hover-bg']) >= textMin,
+      `${theme}: --text on --hover-bg must meet ${textMin}:1`,
+    );
+    assert.ok(
+      contrast(v['--muted'], v['--hover-bg']) >= textMin,
+      `${theme}: --muted on --hover-bg must meet ${textMin}:1`,
+    );
+    assert.ok(
+      contrast(v['--dir'], v['--hover-bg']) >= textMin,
+      `${theme}: --dir on --hover-bg must meet ${textMin}:1`,
     );
   }
 });

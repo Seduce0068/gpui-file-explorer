@@ -10,6 +10,7 @@
   /* 操作部品の境界線: --surface に対して WCAG 2.1 1.4.11 (3:1 以上) を満たす。 */
   --control-border: #6e7781;
   --selected-bg: #eaf2ff;
+  --hover-bg: #f0f6ff;
   --accent: #1f6feb;
   --accent-text: #ffffff;
   --dir: #6f42c1;
@@ -29,6 +30,7 @@
     --border: #30363d;
     --control-border: #7d8590;
     --selected-bg: #1c2a3a;
+    --hover-bg: #1b2430;
     --accent: #58a6ff;
     --accent-text: #0d1117;
     --dir: #bc8cff;
@@ -47,6 +49,7 @@
     --border: #1f2328;
     --control-border: #1f2328;
     --selected-bg: #e7f0ff;
+    --hover-bg: #eef5ff;
     --accent: #0349b4;
     --accent-text: #ffffff;
     --dir: #512598;
@@ -64,6 +67,7 @@
     --border: #f0f6fc;
     --control-border: #f0f6fc;
     --selected-bg: #12263a;
+    --hover-bg: #0f1d2e;
     --accent: #79c0ff;
     --accent-text: #000000;
     --dir: #e2c5ff;
@@ -81,6 +85,7 @@
   --border: #d0d7de;
   --control-border: #6e7781;
   --selected-bg: #eaf2ff;
+  --hover-bg: #f0f6ff;
   --accent: #1f6feb;
   --accent-text: #ffffff;
   --dir: #6f42c1;
@@ -96,6 +101,7 @@
   --border: #30363d;
   --control-border: #7d8590;
   --selected-bg: #1c2a3a;
+  --hover-bg: #1b2430;
   --accent: #58a6ff;
   --accent-text: #0d1117;
   --dir: #bc8cff;
@@ -111,6 +117,7 @@
   --border: #1f2328;
   --control-border: #1f2328;
   --selected-bg: #e7f0ff;
+  --hover-bg: #eef5ff;
   --accent: #0349b4;
   --accent-text: #ffffff;
   --dir: #512598;
@@ -126,6 +133,7 @@
   --border: #f0f6fc;
   --control-border: #f0f6fc;
   --selected-bg: #12263a;
+  --hover-bg: #0f1d2e;
   --accent: #79c0ff;
   --accent-text: #000000;
   --dir: #e2c5ff;
@@ -262,7 +270,7 @@ button {
 }
 
 .secondary-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  background: var(--hover-bg);
 }
 
 button:disabled {
@@ -385,7 +393,7 @@ button:disabled {
 /* BE18: ポインタ操作時にカーソル行へ視覚フィードバックを返す。
    選択行は aria-selected 側の色を優先するため対象外にする。 */
 .entry-list li[role="option"]:not([aria-selected="true"]):hover {
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  background: var(--hover-bg);
 }
 
 .entry-list li[role="option"]:focus-visible {

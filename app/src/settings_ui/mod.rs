@@ -644,15 +644,7 @@ impl DisplayDefaults {
     /// Build the canonical display defaults from [`crate::settings::Settings::default`].
     pub fn shipped() -> Self {
         let defaults = crate::settings::Settings::default();
-        let theme_str = match defaults.theme_choice {
-            crate::settings::ThemeChoice::Light => "light",
-            crate::settings::ThemeChoice::Dark => "dark",
-            crate::settings::ThemeChoice::WarmLight => "warm_light",
-            crate::settings::ThemeChoice::Nord => "nord",
-            crate::settings::ThemeChoice::HighContrastLight => "high_contrast_light",
-            crate::settings::ThemeChoice::HighContrastDark => "high_contrast_dark",
-            crate::settings::ThemeChoice::System => "system",
-        };
+        let theme_str = defaults.theme_choice.as_str();
         let view_str = match defaults.view {
             crate::settings::ViewLayout::Details => "details",
             crate::settings::ViewLayout::Icons => "icons",

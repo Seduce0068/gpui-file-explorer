@@ -5,7 +5,7 @@
 // 同一オリジンの GET だけを扱い、外部送信は行わない。
 /* global self, caches, fetch, console, URL, Response, Headers */
 
-const CACHE_NAME = 'gfe-viewer-v3';
+const CACHE_NAME = 'gfe-viewer-v4';
 const CACHE_PREFIX = 'gfe-viewer-';
 const RUNTIME_CACHE = 'gfe-viewer-runtime-v1';
 const RUNTIME_MAX_ENTRIES = 32;

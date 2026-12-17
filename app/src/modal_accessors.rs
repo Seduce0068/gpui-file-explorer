@@ -56,6 +56,18 @@ impl Explorer {
                     }
                     props.size_task = None;
                 }
+                ActiveModal::SettingsUi(prev) => {
+                    // Revert any unsaved live-preview changes (theme / default-app
+                    // icons) on every exit path (Cancel, Escape during in-flight op,
+                    // or replacement by another modal). On Save, `self.settings` is
+                    // already updated before closing the modal, so this is a no-op.
+                    let persisted = self.settings.theme_choice;
+                    if prev.theme_choice != persisted.as_str() {
+                        self.apply_theme_choice(persisted, cx);
+                    }
+                    self.system_icon_resolver
+                        .set_prefer_default_app_icons(self.settings.use_default_app_icons);
+                }
                 _ => {}
             }
         }
