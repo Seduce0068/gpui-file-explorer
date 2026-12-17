@@ -604,6 +604,28 @@ pub fn settings_enter_action_for_controls(
     settings_enter_action(cancel_focused, read_only, false)
 }
 
+/// Resolve the persisted [`gfe_core::model::SortSpec`] when saving the settings
+/// dialog. Normally the form only edits `key` and preserves `dir`/`dirs_first`,
+/// but after `ResetDefaults` (`reset_sort_spec == true`), Save restores shipped
+/// `dir` and `dirs_first` defaults as well.
+pub fn resolved_sort_spec_for_save(
+    persisted: gfe_core::model::SortSpec,
+    sort_key: gfe_core::model::SortKey,
+    reset_sort_spec: bool,
+) -> gfe_core::model::SortSpec {
+    if reset_sort_spec {
+        gfe_core::model::SortSpec {
+            key: sort_key,
+            ..Default::default()
+        }
+    } else {
+        gfe_core::model::SortSpec {
+            key: sort_key,
+            ..persisted
+        }
+    }
+}
+
 /// Shipped display/file defaults derived from [`crate::settings::Settings::default`]
 /// so `ResetDefaults` cannot drift from persisted schema defaults.
 #[derive(Clone, Debug, PartialEq)]

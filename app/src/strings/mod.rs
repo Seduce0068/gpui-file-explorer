@@ -731,7 +731,7 @@ pub const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             (
                 "設定ダイアログの操作",
                 concat!(
-                    "Tab / Shift+Tab で検索欄 → 入力欄 → キャンセル / 保存へフォーカス移動（循環）。",
+                    "Tab / Shift+Tab で検索欄 → 入力欄 → 表示を既定に戻す / キャンセル / 保存へフォーカス移動（循環）。",
                     settings_input_fields_note!()
                 ),
             ),

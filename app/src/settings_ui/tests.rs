@@ -2940,10 +2940,49 @@ fn default_app_icons_shortcut_is_mirrored_in_f1_help_and_readmes() {
         "root README.md must document the `a` shortcut"
     );
 
+    let f1_tab_cycle = crate::strings::HELP_SECTIONS
+        .iter()
+        .flat_map(|(_, rows)| rows.iter())
+        .find(|(key, _)| *key == "設定ダイアログの操作")
+        .map(|(_, desc)| *desc)
+        .expect("F1 help must list settings dialog Tab cycle");
+    assert!(
+        f1_tab_cycle.contains("表示を既定に戻す"),
+        "F1 help Tab cycle must include `表示を既定に戻す`"
+    );
+
     let app_readme = include_str!("../../README.md");
     assert!(
         app_readme.contains("`a` ファイルアイコン")
-            && app_readme.contains("ファイルアイコンは外観タブの `a`"),
-        "app/README.md must document the `a` shortcut in both table and prose"
+            && app_readme.contains("ファイルアイコンは外観タブの `a`")
+            && app_readme.contains("`t` / `v` / `a`"),
+        "app/README.md must document the `a` shortcut in table, prose, and column-switch note"
     );
+}
+
+#[test]
+fn resolved_sort_spec_for_save_restores_dir_and_dirs_first_only_after_reset() {
+    use super::resolved_sort_spec_for_save;
+    use gfe_core::model::{SortDir, SortKey, SortSpec};
+
+    let custom = SortSpec {
+        key: SortKey::Size,
+        dir: SortDir::Desc,
+        dirs_first: false,
+    };
+    // Without ResetDefaults: editing sort key preserves dir and dirs_first.
+    let preserved = resolved_sort_spec_for_save(custom, SortKey::Name, false);
+    assert_eq!(preserved.key, SortKey::Name);
+    assert_eq!(preserved.dir, SortDir::Desc);
+    assert!(!preserved.dirs_first);
+
+    // After ResetDefaults: Save restores shipped dir (Asc) and dirs_first (true).
+    let reset = resolved_sort_spec_for_save(custom, SortKey::Name, true);
+    assert_eq!(reset, SortSpec::default());
+
+    // After ResetDefaults + picking another key: key is honoured while dir/dirs_first stay default.
+    let reset_then_kind = resolved_sort_spec_for_save(custom, SortKey::Kind, true);
+    assert_eq!(reset_then_kind.key, SortKey::Kind);
+    assert_eq!(reset_then_kind.dir, SortDir::Asc);
+    assert!(reset_then_kind.dirs_first);
 }

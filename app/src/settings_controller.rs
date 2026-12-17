@@ -415,17 +415,11 @@ impl SettingsUiHost for Explorer {
                     "modified" => SortKey::Modified,
                     _ => SortKey::Name,
                 };
-                if reset_sort_spec {
-                    self.settings.sort = gfe_core::model::SortSpec {
-                        key: sort_key,
-                        ..Default::default()
-                    };
-                } else {
-                    // The form only edits the key. Keep the persisted direction
-                    // (and `dirs_first`) untouched instead of deriving a default
-                    // from the chosen key.
-                    self.settings.sort.key = sort_key;
-                }
+                self.settings.sort = crate::settings_ui::resolved_sort_spec_for_save(
+                    self.settings.sort,
+                    sort_key,
+                    reset_sort_spec,
+                );
                 // Re-run the persisted-value validation before writing: the UI
                 // only emits known keys and valid widths, but a defensive pass
                 // keeps the on-disk file canonical even for future callers.
