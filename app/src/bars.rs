@@ -8,11 +8,12 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::gpui::prelude::FluentBuilder;
 use gpui_kit::gpui::{
     div, px, rgb, AppContext, ClickEvent, Context, Div, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
+    IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::modals::ActiveModal;
@@ -567,6 +568,8 @@ impl Explorer {
                 .px_2()
                 .py_0p5()
                 .rounded_md()
+                .border_b_2()
+                .border_color(if active { rgb(p.blue) } else { rgb(p.base) })
                 .text_sm()
                 .cursor_pointer()
                 .when(active, |item| item.bg(rgb(p.surface)))
@@ -577,6 +580,13 @@ impl Explorer {
                     this.focus_handle.focus(window, cx);
                     this.switch_tab(index, cx);
                 }))
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _event, window, cx| {
+                        this.focus_handle.focus(window, cx);
+                        this.close_tab_at(index, cx);
+                    }),
+                )
                 .child(div().max_w(px(160.0)).truncate().child(label));
             if active {
                 item = item.child(
@@ -593,7 +603,7 @@ impl Explorer {
                         })),
                 );
             }
-            bar = bar.child(item);
+            bar = bar.child(item.context_menu(Self::tab_menu(cx.entity(), index)));
         }
         bar = bar.child(
             div()
@@ -807,6 +817,16 @@ impl Explorer {
                 this.toggle_hidden(cx);
             }),
         );
+        let settings = icon_button(
+            &p,
+            "open-settings",
+            TOOLBAR_SETTINGS_TOOLTIP,
+            IconName::Settings,
+            true,
+            cx.listener(|this, _event, window, cx| {
+                this.open_settings_ui(window, cx);
+            }),
+        );
         let help = icon_button(
             &p,
             "help",
@@ -847,6 +867,7 @@ impl Explorer {
             .children(name_filter)
             .child(new_folder)
             .child(toggle_hidden)
+            .child(settings)
             .child(help)
     }
 }
