@@ -2005,3 +2005,75 @@ fn rename_temp_reservation_retries_collisions_then_succeeds() {
     assert!(!dir.join("fresh").exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn copy_and_move_symlink_to_dir_into_target_dir_succeeds() {
+    let dir = scratch("symlink-into-target");
+    let target = dir.join("target");
+    let sub = target.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let link = dir.join("link_to_target");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    // Copying a symlink into the directory it points to must copy the symlink
+    // itself rather than tripping the directory self-containment guard.
+    let copy_stats = copy_entry(
+        &link,
+        &target,
+        ConflictPolicy::Fail,
+        &CancelFlag::new(),
+        |_| {},
+    )
+    .expect("copying a directory symlink into its target dir must succeed");
+    let copied = target.join("link_to_target");
+    assert_eq!(copy_stats.created, vec![copied.clone()]);
+    assert!(fs::symlink_metadata(&copied)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read_link(&copied).unwrap(), target);
+
+    // Moving the original symlink into a descendant of its target must also
+    // succeed and relocate the symlink inode.
+    let move_stats = move_entry(
+        &link,
+        &sub,
+        ConflictPolicy::Fail,
+        &CancelFlag::new(),
+        |_| {},
+    )
+    .expect("moving a directory symlink into a descendant of its target must succeed");
+    let moved = sub.join("link_to_target");
+    assert_eq!(move_stats.created, vec![moved.clone()]);
+    assert!(!link.is_symlink());
+    assert!(fs::symlink_metadata(&moved)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read_link(&moved).unwrap(), target);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn total_bytes_walks_nested_directories_iteratively() {
+    let dir = scratch("total-bytes-nested");
+    let mut current = dir.join("tree");
+    fs::create_dir(&current).unwrap();
+    write(&current.join("root.bin"), &[0u8; 7]);
+    for depth in 0..32 {
+        current = current.join(format!("d{depth}"));
+        fs::create_dir(&current).unwrap();
+        write(&current.join("f.bin"), &[1u8; 3]);
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.join("tree"), current.join("loop")).unwrap();
+
+    assert_eq!(
+        total_bytes(&[dir.join("tree")], &CancelFlag::new()),
+        7 + 32 * 3
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
