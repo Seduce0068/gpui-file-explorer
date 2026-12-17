@@ -220,7 +220,7 @@ fn with_cleanup_failure(primary: OpError, dest: &Path, cleanup: Result<(), OpErr
 }
 
 /// Validate a single file name (not a path): no separators, no `.`/`..`,
-/// no NUL byte, and no characters that Windows reserves.
+/// no NUL byte, and no characters or forms that Windows reserves.
 pub fn validate_file_name(name: &str) -> Result<(), OpError> {
     if name.is_empty() {
         return Err(OpError::InvalidTarget(
@@ -243,28 +243,49 @@ pub fn validate_file_name(name: &str) -> Result<(), OpError> {
         ));
     }
     #[cfg(windows)]
-    {
-        if name.contains('\\') {
-            return Err(OpError::InvalidTarget(
-                crate::strings::STATUS_RENAME_INVALID_SEPARATOR.to_string(),
-            ));
-        }
-        const RESERVED: [&str; 22] = [
-            "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
-            "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-        ];
-        let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
-        if RESERVED.contains(&stem.as_str()) {
-            return Err(OpError::InvalidTarget(format!(
-                "{}{name}",
-                crate::strings::STATUS_RENAME_INVALID_RESERVED_PREFIX
-            )));
-        }
-        if name.contains(['<', '>', ':', '"', '|', '?', '*']) {
-            return Err(OpError::InvalidTarget(
-                crate::strings::STATUS_RENAME_INVALID_CHAR.to_string(),
-            ));
-        }
+    validate_windows_file_name(name)?;
+    Ok(())
+}
+
+/// Windows-specific filename restrictions (kept unconditional so Unix CI also
+/// exercises the rules via unit tests).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn validate_windows_file_name(name: &str) -> Result<(), OpError> {
+    if name.contains('\\') {
+        return Err(OpError::InvalidTarget(
+            crate::strings::STATUS_RENAME_INVALID_SEPARATOR.to_string(),
+        ));
+    }
+    if name.ends_with([' ', '.']) {
+        return Err(OpError::InvalidTarget(
+            crate::strings::STATUS_RENAME_INVALID_CHAR.to_string(),
+        ));
+    }
+    if name.bytes().any(|b| b < 0x20) {
+        return Err(OpError::InvalidTarget(
+            crate::strings::STATUS_RENAME_INVALID_CHAR.to_string(),
+        ));
+    }
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    if RESERVED.contains(&stem.as_str()) {
+        return Err(OpError::InvalidTarget(format!(
+            "{}{name}",
+            crate::strings::STATUS_RENAME_INVALID_RESERVED_PREFIX
+        )));
+    }
+    if name.contains(['<', '>', ':', '"', '|', '?', '*']) {
+        return Err(OpError::InvalidTarget(
+            crate::strings::STATUS_RENAME_INVALID_CHAR.to_string(),
+        ));
     }
     Ok(())
 }
@@ -525,3 +546,47 @@ use move_rename::{reserve_rename_temp, Reservation};
 mod dir_stats_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod windows_name_tests {
+    use super::validate_windows_file_name;
+
+    #[test]
+    fn rejects_trailing_space_dot_control_chars_and_padded_reserved_names() {
+        for invalid in [
+            "report.txt ",
+            "report.",
+            "bad\x01name.txt",
+            "bad\x1fname.txt",
+            "bad\tname.txt",
+            "con",
+            "NUL.txt",
+            "COM1 .txt",
+            "lpt9  .log",
+            "a\\b",
+            "a:b",
+            "a?b",
+        ] {
+            assert!(
+                validate_windows_file_name(invalid).is_err(),
+                "expected Windows filename rule to reject {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_normal_windows_filenames() {
+        for valid in [
+            "report.txt",
+            "console.log",
+            "my file (1).md",
+            ".gitignore",
+            "a..b.txt",
+        ] {
+            assert!(
+                validate_windows_file_name(valid).is_ok(),
+                "expected Windows filename rule to accept {valid:?}"
+            );
+        }
+    }
+}
