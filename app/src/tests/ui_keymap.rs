@@ -917,6 +917,31 @@ fn sidebar_and_breadcrumb_wire_middle_click_new_tab_and_active_accent() {
         4,
         "all 4 sidebar sections must highlight the active item with the accent bar"
     );
+    assert_eq!(
+        sidebar_fn.matches(".border_l_2()").count(),
+        4,
+        "all 4 sidebar sections must keep a fixed 2px left border for zero-shift active accents"
+    );
+    assert_eq!(
+        sidebar_fn.matches(".border_t_1()").count(),
+        3,
+        "Bookmarks, Recent, and Drives headers must each render a top divider"
+    );
+    assert_eq!(
+        sidebar_fn.matches(".pt_2()").count(),
+        3,
+        "section divider headers must preserve 8px top padding"
+    );
+    assert_eq!(
+        sidebar_fn.matches(".pb_1()").count(),
+        3,
+        "section divider headers must use pb_1 without py_1 overriding pt_2"
+    );
+    let trash_branch = source_region(sidebar_fn, "if is_trash {", "} else if let Some(target)");
+    assert!(
+        !trash_branch.contains("sidebar_middle_click_handler"),
+        "Trash row must not wire middle-click new-tab handler"
+    );
     let mid_helper = source_region(
         sidebar_src,
         "    pub(super) fn sidebar_middle_click_handler(",
