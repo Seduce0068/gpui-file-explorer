@@ -2398,5 +2398,26 @@ test('Modern Web Guidance: HTML/CSS はネイティブ <dialog>・コンテナ�
       contrast(v['--accent-text'], v['--accent']) >= (isHc ? 7.0 : 4.5),
       `${theme}: --accent-text on --accent must meet WCAG contrast`,
     );
+    assert.ok(
+      contrast(v['--dir'], v['--surface']) >= textMin,
+      `${theme}: --dir on --surface must meet ${textMin}:1`,
+    );
+    assert.ok(
+      contrast(v['--text'], v['--selected-bg']) >= textMin,
+      `${theme}: --text on --selected-bg must meet ${textMin}:1`,
+    );
+    assert.ok(
+      contrast(v['--muted'], v['--selected-bg']) >= textMin,
+      `${theme}: --muted on --selected-bg must meet ${textMin}:1`,
+    );
+    assert.ok(
+      contrast(v['--dir'], v['--selected-bg']) >= textMin,
+      `${theme}: --dir on --selected-bg must meet ${textMin}:1`,
+    );
+    const borderMin = isHc ? 7.0 : 3.0;
+    assert.ok(
+      contrast(v['--control-border'], v['--surface']) >= borderMin,
+      `${theme}: --control-border on --surface must meet ${borderMin}:1 (WCAG 1.4.11)`,
+    );
   }
 });

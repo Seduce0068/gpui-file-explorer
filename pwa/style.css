@@ -7,9 +7,12 @@
   --text: #1f2328;
   --muted: #57606a;
   --border: #d0d7de;
+  /* 操作部品の境界線: --surface に対して WCAG 2.1 1.4.11 (3:1 以上) を満たす。 */
+  --control-border: #6e7781;
+  --selected-bg: #eaf2ff;
   --accent: #1f6feb;
   --accent-text: #ffffff;
-  --dir: #8250df;
+  --dir: #6f42c1;
   /* エラーメッセージ: light 面 (#ffffff) で WCAG AA 4.5:1 以上。 */
   --error: #cf222e;
   --row-pad-block: 0.6rem;
@@ -22,8 +25,10 @@
     --bg: #0d1117;
     --surface: #161b22;
     --text: #e6edf3;
-    --muted: #8b949e;
+    --muted: #9da7b3;
     --border: #30363d;
+    --control-border: #7d8590;
+    --selected-bg: #1c2a3a;
     --accent: #58a6ff;
     --accent-text: #0d1117;
     --dir: #bc8cff;
@@ -40,6 +45,8 @@
     --text: #000000;
     --muted: #3d444d;
     --border: #1f2328;
+    --control-border: #1f2328;
+    --selected-bg: #e7f0ff;
     --accent: #0349b4;
     --accent-text: #ffffff;
     --dir: #512598;
@@ -55,6 +62,8 @@
     --text: #ffffff;
     --muted: #d0d7de;
     --border: #f0f6fc;
+    --control-border: #f0f6fc;
+    --selected-bg: #12263a;
     --accent: #79c0ff;
     --accent-text: #000000;
     --dir: #e2c5ff;
@@ -70,9 +79,11 @@
   --text: #1f2328;
   --muted: #57606a;
   --border: #d0d7de;
+  --control-border: #6e7781;
+  --selected-bg: #eaf2ff;
   --accent: #1f6feb;
   --accent-text: #ffffff;
-  --dir: #8250df;
+  --dir: #6f42c1;
   --error: #cf222e;
 }
 
@@ -81,8 +92,10 @@
   --bg: #0d1117;
   --surface: #161b22;
   --text: #e6edf3;
-  --muted: #8b949e;
+  --muted: #9da7b3;
   --border: #30363d;
+  --control-border: #7d8590;
+  --selected-bg: #1c2a3a;
   --accent: #58a6ff;
   --accent-text: #0d1117;
   --dir: #bc8cff;
@@ -96,6 +109,8 @@
   --text: #000000;
   --muted: #3d444d;
   --border: #1f2328;
+  --control-border: #1f2328;
+  --selected-bg: #e7f0ff;
   --accent: #0349b4;
   --accent-text: #ffffff;
   --dir: #512598;
@@ -109,6 +124,8 @@
   --text: #ffffff;
   --muted: #d0d7de;
   --border: #f0f6fc;
+  --control-border: #f0f6fc;
+  --selected-bg: #12263a;
   --accent: #79c0ff;
   --accent-text: #000000;
   --dir: #e2c5ff;
@@ -241,7 +258,7 @@ button {
 .secondary-btn {
   color: var(--text);
   background: var(--surface);
-  border-color: var(--border);
+  border-color: var(--control-border);
 }
 
 .secondary-btn:hover:not(:disabled) {
@@ -346,8 +363,7 @@ button:disabled {
 
 /* タップ / 矢印キーで選択された行。ARIA の aria-selected と同じ状態を反映する。 */
 .entry-list li[aria-selected="true"] {
-  background: var(--surface);
-  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  background: var(--selected-bg);
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
