@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use super::{source_region, unique_source_marker};
+use super::{source_region, unique_source_marker, without_comments};
 use crate::model::Entry;
 // Explicit imports only: the crate-root `use gpui_kit::*` would shadow the
 // built-in `#[test]` attribute if pulled in via `use crate::*`.
@@ -964,5 +964,106 @@ fn sidebar_and_breadcrumb_wire_middle_click_new_tab_and_active_accent() {
     assert!(
         breadcrumb_region.contains("Tooltip::new(full_path.clone())"),
         "breadcrumb segments must expose full path tooltip on hover"
+    );
+}
+
+#[test]
+fn list_grid_focus_zero_shift_dir_new_tab_menu_and_hidden_counter() {
+    let list_view = include_str!("../list_view.rs");
+    let entry_menu = without_comments(source_region(
+        list_view,
+        "    pub(super) fn entry_menu(",
+        "    pub(super) fn sort_header_cell(",
+    ));
+    assert!(
+        entry_menu.contains("this.can_open_tab()")
+            && !entry_menu.contains("this.tabs.can_open_tab()"),
+        "entry_menu must check Explorer::can_open_tab() (Directory view + tab capacity)"
+    );
+    let dir_new_tab_branch = source_region(
+        &entry_menu,
+        "if is_dir {\n                let new_tab_weak",
+        "menu = menu\n                .item(\n                    PopupMenuItem::new(\"ファイルマネージャで表示\")",
+    );
+    assert!(
+        dir_new_tab_branch.contains("PopupMenuItem::new(\"新しいタブで開く\")")
+            && dir_new_tab_branch.contains(".disabled(!can_open_tab)")
+            && dir_new_tab_branch.contains("this.new_tab_at(target, cx)"),
+        "folder-only if is_dir branch must expose 新しいタブで開く wired to new_tab_at"
+    );
+
+    let sort_cell = without_comments(source_region(
+        list_view,
+        "    pub(super) fn sort_header_cell(",
+        "    pub(super) fn sort_header(",
+    ));
+    assert!(
+        sort_cell.contains(".when(active, |cell| cell.font_weight(FontWeight::SEMIBOLD))"),
+        "active sort header column must use semibold weight"
+    );
+
+    let list_row = without_comments(source_region(
+        list_view,
+        "    pub(super) fn list_row(",
+        "    pub(super) fn grid_cell(",
+    ));
+    let grid_cell = without_comments(source_region(
+        list_view,
+        "    pub(super) fn grid_cell(",
+        "\n}\n",
+    ));
+    for (name, body) in [("list_row", list_row), ("grid_cell", grid_cell)] {
+        assert!(
+            body.contains(".border_l_2()"),
+            "{name} must reserve a fixed 2px left border"
+        );
+        assert!(
+            !body.contains(".when(focused, |row| row.border_l_2()")
+                && !body.contains(".when(focused, |cell| cell.border_l_2()"),
+            "{name} must not toggle border_l_2 conditionally on focus (causes 2px horizontal shift)"
+        );
+    }
+
+    let bars = include_str!("../bars.rs");
+    let status_bar = without_comments(source_region(
+        bars,
+        "    pub(super) fn status_bar(",
+        "    pub(super) fn tab_bar(",
+    ));
+    let hidden_slot = source_region(
+        &status_bar,
+        "&& hidden_count > 0\n                    && !self.settings.show_hidden",
+        "if !visible_slots.contains(&SecondarySlot::UndoCount)",
+    );
+    let trash_hidden = source_region(
+        hidden_slot,
+        "if self.view == ViewSource::Trash {",
+        "} else {",
+    );
+    assert!(
+        !trash_hidden.contains("hidden-counter") && !trash_hidden.contains("toggle_hidden"),
+        "Trash hidden counter must remain non-clickable"
+    );
+    let dir_hidden = source_region(
+        hidden_slot,
+        "} else {\n                        div()\n                            .id(\"hidden-counter\")",
+        "                } else {",
+    );
+    assert!(
+        dir_hidden.contains(".aria_label(")
+            && dir_hidden.contains("Tooltip::new(")
+            && dir_hidden.contains("this.focus_handle.focus(window, cx)")
+            && dir_hidden.contains("this.toggle_hidden(cx)"),
+        "Directory hidden counter must expose aria_label, tooltip, focus restoration, and toggle_hidden"
+    );
+
+    let tab_bar = without_comments(source_region(
+        bars,
+        "    pub(super) fn tab_bar(",
+        "    pub(super) fn toolbar(",
+    ));
+    assert!(
+        tab_bar.contains("Tooltip::new(TAB_MENU_NEW_TAB)"),
+        "tab-new button must reuse TAB_MENU_NEW_TAB for its shortcut tooltip"
     );
 }

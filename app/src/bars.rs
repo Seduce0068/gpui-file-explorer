@@ -443,10 +443,29 @@ impl Explorer {
                     && hidden_count > 0
                     && !self.settings.show_hidden
                 {
-                    div()
-                        .text_color(rgb(p.subtext))
-                        .child(format!("隠し {hidden_count} 件"))
-                        .into_any_element()
+                    if self.view == ViewSource::Trash {
+                        div()
+                            .text_color(rgb(p.subtext))
+                            .child(format!("隠し {hidden_count} 件"))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("hidden-counter")
+                            .aria_label(format!("隠し {hidden_count} 件を表示"))
+                            .text_color(rgb(p.subtext))
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(rgb(p.text)))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("クリックまたは Ctrl+H で隠しファイルを表示")
+                                    .build(window, cx)
+                            })
+                            .child(format!("隠し {hidden_count} 件"))
+                            .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
+                                this.focus_handle.focus(window, cx);
+                                this.toggle_hidden(cx);
+                            }))
+                            .into_any_element()
+                    }
                 } else {
                     div().into_any_element()
                 },
@@ -616,6 +635,7 @@ impl Explorer {
                 .text_color(rgb(p.subtext))
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(p.surface)))
+                .tooltip(|window, cx| Tooltip::new(TAB_MENU_NEW_TAB).build(window, cx))
                 .child("+")
                 .on_click(cx.listener(|this, _event, window, cx| {
                     this.focus_handle.focus(window, cx);

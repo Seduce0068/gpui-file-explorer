@@ -13,7 +13,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::gpui::prelude::FluentBuilder;
 use gpui_kit::gpui::{
     div, px, rgb, AnyElement, AppContext, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity,
-    ExternalDragPayload, ExternalPaths, FileDragPaths, InteractiveElement, IntoElement,
+    ExternalDragPayload, ExternalPaths, FileDragPaths, FontWeight, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Stateful, StatefulInteractiveElement, Styled,
     StyledImage, Window,
 };
@@ -46,9 +46,11 @@ impl Explorer {
         // #45: the batch is resolved when the menu is built, not when the row
         // rendered, so rows carry no selection-sized clone.
         move |menu, _window, menu_cx| {
-            let batch_paths = weak
-                .update(menu_cx, |this, _cx| this.batch_paths_for_row(&path))
-                .unwrap_or_else(|_| vec![path.clone()]);
+            let (batch_paths, can_open_tab) = weak
+                .update(menu_cx, |this, _cx| {
+                    (this.batch_paths_for_row(&path), this.can_open_tab())
+                })
+                .unwrap_or_else(|_| (vec![path.clone()], false));
             let batch_count = batch_paths.len();
             let batch_suffix = if batch_count > 1 {
                 format!("（{batch_count} 件）")
@@ -81,15 +83,28 @@ impl Explorer {
                 "既定のアプリで開く"
             };
 
-            let mut menu = menu
-                .item(
-                    PopupMenuItem::new(open_label)
-                        .icon(Icon::new(IconName::ExternalLink))
+            let mut menu = menu.item(
+                PopupMenuItem::new(open_label)
+                    .icon(Icon::new(IconName::ExternalLink))
+                    .on_click(move |_, _window, cx| {
+                        let target = open_path.clone();
+                        let _ = open_weak.update(cx, |this, cx| this.open_path(target, cx));
+                    }),
+            );
+            if is_dir {
+                let new_tab_weak = weak.clone();
+                let new_tab_path = path.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("新しいタブで開く")
+                        .icon(Icon::new(IconName::Plus))
+                        .disabled(!can_open_tab)
                         .on_click(move |_, _window, cx| {
-                            let target = open_path.clone();
-                            let _ = open_weak.update(cx, |this, cx| this.open_path(target, cx));
+                            let target = new_tab_path.clone();
+                            let _ = new_tab_weak.update(cx, |this, cx| this.new_tab_at(target, cx));
                         }),
-                )
+                );
+            }
+            menu = menu
                 .item(
                     PopupMenuItem::new("ファイルマネージャで表示")
                         .icon(Icon::new(IconName::FolderOpen))
@@ -286,6 +301,7 @@ impl Explorer {
             .px_2()
             .cursor_pointer()
             .text_color(if active { rgb(p.text) } else { rgb(p.muted) })
+            .when(active, |cell| cell.font_weight(FontWeight::SEMIBOLD))
             .hover(|style| style.text_color(rgb(p.text)));
         let drag_key = column_key(key).to_string();
         let base = match width {
@@ -557,16 +573,31 @@ impl Explorer {
                 rgb(p.base)
             })
             // U-02/U-03: the keyboard cursor gets a distinct high-contrast
-            // left border. It is independent of `selected`, so the cursor
-            // stays visible inside a multi-selection and differs from hover.
-            .when(focused, |row| row.border_l_2().border_color(rgb(p.blue)))
+            // left border. Always reserve the 2px border so moving focus
+            // never shifts row content horizontally.
+            .border_l_2()
+            .border_color(if focused {
+                rgb(p.blue)
+            } else if selected {
+                rgb(p.overlay)
+            } else {
+                rgb(p.base)
+            })
             .cursor_pointer()
             .hover(|style| {
-                style.bg(if selected {
-                    rgb(p.overlay)
-                } else {
-                    rgb(p.focus)
-                })
+                style
+                    .bg(if selected {
+                        rgb(p.overlay)
+                    } else {
+                        rgb(p.focus)
+                    })
+                    .border_color(if focused {
+                        rgb(p.blue)
+                    } else if selected {
+                        rgb(p.overlay)
+                    } else {
+                        rgb(p.focus)
+                    })
             })
             .on_click(click)
             .on_mouse_down(MouseButton::Right, right_click)
@@ -843,16 +874,31 @@ impl Explorer {
                 } else {
                     rgb(p.base)
                 })
-                // U-02/U-03: same focus indicator as the list row (independent
-                // of `selected` so it is visible inside a multi-selection).
-                .when(focused, |cell| cell.border_l_2().border_color(rgb(p.blue)))
+                // U-02/U-03: same zero-shift focus indicator as the list row
+                // (independent of `selected` so it is visible inside a multi-selection).
+                .border_l_2()
+                .border_color(if focused {
+                    rgb(p.blue)
+                } else if selected {
+                    rgb(p.overlay)
+                } else {
+                    rgb(p.base)
+                })
                 .cursor_pointer()
                 .hover(|style| {
-                    style.bg(if selected {
-                        rgb(p.overlay)
-                    } else {
-                        rgb(p.focus)
-                    })
+                    style
+                        .bg(if selected {
+                            rgb(p.overlay)
+                        } else {
+                            rgb(p.focus)
+                        })
+                        .border_color(if focused {
+                            rgb(p.blue)
+                        } else if selected {
+                            rgb(p.overlay)
+                        } else {
+                            rgb(p.focus)
+                        })
                 })
                 .on_click(click)
                 .on_mouse_down(MouseButton::Right, right_click)
