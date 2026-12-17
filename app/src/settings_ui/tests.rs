@@ -2476,78 +2476,78 @@ fn av03_settings_card_scrolls_only_the_body() {
 
 #[test]
 fn focus_order_tracks_the_active_tab_and_search_filter() {
-    use SettingsFocusTarget::{Cancel, Keymap, Save, Search, Terminal};
+    use SettingsFocusTarget::{Cancel, Keymap, Reset, Save, Search, Terminal};
 
     // Tabs without a text editor expose only the header and footer.
     assert_eq!(
         settings_focus_order(SettingsTab::Appearance, "", false),
-        vec![Search, Cancel, Save]
+        vec![Search, Reset, Cancel, Save]
     );
     // Files tab includes enabled column controls when the column section matches.
     let files_order = settings_focus_order(SettingsTab::Files, "", false);
     assert_eq!(files_order.first(), Some(&Search));
-    assert_eq!(files_order[files_order.len() - 2..], [Cancel, Save]);
+    assert_eq!(files_order[files_order.len() - 3..], [Reset, Cancel, Save]);
     assert!(
         files_order
             .iter()
             .any(|target| matches!(target, SettingsFocusTarget::Column { .. })),
         "Files tab must include column controls in the Tab focus cycle"
     );
-    // When the query filters out the column section, only Search/Cancel/Save remain.
+    // When the query filters out the column section, only Search/Reset/Cancel/Save remain.
     assert_eq!(
         settings_focus_order(SettingsTab::Files, "隠しファイル", false),
-        vec![Search, Cancel, Save]
+        vec![Search, Reset, Cancel, Save]
     );
     // Personalize has only radio/switch rows, never a text editor.
     assert_eq!(
         settings_focus_order(SettingsTab::Personalize, "", false),
-        vec![Search, Cancel, Save]
+        vec![Search, Reset, Cancel, Save]
     );
     // The Shortcuts/Terminal editor joins the cycle only when its row is
     // actually rendered (empty or matching query).
     assert_eq!(
         settings_focus_order(SettingsTab::Shortcuts, "", false),
-        vec![Search, Keymap, Cancel, Save]
+        vec![Search, Keymap, Reset, Cancel, Save]
     );
     assert_eq!(
         settings_focus_order(SettingsTab::Terminal, "  ", false),
-        vec![Search, Terminal, Cancel, Save]
+        vec![Search, Terminal, Reset, Cancel, Save]
     );
     assert_eq!(
         settings_focus_order(SettingsTab::Shortcuts, "Alt+K", false),
-        vec![Search, Keymap, Cancel, Save]
+        vec![Search, Keymap, Reset, Cancel, Save]
     );
     assert_eq!(
         settings_focus_order(SettingsTab::Terminal, "ターミナル", false),
-        vec![Search, Terminal, Cancel, Save]
+        vec![Search, Terminal, Reset, Cancel, Save]
     );
     // A filter that hides the editor must remove it from the cycle.
     assert_eq!(
         settings_focus_order(SettingsTab::Shortcuts, "存在しない設定", false),
-        vec![Search, Cancel, Save]
+        vec![Search, Reset, Cancel, Save]
     );
     assert_eq!(
         settings_focus_order(SettingsTab::Terminal, "zzz", false),
-        vec![Search, Cancel, Save]
+        vec![Search, Reset, Cancel, Save]
     );
     // "Alt+T" / "既定" only match the default-list row, not the keymap
     // editor row, so the editor must stay out of the focus cycle.
     assert_eq!(
         settings_focus_order(SettingsTab::Shortcuts, "Alt+T", false),
-        vec![Search, Cancel, Save]
+        vec![Search, Reset, Cancel, Save]
     );
     assert_eq!(
         settings_focus_order(SettingsTab::Shortcuts, "既定", false),
-        vec![Search, Cancel, Save]
+        vec![Search, Reset, Cancel, Save]
     );
 }
 
 #[test]
 fn read_only_focus_order_omits_the_disabled_save_button() {
-    use SettingsFocusTarget::{Cancel, Keymap, Save, Search, Terminal};
+    use SettingsFocusTarget::{Cancel, Keymap, Reset, Save, Search, Terminal};
 
-    // AR02: Save is disabled in a read-only session. Keyboard users must
-    // never Tab onto it, on any tab or under any search filter.
+    // AR02: Reset and Save are disabled in a read-only session. Keyboard users
+    // must never Tab onto them, on any tab or under any search filter.
     for tab in SettingsTab::ALL {
         let writable = settings_focus_order(tab, "", false);
         let read_only = settings_focus_order(tab, "", true);
@@ -2555,9 +2555,9 @@ fn read_only_focus_order_omits_the_disabled_save_button() {
             read_only,
             writable
                 .into_iter()
-                .filter(|t| *t != Save)
+                .filter(|t| *t != Reset && *t != Save)
                 .collect::<Vec<_>>(),
-            "read-only cycle for {tab:?} must drop Save"
+            "read-only cycle for {tab:?} must drop Reset and Save"
         );
         assert!(read_only.contains(&Search), "{tab:?} still needs Search");
         assert!(read_only.contains(&Cancel), "{tab:?} still needs Cancel");
@@ -2609,7 +2609,7 @@ fn files_tab_focus_order_includes_only_enabled_column_controls() {
     use super::{
         settings_column_control_action, settings_focus_order_with_columns,
         SettingsColumnControl::{MoveDown, MoveUp, Toggle},
-        SettingsFocusTarget::{Cancel, Column, Save, Search},
+        SettingsFocusTarget::{Cancel, Column, Reset, Save, Search},
     };
     use crate::settings::{ColumnPrefs, COLUMN_KEYS};
 
@@ -2656,6 +2656,7 @@ fn files_tab_focus_order_includes_only_enabled_column_controls() {
                 key_index: modified_idx,
                 control: Toggle,
             },
+            Reset,
             Cancel,
             Save,
         ]
@@ -2872,4 +2873,77 @@ fn default_app_icons_row_shortcut_and_keywords_are_consistent() {
     assert!(APPEARANCE_ICONS_KEYWORDS.contains(&"a"));
     assert!(APPEARANCE_ICONS_DESCRIPTION.contains("（a でキーボードから切替）"));
     assert!(APPEARANCE_ICONS_DESCRIPTION.contains(SETTINGS_INPUT_GUARD_NOTE));
+}
+
+#[test]
+fn reset_button_enter_action_respects_read_only_and_ime() {
+    use super::settings_enter_action_for_controls;
+    use crate::settings::ColumnPrefs;
+
+    let prefs = ColumnPrefs::default();
+    assert_eq!(
+        settings_enter_action_for_controls(None, &prefs, true, false, false, false),
+        Some(SettingsUiAction::ResetDefaults)
+    );
+    assert_eq!(
+        settings_enter_action_for_controls(None, &prefs, true, false, true, false),
+        None,
+        "read-only mode must block Enter on the Reset button"
+    );
+    assert_eq!(
+        settings_enter_action_for_controls(None, &prefs, true, false, false, true),
+        None,
+        "active IME composition must swallow Enter even on Reset"
+    );
+}
+
+#[test]
+fn display_defaults_snapshot_matches_shipped_settings_defaults() {
+    use super::DisplayDefaults;
+    use crate::settings::{Settings, ThemeChoice, ViewLayout};
+    use gfe_core::model::SortKey;
+
+    let defaults = DisplayDefaults::shipped();
+    let shipped = Settings::default();
+    assert_eq!(defaults.theme_choice, shipped.theme_choice);
+    assert_eq!(defaults.theme_choice, ThemeChoice::Dark);
+    assert_eq!(defaults.theme_str, "dark");
+    assert_eq!(shipped.view, ViewLayout::Details);
+    assert_eq!(defaults.view_str, "details");
+    assert_eq!(shipped.sort.key, SortKey::Name);
+    assert_eq!(defaults.sort_str, "name");
+    assert_eq!(defaults.show_hidden, shipped.show_hidden);
+    assert_eq!(defaults.show_thumbnails, shipped.show_thumbnails);
+    assert_eq!(
+        defaults.use_default_app_icons,
+        shipped.use_default_app_icons
+    );
+    assert_eq!(defaults.column_prefs, shipped.column_prefs);
+}
+
+#[test]
+fn default_app_icons_shortcut_is_mirrored_in_f1_help_and_readmes() {
+    let f1_row_help = crate::strings::HELP_SECTIONS
+        .iter()
+        .flat_map(|(_, rows)| rows.iter())
+        .find(|(key, _)| *key == "設定ダイアログの行ショートカット")
+        .map(|(_, desc)| *desc)
+        .expect("F1 help must list settings row shortcuts");
+    assert!(
+        f1_row_help.contains("a=ファイルアイコン"),
+        "F1 help row shortcuts must include `a=ファイルアイコン`"
+    );
+
+    let root_readme = include_str!("../../../README.md");
+    assert!(
+        root_readme.contains("`a`（ファイルアイコン）"),
+        "root README.md must document the `a` shortcut"
+    );
+
+    let app_readme = include_str!("../../README.md");
+    assert!(
+        app_readme.contains("`a` ファイルアイコン")
+            && app_readme.contains("ファイルアイコンは外観タブの `a`"),
+        "app/README.md must document the `a` shortcut in both table and prose"
+    );
 }

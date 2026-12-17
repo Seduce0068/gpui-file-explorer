@@ -224,6 +224,8 @@ pub struct SettingsUiState {
     pub show_thumbnails: bool,
     /// Prefer default-opening application icons for regular files.
     pub use_default_app_icons: bool,
+    /// Whether `ResetDefaults` was triggered so Save also restores `sort.dir` and `sort.dirs_first`.
+    pub reset_sort_spec: bool,
     /// Terminal startup command editor.
     pub terminal_input: Entity<InputState>,
     /// Keymap override editor (`action=chord` entries separated by `;`).
@@ -233,6 +235,8 @@ pub struct SettingsUiState {
     /// Focus handles for each column's `[toggle, move_up, move_down]` controls,
     /// indexed by `COLUMN_KEYS` position (#46).
     pub column_focus: Vec<[FocusHandle; 3]>,
+    /// Caller-owned focus handle for the footer Reset button.
+    pub reset_focus: FocusHandle,
     /// Caller-owned focus handle for the footer Cancel button (I05).
     pub cancel_focus: FocusHandle,
     /// Caller-owned focus handle for the footer Save button (I05).
@@ -275,6 +279,7 @@ impl SettingsUiState {
             show_hidden: false,
             show_thumbnails: true,
             use_default_app_icons: true,
+            reset_sort_spec: false,
             terminal_input,
             keymap_input,
             search_input,
@@ -282,6 +287,7 @@ impl SettingsUiState {
                 .iter()
                 .map(|_| [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()])
                 .collect(),
+            reset_focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
             save_focus: cx.focus_handle(),
             error: None,
@@ -416,6 +422,7 @@ impl SettingsUiState {
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window),
+            SettingsFocusTarget::Reset => self.reset_focus.is_focused(window),
             SettingsFocusTarget::Cancel => self.cancel_focus.is_focused(window),
             SettingsFocusTarget::Save => self.save_focus.is_focused(window),
         });
@@ -432,6 +439,7 @@ impl SettingsUiState {
             }
             SettingsFocusTarget::Keymap => self.keymap_input.read(cx).focus_handle(cx),
             SettingsFocusTarget::Terminal => self.terminal_input.read(cx).focus_handle(cx),
+            SettingsFocusTarget::Reset => self.reset_focus.clone(),
             SettingsFocusTarget::Cancel => self.cancel_focus.clone(),
             SettingsFocusTarget::Save => self.save_focus.clone(),
         };
@@ -495,16 +503,35 @@ impl SettingsUiState {
     }
 
     /// Resolve what `Enter` should trigger in the settings dialog based on
-    /// current focus (column controls or `cancel_focus`), `read_only` mode,
-    /// and IME composition.
+    /// current focus (column controls, `reset_focus`, or `cancel_focus`),
+    /// `read_only` mode, and IME composition.
     pub fn enter_action(&self, window: &Window, cx: &App) -> Option<SettingsUiAction> {
-        settings_enter_action_with_column(
+        settings_enter_action_for_controls(
             self.focused_column_control(window),
             &self.column_prefs,
+            self.reset_focus.is_focused(window),
             self.cancel_focus.is_focused(window),
             self.read_only,
             self.is_composing(cx),
         )
+    }
+
+    /// Reset display/file fields to the shipped defaults derived from
+    /// [`crate::settings::Settings::default`], returning the snapshot used for
+    /// live preview.
+    pub fn apply_display_defaults(&mut self) -> DisplayDefaults {
+        let defaults = DisplayDefaults::shipped();
+        self.set_theme_choice(defaults.theme_str);
+        self.set_view_choice(defaults.view_str);
+        self.set_sort_choice(defaults.sort_str);
+        self.set_show_hidden(defaults.show_hidden);
+        self.set_show_thumbnails(defaults.show_thumbnails);
+        self.set_use_default_app_icons(defaults.use_default_app_icons);
+        self.column_prefs = defaults.column_prefs.clone();
+        self.reset_sort_spec = true;
+        self.error = None;
+        self.dirty = true;
+        defaults
     }
 }
 
@@ -545,13 +572,86 @@ pub fn settings_enter_action_with_column(
     read_only: bool,
     ime_composing: bool,
 ) -> Option<SettingsUiAction> {
+    settings_enter_action_for_controls(
+        focused_column,
+        prefs,
+        false,
+        cancel_focused,
+        read_only,
+        ime_composing,
+    )
+}
+
+/// Pure Enter resolver covering column controls plus the Reset, Cancel, and
+/// Save footer buttons.
+pub fn settings_enter_action_for_controls(
+    focused_column: Option<(usize, SettingsColumnControl)>,
+    prefs: &ColumnPrefs,
+    reset_focused: bool,
+    cancel_focused: bool,
+    read_only: bool,
+    ime_composing: bool,
+) -> Option<SettingsUiAction> {
     if ime_composing {
         return None;
     }
     if let Some((key_index, control)) = focused_column {
         return settings_column_control_action(key_index, control, prefs);
     }
+    if reset_focused {
+        return (!read_only).then_some(SettingsUiAction::ResetDefaults);
+    }
     settings_enter_action(cancel_focused, read_only, false)
+}
+
+/// Shipped display/file defaults derived from [`crate::settings::Settings::default`]
+/// so `ResetDefaults` cannot drift from persisted schema defaults.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayDefaults {
+    pub theme_choice: crate::settings::ThemeChoice,
+    pub theme_str: &'static str,
+    pub view_str: &'static str,
+    pub sort_str: &'static str,
+    pub show_hidden: bool,
+    pub show_thumbnails: bool,
+    pub use_default_app_icons: bool,
+    pub column_prefs: ColumnPrefs,
+}
+
+impl DisplayDefaults {
+    /// Build the canonical display defaults from [`crate::settings::Settings::default`].
+    pub fn shipped() -> Self {
+        let defaults = crate::settings::Settings::default();
+        let theme_str = match defaults.theme_choice {
+            crate::settings::ThemeChoice::Light => "light",
+            crate::settings::ThemeChoice::Dark => "dark",
+            crate::settings::ThemeChoice::WarmLight => "warm_light",
+            crate::settings::ThemeChoice::Nord => "nord",
+            crate::settings::ThemeChoice::HighContrastLight => "high_contrast_light",
+            crate::settings::ThemeChoice::HighContrastDark => "high_contrast_dark",
+            crate::settings::ThemeChoice::System => "system",
+        };
+        let view_str = match defaults.view {
+            crate::settings::ViewLayout::Details => "details",
+            crate::settings::ViewLayout::Icons => "icons",
+        };
+        let sort_str = match defaults.sort.key {
+            gfe_core::model::SortKey::Name => "name",
+            gfe_core::model::SortKey::Kind => "kind",
+            gfe_core::model::SortKey::Size => "size",
+            gfe_core::model::SortKey::Modified => "modified",
+        };
+        Self {
+            theme_choice: defaults.theme_choice,
+            theme_str,
+            view_str,
+            sort_str,
+            show_hidden: defaults.show_hidden,
+            show_thumbnails: defaults.show_thumbnails,
+            use_default_app_icons: defaults.use_default_app_icons,
+            column_prefs: defaults.column_prefs,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -710,6 +810,7 @@ pub struct SettingsRowValues<'a> {
 /// |---|---|---|---|
 /// | 外観 (`Appearance`) | `t` | 配色 (テーマ) | [`SettingsUiAction::SetTheme`] with [`settings_theme_next`] |
 /// | 外観 (`Appearance`) | `v` | 既定のビュー | [`SettingsUiAction::SetView`] with [`settings_view_next`] |
+/// | 外観 (`Appearance`) | `a` | ファイルアイコン | [`SettingsUiAction::ToggleDefaultAppIcons`] with [`settings_default_app_icons_next`] |
 /// | ファイル (`Files`) | `h` | 隠しファイルを表示 | [`SettingsUiAction::ToggleHidden`] with [`settings_hidden_next`] |
 /// | ファイル (`Files`) | `b` | 一覧に画像サムネイルを表示 | [`SettingsUiAction::ToggleThumbnails`] with [`settings_thumbnails_next`] |
 ///
@@ -1060,6 +1161,8 @@ pub enum SettingsFocusTarget {
     Keymap,
     /// Terminal-tab command editor (visible only when its row matches).
     Terminal,
+    /// Footer reset-display-defaults button (omitted in read-only mode).
+    Reset,
     /// Footer discard button (always rendered).
     Cancel,
     /// Footer save button (always rendered).
@@ -1130,6 +1233,9 @@ pub fn settings_focus_order_with_columns(
             order.push(SettingsFocusTarget::Terminal);
         }
         _ => {}
+    }
+    if !read_only {
+        order.push(SettingsFocusTarget::Reset);
     }
     order.push(SettingsFocusTarget::Cancel);
     if !read_only {

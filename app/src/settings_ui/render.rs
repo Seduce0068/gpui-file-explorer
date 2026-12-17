@@ -677,6 +677,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
             Button::new("settings-reset")
                 .label("表示を既定に戻す")
                 .disabled(state.read_only)
+                .track_focus(&state.reset_focus)
                 .on_click(reset_click),
         )
         .child(

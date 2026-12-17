@@ -247,20 +247,22 @@ impl SettingsUiHost for Explorer {
                 if self.settings.ui_is_read_only() {
                     return;
                 }
-                if let Some(state) = self.settings_ui_mut() {
-                    state.set_theme_choice("dark");
-                    state.set_view_choice("details");
-                    state.set_sort_choice("name");
-                    state.set_show_hidden(false);
-                    state.set_show_thumbnails(true);
-                    state.set_use_default_app_icons(true);
-                    state.column_prefs = crate::settings::ColumnPrefs::default();
-                    state.error = None;
-                    state.dirty = true;
+                let reset = if let Some(state) = self.settings_ui_mut() {
+                    let had_error = state.error.is_some();
+                    let defaults = state.apply_display_defaults();
+                    Some((defaults, had_error))
+                } else {
+                    None
+                };
+                if let Some((defaults, had_error)) = reset {
+                    if had_error {
+                        self.status.clear();
+                    }
+                    self.preview_theme_choice(defaults.theme_choice, cx);
+                    self.system_icon_resolver
+                        .set_prefer_default_app_icons(defaults.use_default_app_icons);
+                    cx.notify();
                 }
-                self.preview_theme_choice(crate::settings::ThemeChoice::Dark, cx);
-                self.system_icon_resolver.set_prefer_default_app_icons(true);
-                cx.notify();
             }
             SettingsUiAction::Cancel => {
                 let persisted = self.settings.theme_choice;
@@ -301,6 +303,7 @@ impl SettingsUiHost for Explorer {
                     show_hidden,
                     show_thumbnails,
                     use_default_app_icons,
+                    reset_sort_spec,
                 ) = {
                     let Some(state) = self.settings_ui() else {
                         return;
@@ -315,6 +318,7 @@ impl SettingsUiHost for Explorer {
                         state.show_hidden,
                         state.show_thumbnails,
                         state.use_default_app_icons,
+                        state.reset_sort_spec,
                     )
                 };
 
@@ -411,10 +415,17 @@ impl SettingsUiHost for Explorer {
                     "modified" => SortKey::Modified,
                     _ => SortKey::Name,
                 };
-                // The form only edits the key. Keep the persisted direction
-                // (and `dirs_first`) untouched instead of deriving a default
-                // from the chosen key.
-                self.settings.sort.key = sort_key;
+                if reset_sort_spec {
+                    self.settings.sort = gfe_core::model::SortSpec {
+                        key: sort_key,
+                        ..Default::default()
+                    };
+                } else {
+                    // The form only edits the key. Keep the persisted direction
+                    // (and `dirs_first`) untouched instead of deriving a default
+                    // from the chosen key.
+                    self.settings.sort.key = sort_key;
+                }
                 // Re-run the persisted-value validation before writing: the UI
                 // only emits known keys and valid widths, but a defensive pass
                 // keeps the on-disk file canonical even for future callers.
