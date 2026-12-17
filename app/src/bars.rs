@@ -650,7 +650,13 @@ impl Explorer {
             .min_w_0()
             .overflow_hidden()
             .gap_1()
-            .mx_2();
+            .mx_2()
+            .px_1p5()
+            .py_0p5()
+            .rounded_md()
+            .bg(rgb(p.base))
+            .border_1()
+            .border_color(rgb(p.surface));
         if self.view == ViewSource::Trash {
             breadcrumb = breadcrumb.child(
                 div()
@@ -679,11 +685,13 @@ impl Explorer {
                 );
             }
             let is_last = index == last;
+            let mid_path = path.clone();
+            let full_path = display_path(&path);
             breadcrumb = breadcrumb.child(
                 div()
                     .id(10_000 + index as u64)
                     .aria_label(format!("{label} へ移動"))
-                    .px_1()
+                    .px_1p5()
                     .py_0p5()
                     .rounded_sm()
                     .text_sm()
@@ -692,10 +700,19 @@ impl Explorer {
                     .when(is_last, |cell| cell.font_weight(FontWeight::SEMIBOLD))
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(p.surface)))
+                    .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _event, window, cx| {
                         this.focus_handle.focus(window, cx);
                         this.navigate_to(path.clone(), cx);
                     }))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _event, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            this.new_tab_at(mid_path.clone(), cx);
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(label),
             );
         }
