@@ -863,12 +863,26 @@ fn reset_defaults_guards_read_only_previews_reverts_on_cancel_and_restores_sort_
         "            SettingsUiAction::Save => {",
     );
     assert!(
-        cancel_arm.contains("self.apply_theme_choice(persisted, cx)"),
-        "Cancel must revert any theme live preview including ResetDefaults"
+        cancel_arm.contains("self.close_modal_if(ModalKind::SettingsUi, cx)"),
+        "Cancel must close SettingsUi through close_modal_if/set_active_modal"
+    );
+    let modal_source = include_str!("../modal_accessors.rs");
+    let set_modal_fn = source_region(
+        modal_source,
+        "    pub(super) fn set_active_modal(&mut self, next: Option<ActiveModal>, cx: &mut Context<Self>) {",
+        "    pub(super) fn close_modal_if(",
     );
     assert!(
-        cancel_arm.contains("set_prefer_default_app_icons(self.settings.use_default_app_icons)"),
-        "Cancel must revert the default-app-icon live preview"
+        set_modal_fn.contains("ActiveModal::SettingsUi(prev)"),
+        "set_active_modal must clean up live previews on every SettingsUi exit path"
+    );
+    assert!(
+        set_modal_fn.contains("self.apply_theme_choice(persisted, cx)"),
+        "set_active_modal must revert any theme live preview including ResetDefaults"
+    );
+    assert!(
+        set_modal_fn.contains("set_prefer_default_app_icons(self.settings.use_default_app_icons)"),
+        "set_active_modal must revert the default-app-icon live preview"
     );
 
     let save_arm = source_region(

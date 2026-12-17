@@ -77,16 +77,7 @@ impl Explorer {
         // AJ07/AJ09: let the dialog show its read-only footer and disable Save
         // instead of silently accepting edits that `Settings::save` will no-op.
         state.set_read_only(self.settings.ui_is_read_only());
-        let theme_choice = match self.settings.theme_choice {
-            crate::settings::ThemeChoice::Dark => "dark",
-            crate::settings::ThemeChoice::Light => "light",
-            crate::settings::ThemeChoice::WarmLight => "warm_light",
-            crate::settings::ThemeChoice::Nord => "nord",
-            crate::settings::ThemeChoice::HighContrastLight => "high_contrast_light",
-            crate::settings::ThemeChoice::HighContrastDark => "high_contrast_dark",
-            crate::settings::ThemeChoice::System => "system",
-        };
-        state.set_theme_choice(theme_choice);
+        state.set_theme_choice(self.settings.theme_choice.as_str());
         state.set_view_choice(if self.settings.view == ViewLayout::Icons {
             "icons"
         } else {
@@ -156,15 +147,8 @@ impl SettingsUiHost for Explorer {
                 }
             }
             SettingsUiAction::SetTheme(value) => {
-                let preview = match value.as_str() {
-                    "light" => crate::settings::ThemeChoice::Light,
-                    "warm_light" => crate::settings::ThemeChoice::WarmLight,
-                    "nord" => crate::settings::ThemeChoice::Nord,
-                    "high_contrast_light" => crate::settings::ThemeChoice::HighContrastLight,
-                    "high_contrast_dark" => crate::settings::ThemeChoice::HighContrastDark,
-                    "system" => crate::settings::ThemeChoice::System,
-                    _ => crate::settings::ThemeChoice::Dark,
-                };
+                let preview = crate::settings::ThemeChoice::parse_str(value.as_str())
+                    .unwrap_or(crate::settings::ThemeChoice::Dark);
                 if let Some(state) = self.settings_ui_mut() {
                     state.set_theme_choice(value);
                     state.dirty = true;
@@ -265,24 +249,8 @@ impl SettingsUiHost for Explorer {
                 }
             }
             SettingsUiAction::Cancel => {
-                let persisted = self.settings.theme_choice;
-                let persisted_str = match persisted {
-                    crate::settings::ThemeChoice::Light => "light",
-                    crate::settings::ThemeChoice::Dark => "dark",
-                    crate::settings::ThemeChoice::WarmLight => "warm_light",
-                    crate::settings::ThemeChoice::Nord => "nord",
-                    crate::settings::ThemeChoice::HighContrastLight => "high_contrast_light",
-                    crate::settings::ThemeChoice::HighContrastDark => "high_contrast_dark",
-                    crate::settings::ThemeChoice::System => "system",
-                };
-                let previewed_theme = self
-                    .settings_ui()
-                    .is_some_and(|state| state.theme_choice != persisted_str);
-                if previewed_theme {
-                    self.apply_theme_choice(persisted, cx);
-                }
-                self.system_icon_resolver
-                    .set_prefer_default_app_icons(self.settings.use_default_app_icons);
+                // `set_active_modal` restores any unsaved theme / default-app-icon
+                // live preview when evicting `ActiveModal::SettingsUi`.
                 self.close_modal_if(ModalKind::SettingsUi, cx);
                 self.focus_list_on_next_render = true;
                 cx.notify();
@@ -380,15 +348,8 @@ impl SettingsUiHost for Explorer {
                     return;
                 }
 
-                let theme = match theme_choice.as_str() {
-                    "light" => crate::settings::ThemeChoice::Light,
-                    "warm_light" => crate::settings::ThemeChoice::WarmLight,
-                    "nord" => crate::settings::ThemeChoice::Nord,
-                    "high_contrast_light" => crate::settings::ThemeChoice::HighContrastLight,
-                    "high_contrast_dark" => crate::settings::ThemeChoice::HighContrastDark,
-                    "system" => crate::settings::ThemeChoice::System,
-                    _ => crate::settings::ThemeChoice::Dark,
-                };
+                let theme = crate::settings::ThemeChoice::parse_str(theme_choice.as_str())
+                    .unwrap_or(crate::settings::ThemeChoice::Dark);
                 // Compare against the pre-edit snapshot, not the resolved mode:
                 // changing the persisted preference is worth reporting even
                 // when the effective theme stays the same (e.g. System→Dark on

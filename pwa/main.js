@@ -1921,6 +1921,7 @@ if (typeof module !== 'undefined' && module.exports) {
     openNativeDialog,
     closeNativeDialog,
     isDialogBackdropClick,
+    wireDialogBackdropClose,
     populateDetailsDialog,
   };
 }

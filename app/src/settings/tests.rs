@@ -155,7 +155,7 @@ fn resolve_theme_maps_choice_and_system_appearance() {
 }
 
 #[test]
-fn next_theme_choice_cycles_through_all_three_options() {
+fn next_theme_choice_cycles_through_all_seven_options() {
     // AX10: derive expectations from the option list instead of three
     // hand-written assertions, so adding/reordering an option cannot leave
     // this helper silently out of step with the settings UI.
@@ -169,6 +169,8 @@ fn next_theme_choice_cycles_through_all_three_options() {
         (ThemeChoice::System, "system"),
     ];
     for (index, (choice, persisted)) in options.iter().enumerate() {
+        assert_eq!(choice.as_str(), *persisted);
+        assert_eq!(ThemeChoice::parse_str(persisted), Some(*choice));
         let next = next_theme_choice(*choice);
         let (expected_choice, expected_value) = options[(index + 1) % options.len()];
         assert_eq!(next, expected_choice, "{persisted} must advance one step");

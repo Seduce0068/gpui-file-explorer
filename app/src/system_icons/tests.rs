@@ -1025,3 +1025,44 @@ fn default_app_icon_respects_removed_associations_hidden_and_pixmaps_fallback() 
     let png = fixture_entry("photo.png", false, false);
     assert_eq!(resolver.icon_path_for_entry(&png, 32), Some(abs_icon));
 }
+
+#[test]
+fn default_app_icon_strips_extension_for_themes_and_rejects_traversal() {
+    let tree = TempIconTree::new("default-app-ext-and-traversal");
+    let app_icon = tree.put("hicolor", "apps", "48", "firefox", "svg");
+
+    let mut resolver = SystemIconResolver {
+        roots: vec![tree.root().to_path_buf()],
+        themes: vec!["hicolor".to_string()],
+        cache: std::collections::HashMap::new(),
+        cache_order: std::collections::VecDeque::new(),
+        cache_capacity: 64,
+        dir_exists_cache: std::collections::HashMap::new(),
+        prefer_dark: false,
+        prefer_default_app_icons: true,
+        default_app: super::default_app::DefaultAppResolver::from_paths(Vec::new(), Vec::new()),
+        pixmap_dirs: Vec::new(),
+    };
+
+    // `.desktop` Icon= values frequently carry a `.png`/`.svg` suffix even when
+    // referencing a themed icon; theme lookup must strip it rather than searching
+    // for `firefox.png.svg`.
+    assert_eq!(
+        resolver.icon_path_for_app_icon("firefox.png", 48),
+        Some(app_icon.clone())
+    );
+    assert_eq!(
+        resolver.icon_path_for_app_icon("firefox.SVG", 48),
+        Some(app_icon)
+    );
+
+    // Relative path-traversal or empty icon names must be rejected before lookup.
+    assert_eq!(resolver.icon_path_for_app_icon("", 48), None);
+    assert_eq!(resolver.icon_path_for_app_icon("../firefox", 48), None);
+    assert_eq!(resolver.icon_path_for_app_icon("sub/firefox", 48), None);
+    assert_eq!(resolver.icon_path_for_app_icon("sub\\firefox", 48), None);
+
+    // Non-ASCII icon names must never panic on UTF-8 char-boundary checks.
+    assert_eq!(resolver.icon_path_for_app_icon("メモ", 48), None);
+    assert_eq!(resolver.icon_path_for_app_icon("メモ.png", 48), None);
+}

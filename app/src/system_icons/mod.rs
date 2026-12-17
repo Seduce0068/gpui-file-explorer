@@ -308,12 +308,16 @@ impl SystemIconResolver {
         if icon_path.is_absolute() {
             return icon_path.is_file().then(|| icon_path.to_path_buf());
         }
+        if icon.is_empty() || icon.contains('/') || icon.contains('\\') || icon.contains("..") {
+            return None;
+        }
         let size = size.max(1);
         let key = (format!("app:{icon}"), size);
         if let Some(cached) = self.cache.get(&key) {
             return cached.clone();
         }
-        let mut found = self.search_themes(icon, size, &APP_CONTEXTS);
+        let theme_name = strip_icon_extension(icon);
+        let mut found = self.search_themes(theme_name, size, &APP_CONTEXTS);
         if found.is_none() {
             found = self.search_pixmaps(icon);
         }
@@ -609,6 +613,20 @@ fn extension_icon_names(extension: &str) -> Option<&'static [&'static str]> {
         .iter()
         .find(|(ext, _)| *ext == extension.as_str())
         .map(|(_, names)| *names)
+}
+
+/// Strip a trailing `.svg`, `.png`, or `.xpm` suffix from a relative `.desktop`
+/// `Icon=` value (checking UTF-8 char boundaries) before querying icon themes.
+fn strip_icon_extension(icon: &str) -> &str {
+    for suffix in [".svg", ".png", ".xpm"] {
+        if icon.len() > suffix.len() {
+            let split = icon.len() - suffix.len();
+            if icon.is_char_boundary(split) && icon[split..].eq_ignore_ascii_case(suffix) {
+                return &icon[..split];
+            }
+        }
+    }
+    icon
 }
 
 /// Build the alternative names to try for a given primary icon name.
