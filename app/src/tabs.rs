@@ -79,6 +79,17 @@ impl Tabs {
         &self.tabs
     }
 
+    pub fn has_closed_tabs(&self) -> bool {
+        !self.closed.is_empty()
+    }
+
+    fn push_closed_into(closed: &mut Vec<Tab>, tab: Tab) {
+        closed.push(tab);
+        if closed.len() > MAX_CLOSED_TABS {
+            closed.remove(0);
+        }
+    }
+
     /// Store the current directory/history into the active tab (called after
     /// navigation before switching/closing tabs).
     pub fn sync(&mut self, cwd: PathBuf, history: History) {
@@ -104,6 +115,20 @@ impl Tabs {
         self.active
     }
 
+    /// Duplicate the tab at `index`, inserting the copy right after it and
+    /// activating it. Returns `None` when the tab cap is reached or `index` is
+    /// out of range.
+    pub fn duplicate_at(&mut self, index: usize) -> Option<Tab> {
+        if !self.can_open_tab() || index >= self.tabs.len() {
+            return None;
+        }
+        let cwd = self.tabs[index].cwd.clone();
+        let insert_at = index + 1;
+        self.tabs.insert(insert_at, Tab::new(cwd));
+        self.active = insert_at;
+        Some(self.tabs[self.active].clone())
+    }
+
     /// Make `index` active and return a copy of the tab, or `None` when the
     /// index is out of range or already active.
     pub fn activate(&mut self, index: usize) -> Option<Tab> {
@@ -114,21 +139,85 @@ impl Tabs {
         Some(self.tabs[index].clone())
     }
 
-    /// Close the active tab. Returns the new active tab, or `None` when this is
-    /// the last tab (closing it is refused).
-    pub fn close_active(&mut self) -> Option<Tab> {
-        if self.tabs.len() <= 1 {
+    /// Close the tab at `index`. Returns `(active_tab, active_changed)`, or
+    /// `None` when this is the last tab or `index` is out of range.
+    pub fn close_at(&mut self, index: usize) -> Option<(Tab, bool)> {
+        if self.tabs.len() <= 1 || index >= self.tabs.len() {
             return None;
         }
-        let closed = self.tabs.remove(self.active);
-        self.closed.push(closed);
-        if self.closed.len() > MAX_CLOSED_TABS {
-            self.closed.remove(0);
-        }
-        if self.active >= self.tabs.len() {
+        let closed = self.tabs.remove(index);
+        Self::push_closed_into(&mut self.closed, closed);
+        let active_changed = index == self.active;
+        if index < self.active {
+            self.active -= 1;
+        } else if self.active >= self.tabs.len() {
             self.active = self.tabs.len() - 1;
         }
-        Some(self.tabs[self.active].clone())
+        Some((self.tabs[self.active].clone(), active_changed))
+    }
+
+    /// Close the active tab. Returns the new active tab, or `None` when this is
+    /// the last tab (closing it is refused).
+    #[cfg(test)]
+    pub fn close_active(&mut self) -> Option<Tab> {
+        self.close_at(self.active).map(|(tab, _)| tab)
+    }
+
+    /// Close every tab except `keep_index`. Returns `(kept_tab, active_changed)`,
+    /// or `None` when there is only one tab or `keep_index` is out of range.
+    pub fn close_others(&mut self, keep_index: usize) -> Option<(Tab, bool)> {
+        if self.tabs.len() <= 1 || keep_index >= self.tabs.len() {
+            return None;
+        }
+        let active_changed = self.active != keep_index;
+        let mut kept = None;
+        for (i, tab) in self.tabs.drain(..).enumerate() {
+            if i == keep_index {
+                kept = Some(tab);
+            } else {
+                Self::push_closed_into(&mut self.closed, tab);
+            }
+        }
+        let kept = kept?;
+        self.tabs.push(kept);
+        self.active = 0;
+        Some((self.tabs[0].clone(), active_changed))
+    }
+
+    /// Close all tabs strictly to the right of `index`. Returns
+    /// `(active_tab, active_changed)`, or `None` when `index` is already the
+    /// last tab or out of range.
+    pub fn close_to_right(&mut self, index: usize) -> Option<(Tab, bool)> {
+        if index + 1 >= self.tabs.len() {
+            return None;
+        }
+        let active_changed = self.active > index;
+        for tab in self.tabs.drain(index + 1..) {
+            Self::push_closed_into(&mut self.closed, tab);
+        }
+        if active_changed {
+            self.active = index;
+        }
+        Some((self.tabs[self.active].clone(), active_changed))
+    }
+
+    /// Close all tabs strictly to the left of `index`. Returns
+    /// `(active_tab, active_changed)`, or `None` when `index == 0` or out of
+    /// range.
+    pub fn close_to_left(&mut self, index: usize) -> Option<(Tab, bool)> {
+        if index == 0 || index >= self.tabs.len() {
+            return None;
+        }
+        let active_changed = self.active < index;
+        for tab in self.tabs.drain(0..index) {
+            Self::push_closed_into(&mut self.closed, tab);
+        }
+        if active_changed {
+            self.active = 0;
+        } else {
+            self.active -= index;
+        }
+        Some((self.tabs[self.active].clone(), active_changed))
     }
 
     /// Reopen the most recently closed tab with its cwd *and* history intact.
@@ -196,6 +285,7 @@ mod tests {
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs.active_index(), 0);
         assert_eq!(tabs.active().cwd, p("/a"));
+        assert!(!tabs.has_closed_tabs());
     }
 
     #[test]
@@ -214,8 +304,6 @@ mod tests {
         tabs.sync(p("/c"), history);
         assert_eq!(tabs.tabs()[1].cwd, p("/c"));
         assert_eq!(tabs.tabs()[0].cwd, p("/a"));
-        // The history must actually be stored in the active tab, not merely
-        // used to update the cwd; the other tab keeps its empty history.
         assert_eq!(
             tabs.tabs()[1].history.snapshot(),
             expected,
@@ -248,6 +336,7 @@ mod tests {
     fn closing_the_last_tab_is_refused() {
         let mut tabs = Tabs::new(p("/a"));
         assert!(tabs.close_active().is_none());
+        assert!(tabs.close_at(0).is_none());
         assert_eq!(tabs.len(), 1);
     }
 
@@ -256,11 +345,11 @@ mod tests {
         let mut tabs = Tabs::new(p("/a"));
         tabs.new_tab(p("/b"));
         tabs.new_tab(p("/c"));
-        // active = /c (index 2); closing selects index 1 (/b)
         let next = tabs.close_active().expect("closed");
         assert_eq!(next.cwd, p("/b"));
         assert_eq!(tabs.len(), 2);
         assert_eq!(tabs.active_index(), 1);
+        assert!(tabs.has_closed_tabs());
     }
 
     #[test]
@@ -268,8 +357,6 @@ mod tests {
         let mut tabs = Tabs::new(p("/a"));
         tabs.new_tab(p("/b"));
         tabs.new_tab(p("/c"));
-        // active = /a (index 0); closing a non-last tab keeps the index,
-        // so the tab that shifts into index 0 (/b) becomes active.
         assert!(tabs.activate(0).is_some(), "make /a active");
         let next = tabs.close_active().expect("closed");
         assert_eq!(next.cwd, p("/b"));
@@ -280,11 +367,96 @@ mod tests {
     }
 
     #[test]
+    fn close_at_handles_inactive_before_and_after_active() {
+        let mut tabs = Tabs::new(p("/a"));
+        tabs.new_tab(p("/b"));
+        tabs.new_tab(p("/c"));
+        tabs.activate(1); // active = /b (index 1)
+
+        // Closing before active shifts active index left without changing active tab.
+        let (active, changed) = tabs.close_at(0).expect("close /a");
+        assert_eq!(active.cwd, p("/b"));
+        assert!(!changed);
+        assert_eq!(tabs.active_index(), 0);
+
+        // Closing after active keeps active index and tab unchanged.
+        let (active, changed) = tabs.close_at(1).expect("close /c");
+        assert_eq!(active.cwd, p("/b"));
+        assert!(!changed);
+        assert_eq!(tabs.active_index(), 0);
+        assert_eq!(tabs.len(), 1);
+
+        // Out-of-range and last-tab refusals.
+        assert!(tabs.close_at(0).is_none());
+        assert!(tabs.close_at(5).is_none());
+    }
+
+    #[test]
+    fn close_others_keeps_only_target_and_records_closed_tabs() {
+        let mut tabs = Tabs::new(p("/a"));
+        tabs.new_tab(p("/b"));
+        tabs.new_tab(p("/c"));
+        // active = /c (index 2); keep /b (index 1)
+        let (kept, changed) = tabs.close_others(1).expect("close others");
+        assert_eq!(kept.cwd, p("/b"));
+        assert!(changed);
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs.active_index(), 0);
+        assert!(tabs.close_others(0).is_none());
+        // Most recently pushed closed tab is /c, then /a.
+        assert_eq!(tabs.restore_last_closed().map(|t| t.cwd), Some(p("/c")));
+        assert_eq!(tabs.restore_last_closed().map(|t| t.cwd), Some(p("/a")));
+    }
+
+    #[test]
+    fn close_to_right_and_left_update_active_and_closed_stack() {
+        let mut tabs = Tabs::new(p("/a"));
+        tabs.new_tab(p("/b"));
+        tabs.new_tab(p("/c"));
+        tabs.new_tab(p("/d"));
+        // active = /d (3). Close right of /b (1) -> removes /c, /d; active becomes /b (1).
+        let (active, changed) = tabs.close_to_right(1).expect("close right");
+        assert_eq!(active.cwd, p("/b"));
+        assert!(changed);
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs.active_index(), 1);
+        assert!(tabs.close_to_right(1).is_none());
+
+        // Add /e, active = /e (2). Close left of /b (1) -> removes /a; active shifts to 1 (/e).
+        tabs.new_tab(p("/e"));
+        let (active, changed) = tabs.close_to_left(1).expect("close left");
+        assert_eq!(active.cwd, p("/e"));
+        assert!(!changed);
+        assert_eq!(tabs.active_index(), 1);
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs.close_to_left(0).is_none());
+    }
+
+    #[test]
+    fn duplicate_at_inserts_adjacent_and_respects_cap() {
+        use super::MAX_TABS;
+
+        let mut tabs = Tabs::new(p("/a"));
+        tabs.new_tab(p("/b"));
+        let dup = tabs.duplicate_at(0).expect("duplicate /a");
+        assert_eq!(dup.cwd, p("/a"));
+        assert_eq!(tabs.active_index(), 1);
+        let order: Vec<_> = tabs.tabs().iter().map(|t| t.cwd.clone()).collect();
+        assert_eq!(order, vec![p("/a"), p("/a"), p("/b")]);
+
+        assert!(tabs.duplicate_at(99).is_none());
+
+        while tabs.len() < MAX_TABS {
+            tabs.new_tab(p("/fill"));
+        }
+        assert!(tabs.duplicate_at(0).is_none());
+    }
+
+    #[test]
     fn restore_last_closed_reopens_most_recent_tab() {
         let mut tabs = Tabs::new(p("/a"));
         tabs.new_tab(p("/b"));
         tabs.new_tab(p("/c"));
-        // Close /c then /b; the most recent closed is /b.
         tabs.close_active();
         tabs.close_active();
         assert_eq!(tabs.len(), 1);
@@ -296,13 +468,13 @@ mod tests {
         assert_eq!(tabs.restore_last_closed().map(|tab| tab.cwd), Some(p("/c")));
         assert_eq!(tabs.len(), 3);
         assert_eq!(tabs.restore_last_closed(), None);
+        assert!(!tabs.has_closed_tabs());
     }
 
     #[test]
     fn restore_last_closed_reattaches_back_history() {
         let mut tabs = Tabs::new(p("/a"));
         tabs.new_tab(p("/b"));
-        // Give the /b tab a real back entry before closing it.
         let mut history = History::new();
         history.visit(p("/b"), p("/child"));
         tabs.sync(p("/child"), history);
@@ -341,8 +513,6 @@ mod tests {
         assert_eq!(tabs.len(), MAX_TABS);
         assert!(!tabs.can_open_tab(), "32 tabs: the cap is reached");
 
-        // A refused restore must not consume the closed tab. (`close_active`
-        // returns the tab that becomes active, not the closed one.)
         tabs.close_active().expect("close a tab");
         assert_eq!(tabs.len(), MAX_TABS - 1);
         tabs.new_tab(p("/31-again"));
@@ -380,7 +550,6 @@ mod tests {
         let mut tabs = Tabs::new(p("/a"));
         tabs.new_tab(p("/b"));
         tabs.new_tab(p("/c"));
-        // active = /c (index 2)
         assert!(tabs.move_active_left());
         let order: Vec<_> = tabs.tabs().iter().map(|tab| tab.cwd.clone()).collect();
         assert_eq!(order, vec![p("/a"), p("/c"), p("/b")]);

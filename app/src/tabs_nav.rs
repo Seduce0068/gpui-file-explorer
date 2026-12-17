@@ -217,7 +217,28 @@ impl Explorer {
         this.new_tab_at(target, cx);
     }
 
+    fn finish_tab_mutation(
+        &mut self,
+        active_tab: Tab,
+        active_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if active_changed {
+            self.load_tab(active_tab, cx);
+        } else {
+            self.persist_tabs();
+            let saved = self.save_settings();
+            self.status = settings_write_status(&self.settings, saved, true, String::new());
+            cx.notify();
+        }
+    }
+
     pub(super) fn close_tab(&mut self, cx: &mut Context<Self>) {
+        let active = self.tabs.active_index();
+        self.close_tab_at(active, cx);
+    }
+
+    pub(super) fn close_tab_at(&mut self, index: usize, cx: &mut Context<Self>) {
         if !self.guard_tab_view(cx) {
             return;
         }
@@ -227,8 +248,67 @@ impl Explorer {
             return;
         }
         self.sync_active_tab();
-        if let Some(tab) = self.tabs.close_active() {
+        if let Some((tab, active_changed)) = self.tabs.close_at(index) {
+            self.finish_tab_mutation(tab, active_changed, cx);
+        }
+    }
+
+    pub(super) fn close_other_tabs(&mut self, keep_index: usize, cx: &mut Context<Self>) {
+        if !self.guard_tab_view(cx) {
+            return;
+        }
+        if self.tabs.len() <= 1 {
+            self.status = STATUS_LAST_TAB.to_string();
+            cx.notify();
+            return;
+        }
+        self.sync_active_tab();
+        if let Some((tab, active_changed)) = self.tabs.close_others(keep_index) {
+            self.finish_tab_mutation(tab, active_changed, cx);
+        }
+    }
+
+    pub(super) fn close_tabs_to_left(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.guard_tab_view(cx) {
+            return;
+        }
+        self.sync_active_tab();
+        if let Some((tab, active_changed)) = self.tabs.close_to_left(index) {
+            self.finish_tab_mutation(tab, active_changed, cx);
+        }
+    }
+
+    pub(super) fn close_tabs_to_right(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.guard_tab_view(cx) {
+            return;
+        }
+        self.sync_active_tab();
+        if let Some((tab, active_changed)) = self.tabs.close_to_right(index) {
+            self.finish_tab_mutation(tab, active_changed, cx);
+        }
+    }
+
+    pub(super) fn duplicate_tab_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.try_new_tab(cx) {
+            return;
+        }
+        self.sync_active_tab();
+        if let Some(tab) = self.tabs.duplicate_at(index) {
             self.load_tab(tab, cx);
+        }
+    }
+
+    pub(super) fn copy_tab_path(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.sync_active_tab();
+        if let Some(path) = self.tabs.tabs().get(index).map(|tab| tab.cwd.clone()) {
+            self.copy_path(path, cx);
+        }
+    }
+
+    pub(super) fn open_tab_in_terminal(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.sync_active_tab();
+        if let Some(path) = self.tabs.tabs().get(index).map(|tab| tab.cwd.clone()) {
+            self.open_terminal(path, cx);
         }
     }
 

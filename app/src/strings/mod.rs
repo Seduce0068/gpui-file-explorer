@@ -142,6 +142,18 @@ pub const LOAD_ERROR_PERMISSION_DISPLAY: &str = "アクセスできません";
 pub const EMPTY_AREA_MENU_NEW_FOLDER: &str = "新規フォルダ";
 pub const EMPTY_AREA_MENU_RELOAD: &str = "再読込 (F5)";
 
+/// タブ右クリックメニューの項目とツールバーの設定ボタンツールチップ。
+pub const TAB_MENU_NEW_TAB: &str = "新しいタブ (Ctrl+T)";
+pub const TAB_MENU_DUPLICATE: &str = "タブを複製";
+pub const TAB_MENU_RESTORE_CLOSED: &str = "閉じたタブを復元 (Ctrl+Shift+T)";
+pub const TAB_MENU_COPY_PATH: &str = "パスをコピー";
+pub const TAB_MENU_OPEN_TERMINAL: &str = "ターミナルで開く";
+pub const TAB_MENU_CLOSE: &str = "タブを閉じる";
+pub const TAB_MENU_CLOSE_OTHERS: &str = "他のタブを閉じる";
+pub const TAB_MENU_CLOSE_LEFT: &str = "左側のタブを閉じる";
+pub const TAB_MENU_CLOSE_RIGHT: &str = "右側のタブを閉じる";
+pub const TOOLBAR_SETTINGS_TOOLTIP: &str = "設定 (Ctrl+,)";
+
 // ---------------------------------------------------------------------------
 // AC07 / AC08 / AC09: 追加の正規文言
 //

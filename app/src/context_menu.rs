@@ -155,6 +155,121 @@ impl Explorer {
         });
     }
 
+    /// Context menu for a tab in the tab bar (right-click on any tab).
+    ///
+    /// Queries live tab count, cap, and closed-tab availability when opened so
+    /// disabled states always reflect current state.
+    pub(super) fn tab_menu(
+        entity: Entity<Self>,
+        index: usize,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let weak = entity.downgrade();
+        move |menu, _window, menu_cx| {
+            let (tab_count, can_open, has_closed) = weak
+                .update(menu_cx, |this, _cx| {
+                    (
+                        this.tabs.len(),
+                        this.tabs.can_open_tab(),
+                        this.tabs.has_closed_tabs(),
+                    )
+                })
+                .unwrap_or((1, false, false));
+
+            let can_close = tab_count > 1 && index < tab_count;
+            let can_close_left = index > 0 && index < tab_count;
+            let can_close_right = index + 1 < tab_count;
+
+            let new_weak = weak.clone();
+            let dup_weak = weak.clone();
+            let restore_weak = weak.clone();
+            let copy_weak = weak.clone();
+            let term_weak = weak.clone();
+            let close_weak = weak.clone();
+            let close_others_weak = weak.clone();
+            let close_left_weak = weak.clone();
+            let close_right_weak = weak.clone();
+
+            menu.item(
+                PopupMenuItem::new(TAB_MENU_NEW_TAB)
+                    .icon(Icon::new(IconName::Plus))
+                    .disabled(!can_open)
+                    .on_click(move |_, _window, cx| {
+                        let _ = new_weak.update(cx, |this, cx| this.new_tab(cx));
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(TAB_MENU_DUPLICATE)
+                    .icon(Icon::new(IconName::CopyPlus))
+                    .disabled(!can_open || index >= tab_count)
+                    .on_click(move |_, _window, cx| {
+                        let _ = dup_weak.update(cx, |this, cx| this.duplicate_tab_at(index, cx));
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(TAB_MENU_RESTORE_CLOSED)
+                    .icon(Icon::new(IconName::RotateCcw))
+                    .disabled(!has_closed || !can_open)
+                    .on_click(move |_, _window, cx| {
+                        let _ = restore_weak.update(cx, |this, cx| this.restore_closed_tab(cx));
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(TAB_MENU_COPY_PATH)
+                    .icon(Icon::new(IconName::Copy))
+                    .disabled(index >= tab_count)
+                    .on_click(move |_, _window, cx| {
+                        let _ = copy_weak.update(cx, |this, cx| this.copy_tab_path(index, cx));
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(TAB_MENU_OPEN_TERMINAL)
+                    .icon(Icon::new(IconName::Terminal))
+                    .disabled(index >= tab_count)
+                    .on_click(move |_, _window, cx| {
+                        let _ =
+                            term_weak.update(cx, |this, cx| this.open_tab_in_terminal(index, cx));
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(TAB_MENU_CLOSE)
+                    .icon(Icon::new(IconName::X))
+                    .disabled(!can_close)
+                    .on_click(move |_, _window, cx| {
+                        let _ = close_weak.update(cx, |this, cx| this.close_tab_at(index, cx));
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(TAB_MENU_CLOSE_OTHERS)
+                    .icon(Icon::new(IconName::CircleX))
+                    .disabled(!can_close)
+                    .on_click(move |_, _window, cx| {
+                        let _ = close_others_weak
+                            .update(cx, |this, cx| this.close_other_tabs(index, cx));
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(TAB_MENU_CLOSE_LEFT)
+                    .icon(Icon::new(IconName::ArrowLeftToLine))
+                    .disabled(!can_close_left)
+                    .on_click(move |_, _window, cx| {
+                        let _ = close_left_weak
+                            .update(cx, |this, cx| this.close_tabs_to_left(index, cx));
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(TAB_MENU_CLOSE_RIGHT)
+                    .icon(Icon::new(IconName::ArrowRightToLine))
+                    .disabled(!can_close_right)
+                    .on_click(move |_, _window, cx| {
+                        let _ = close_right_weak
+                            .update(cx, |this, cx| this.close_tabs_to_right(index, cx));
+                    }),
+            )
+        }
+    }
+
     /// BM01 / DESIGN §3.2 / AC-12: context menu for the empty list background.
     ///
     /// Deliberately smaller than [`Self::entry_menu`]: there is no row target,
