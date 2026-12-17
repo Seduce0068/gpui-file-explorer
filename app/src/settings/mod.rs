@@ -311,6 +311,10 @@ fn default_show_thumbnails() -> bool {
     true
 }
 
+fn default_use_default_app_icons() -> bool {
+    true
+}
+
 /// Legacy two-state cycle on the *resolved* mode, retained for the historical
 /// serialization test only. Production code cycles the persisted preference
 /// with [`next_theme_choice`] and derives the effective mode with
@@ -936,6 +940,11 @@ pub struct Settings {
     /// nothing further for [`Settings::validate`] to clamp (asserted by tests).
     #[serde(default = "default_show_thumbnails")]
     pub show_thumbnails: bool,
+    /// Resolve regular-file icons from the configured XDG default opening
+    /// application (`mimeapps.list` -> `.desktop` `Icon=`) before falling back
+    /// to MIME-type icons.
+    #[serde(default = "default_use_default_app_icons")]
+    pub use_default_app_icons: bool,
     /// NW07: visibility, order and widths of the details-view header columns.
     /// Added after v1: older files get the historical four-column layout via
     /// the field-level serde default.
@@ -1053,6 +1062,7 @@ impl Default for Settings {
             sort: SortSpec::default(),
             show_hidden: false,
             show_thumbnails: default_show_thumbnails(),
+            use_default_app_icons: default_use_default_app_icons(),
             column_prefs: ColumnPrefs::default(),
             view: ViewLayout::Details,
             theme: default_theme(),

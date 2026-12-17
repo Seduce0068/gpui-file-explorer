@@ -102,6 +102,7 @@ impl Explorer {
         state.set_column_prefs(self.settings.column_prefs.clone());
         state.set_show_hidden(self.settings.show_hidden);
         state.set_show_thumbnails(self.settings.show_thumbnails);
+        state.set_use_default_app_icons(self.settings.use_default_app_icons);
         state.observe_inputs(cx);
         // `observe_inputs` only watches the search box. The text editors never
         // emit `SetTerminal`/`SetKeymap`, so watch their `Change` events here to
@@ -198,6 +199,15 @@ impl SettingsUiHost for Explorer {
                     cx.notify();
                 }
             }
+            SettingsUiAction::ToggleDefaultAppIcons(value) => {
+                if let Some(state) = self.settings_ui_mut() {
+                    state.set_use_default_app_icons(value);
+                    state.dirty = true;
+                }
+                self.system_icon_resolver
+                    .set_prefer_default_app_icons(value);
+                cx.notify();
+            }
             SettingsUiAction::SetColumnVisible { key, visible } => {
                 if let Some(state) = self.settings_ui_mut() {
                     let next = crate::settings_ui::column_visibility(
@@ -235,7 +245,23 @@ impl SettingsUiHost for Explorer {
             }
             SettingsUiAction::Cancel => {
                 let persisted = self.settings.theme_choice;
-                self.apply_theme_choice(persisted, cx);
+                let persisted_str = match persisted {
+                    crate::settings::ThemeChoice::Light => "light",
+                    crate::settings::ThemeChoice::Dark => "dark",
+                    crate::settings::ThemeChoice::WarmLight => "warm_light",
+                    crate::settings::ThemeChoice::Nord => "nord",
+                    crate::settings::ThemeChoice::HighContrastLight => "high_contrast_light",
+                    crate::settings::ThemeChoice::HighContrastDark => "high_contrast_dark",
+                    crate::settings::ThemeChoice::System => "system",
+                };
+                let previewed_theme = self
+                    .settings_ui()
+                    .is_some_and(|state| state.theme_choice != persisted_str);
+                if previewed_theme {
+                    self.apply_theme_choice(persisted, cx);
+                }
+                self.system_icon_resolver
+                    .set_prefer_default_app_icons(self.settings.use_default_app_icons);
                 self.close_modal_if(ModalKind::SettingsUi, cx);
                 self.focus_list_on_next_render = true;
                 cx.notify();
@@ -255,6 +281,7 @@ impl SettingsUiHost for Explorer {
                     column_prefs,
                     show_hidden,
                     show_thumbnails,
+                    use_default_app_icons,
                 ) = {
                     let Some(state) = self.settings_ui() else {
                         return;
@@ -268,6 +295,7 @@ impl SettingsUiHost for Explorer {
                         state.column_prefs.clone(),
                         state.show_hidden,
                         state.show_thumbnails,
+                        state.use_default_app_icons,
                     )
                 };
 
@@ -355,6 +383,9 @@ impl SettingsUiHost for Explorer {
                 };
                 self.settings.show_hidden = show_hidden;
                 self.settings.show_thumbnails = show_thumbnails;
+                self.settings.use_default_app_icons = use_default_app_icons;
+                self.system_icon_resolver
+                    .set_prefer_default_app_icons(use_default_app_icons);
                 let sort_key = match sort_choice.as_str() {
                     "kind" => SortKey::Kind,
                     "size" => SortKey::Size,

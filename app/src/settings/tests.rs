@@ -810,6 +810,7 @@ fn json_shape_matches_design() {
         },
         "show_hidden": false,
         "show_thumbnails": true,
+        "use_default_app_icons": true,
         "column_prefs": {
             "visible": ["name", "kind", "size", "modified"],
             "widths": {}
@@ -1304,7 +1305,7 @@ fn salvage_settings_has_a_type_check_for_every_persisted_field() {
     let fields = default
         .as_object()
         .expect("Settings serializes to a JSON object");
-    assert_eq!(fields.len(), 19, "unexpected set of persisted fields");
+    assert_eq!(fields.len(), 20, "unexpected set of persisted fields");
 
     // Replace every persisted field with a value of the wrong JSON type:
     // strings become numbers, null becomes a bool, everything else becomes

@@ -192,6 +192,8 @@ impl Explorer {
         let restored = settings_restoring_preview_fields(&snapshot, &self.settings);
         self.settings = restored;
         self.keymap = KeyMap::from_settings(&self.settings);
+        self.system_icon_resolver
+            .set_prefer_default_app_icons(self.settings.use_default_app_icons);
         // The preview may have pinned the component theme with `Theme::change`;
         // restoring a System preference must keep following the OS. The flag
         // lets the same entry point handle that without a second sync block,

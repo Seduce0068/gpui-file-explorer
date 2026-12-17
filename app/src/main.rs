@@ -526,6 +526,7 @@ impl Explorer {
         // render already uses breeze-dark on a dark theme.
         let mut system_icon_resolver = SystemIconResolver::new();
         system_icon_resolver.set_prefer_dark(effective_theme.is_dark());
+        system_icon_resolver.set_prefer_default_app_icons(settings.use_default_app_icons);
         let mut this = Self {
             settings,
             palette,
