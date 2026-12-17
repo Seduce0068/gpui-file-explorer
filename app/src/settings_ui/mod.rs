@@ -168,6 +168,9 @@ pub enum SettingsUiAction {
     Save,
     /// Discard edits and close the overlay.
     Cancel,
+    /// Reset appearance & file display options in the form to shipped defaults
+    /// (reversible via Cancel until Save is pressed).
+    ResetDefaults,
     /// Switch to the given preferences page.
     Tab(SettingsTab),
     /// Change the theme choice (`dark` / `light` / `system`).
@@ -686,6 +689,8 @@ pub struct SettingsRowValues<'a> {
     pub hidden: bool,
     /// AK02: current "show image thumbnails" switch state.
     pub thumbnails: bool,
+    /// Current "use default-opening application icons" switch state.
+    pub default_app_icons: bool,
 }
 
 /// Map a bare letter pressed on a settings page to the row it controls.
@@ -736,6 +741,9 @@ pub fn settings_row_shortcut(
         (SettingsTab::Appearance, "v") => Some(SettingsUiAction::SetView(
             settings_view_next(current.view).to_string(),
         )),
+        (SettingsTab::Appearance, "a") => Some(SettingsUiAction::ToggleDefaultAppIcons(
+            settings_default_app_icons_next(current.default_app_icons),
+        )),
         (SettingsTab::Files, "h") => Some(SettingsUiAction::ToggleHidden(settings_hidden_next(
             current.hidden,
         ))),
@@ -753,6 +761,7 @@ fn settings_row_keywords(tab: SettingsTab, key: &str) -> Option<&'static [&'stat
     match (tab, key.trim().to_lowercase().as_str()) {
         (SettingsTab::Appearance, "t") => Some(APPEARANCE_THEME_KEYWORDS),
         (SettingsTab::Appearance, "v") => Some(APPEARANCE_VIEW_KEYWORDS),
+        (SettingsTab::Appearance, "a") => Some(APPEARANCE_ICONS_KEYWORDS),
         (SettingsTab::Files, "h") => Some(FILES_HIDDEN_KEYWORDS),
         (SettingsTab::Files, "b") => Some(FILES_THUMBNAILS_KEYWORDS),
         _ => None,
@@ -799,6 +808,11 @@ pub fn settings_hidden_next(current: bool) -> bool {
 
 /// AK02: next switch value for the ファイル `b` shortcut (image thumbnails).
 pub fn settings_thumbnails_next(current: bool) -> bool {
+    !current
+}
+
+/// Toggle helper for the default-application icons switch on the Appearance tab.
+pub fn settings_default_app_icons_next(current: bool) -> bool {
     !current
 }
 
@@ -1153,16 +1167,17 @@ mod render;
 pub use catalog::{no_match_hint, tabs_matching_query};
 #[cfg(test)]
 use catalog::{
-    APPEARANCE_THEME_DESCRIPTION, APPEARANCE_VIEW_DESCRIPTION, FILES_COLUMN_DESCRIPTION,
-    FILES_HIDDEN_DESCRIPTION, FILES_SORT_DESCRIPTION, FILES_SORT_KEYWORDS,
-    FILES_THUMBNAILS_DESCRIPTION, PERSONALIZE_INFO_KEYWORDS, PERSONALIZE_PALETTE_CHANGE_HINT,
-    PERSONALIZE_PALETTE_KEYWORDS, SEARCH_HISTORY_CHIPS_HELP, SETTINGS_KEYMAP_INPUT_HINT,
-    SHORTCUTS_DEFAULTS_KEYWORDS, SHORTCUTS_DEFAULT_LINES, TERMINAL_COMMAND_SETTINGS_HINT,
+    APPEARANCE_ICONS_DESCRIPTION, APPEARANCE_THEME_DESCRIPTION, APPEARANCE_VIEW_DESCRIPTION,
+    FILES_COLUMN_DESCRIPTION, FILES_HIDDEN_DESCRIPTION, FILES_SORT_DESCRIPTION,
+    FILES_SORT_KEYWORDS, FILES_THUMBNAILS_DESCRIPTION, PERSONALIZE_INFO_KEYWORDS,
+    PERSONALIZE_PALETTE_CHANGE_HINT, PERSONALIZE_PALETTE_KEYWORDS, SEARCH_HISTORY_CHIPS_HELP,
+    SETTINGS_KEYMAP_INPUT_HINT, SHORTCUTS_DEFAULTS_KEYWORDS, SHORTCUTS_DEFAULT_LINES,
+    TERMINAL_COMMAND_SETTINGS_HINT,
 };
 use catalog::{
-    APPEARANCE_THEME_KEYWORDS, APPEARANCE_VIEW_KEYWORDS, FILES_COLUMN_KEYWORDS,
-    FILES_HIDDEN_KEYWORDS, FILES_THUMBNAILS_KEYWORDS, SETTINGS_SEARCH_PLACEHOLDER,
-    SHORTCUTS_KEYMAP_KEYWORDS, TERMINAL_COMMAND_KEYWORDS,
+    APPEARANCE_ICONS_KEYWORDS, APPEARANCE_THEME_KEYWORDS, APPEARANCE_VIEW_KEYWORDS,
+    FILES_COLUMN_KEYWORDS, FILES_HIDDEN_KEYWORDS, FILES_THUMBNAILS_KEYWORDS,
+    SETTINGS_SEARCH_PLACEHOLDER, SHORTCUTS_KEYMAP_KEYWORDS, TERMINAL_COMMAND_KEYWORDS,
 };
 pub use render::render_settings_content;
 #[cfg(test)]

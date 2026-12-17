@@ -6,18 +6,19 @@
 use super::{
     cancel_label, footer_status_text, matches_query, next_settings_focus, no_match_hint,
     personalize_info_lines, personalize_license_info_line, personalize_source_info_line,
-    personalize_version_info_line, save_label, selected_index, settings_focus_order,
-    settings_footer_f1_note, settings_footer_legend, settings_hidden_next, settings_row_is_visible,
-    settings_row_shortcut, settings_theme_next, settings_thumbnails_next, settings_view_next,
-    tabs_matching_query, SettingsFocusTarget, SettingsRowValues, SettingsTab, SettingsUiAction,
-    SettingsUiPalette, APPEARANCE_THEME_DESCRIPTION, APPEARANCE_THEME_KEYWORDS,
-    APPEARANCE_VIEW_DESCRIPTION, APPEARANCE_VIEW_KEYWORDS, FILES_COLUMN_DESCRIPTION,
-    FILES_COLUMN_KEYWORDS, FILES_HIDDEN_DESCRIPTION, FILES_HIDDEN_KEYWORDS, FILES_SORT_DESCRIPTION,
-    FILES_SORT_KEYWORDS, FILES_THUMBNAILS_DESCRIPTION, FILES_THUMBNAILS_KEYWORDS,
-    PERSONALIZE_INFO_KEYWORDS, PERSONALIZE_PALETTE_CHANGE_HINT, PERSONALIZE_PALETTE_KEYWORDS,
-    SEARCH_HISTORY_CHIPS_HELP, SETTINGS_KEYMAP_INPUT_HINT, SETTINGS_SEARCH_PLACEHOLDER,
-    SHORTCUTS_DEFAULTS_KEYWORDS, SHORTCUTS_DEFAULT_LINES, SHORTCUTS_KEYMAP_KEYWORDS,
-    TERMINAL_COMMAND_KEYWORDS, TERMINAL_COMMAND_SETTINGS_HINT,
+    personalize_version_info_line, save_label, selected_index, settings_default_app_icons_next,
+    settings_focus_order, settings_footer_f1_note, settings_footer_legend, settings_hidden_next,
+    settings_row_is_visible, settings_row_shortcut, settings_theme_next, settings_thumbnails_next,
+    settings_view_next, tabs_matching_query, SettingsFocusTarget, SettingsRowValues, SettingsTab,
+    SettingsUiAction, SettingsUiPalette, APPEARANCE_ICONS_DESCRIPTION, APPEARANCE_ICONS_KEYWORDS,
+    APPEARANCE_THEME_DESCRIPTION, APPEARANCE_THEME_KEYWORDS, APPEARANCE_VIEW_DESCRIPTION,
+    APPEARANCE_VIEW_KEYWORDS, FILES_COLUMN_DESCRIPTION, FILES_COLUMN_KEYWORDS,
+    FILES_HIDDEN_DESCRIPTION, FILES_HIDDEN_KEYWORDS, FILES_SORT_DESCRIPTION, FILES_SORT_KEYWORDS,
+    FILES_THUMBNAILS_DESCRIPTION, FILES_THUMBNAILS_KEYWORDS, PERSONALIZE_INFO_KEYWORDS,
+    PERSONALIZE_PALETTE_CHANGE_HINT, PERSONALIZE_PALETTE_KEYWORDS, SEARCH_HISTORY_CHIPS_HELP,
+    SETTINGS_KEYMAP_INPUT_HINT, SETTINGS_SEARCH_PLACEHOLDER, SHORTCUTS_DEFAULTS_KEYWORDS,
+    SHORTCUTS_DEFAULT_LINES, SHORTCUTS_KEYMAP_KEYWORDS, TERMINAL_COMMAND_KEYWORDS,
+    TERMINAL_COMMAND_SETTINGS_HINT,
 };
 use crate::strings::SETTINGS_INPUT_GUARD_NOTE;
 
@@ -1618,6 +1619,7 @@ fn settings_row_shortcut_maps_bare_keys_per_tab() {
         view: "details",
         hidden: false,
         thumbnails: false,
+        default_app_icons: true,
     };
     assert_eq!(
         settings_row_shortcut(SettingsTab::Appearance, "t", current),
@@ -1651,6 +1653,7 @@ fn settings_row_shortcut_maps_bare_keys_per_tab() {
         view: "icons",
         hidden: true,
         thumbnails: true,
+        default_app_icons: false,
     };
     assert_eq!(
         settings_row_shortcut(SettingsTab::Appearance, "t", other),
@@ -1677,6 +1680,7 @@ fn settings_row_shortcut_ignores_other_pages_and_modified_chords() {
         view: "details",
         hidden: false,
         thumbnails: false,
+        default_app_icons: true,
     };
     for (tab, key) in [
         (SettingsTab::Appearance, "h"),
@@ -2830,4 +2834,42 @@ fn disabled_column_controls_do_not_fall_through_on_enter_and_relocate_focus() {
         settings_column_focus_fallback(COLUMN_KEYS.len(), MoveUp, &prefs),
         None
     );
+}
+
+#[test]
+fn default_app_icons_row_shortcut_and_keywords_are_consistent() {
+    let current = SettingsRowValues {
+        theme: "dark",
+        view: "details",
+        hidden: false,
+        thumbnails: true,
+        default_app_icons: true,
+    };
+    assert_eq!(
+        settings_row_shortcut(SettingsTab::Appearance, "a", current),
+        Some(SettingsUiAction::ToggleDefaultAppIcons(false))
+    );
+    assert_eq!(
+        settings_row_shortcut(SettingsTab::Appearance, " A ", current),
+        Some(SettingsUiAction::ToggleDefaultAppIcons(false))
+    );
+    assert_eq!(
+        settings_row_shortcut(SettingsTab::Files, "a", current),
+        None
+    );
+    assert_eq!(
+        settings_row_shortcut(SettingsTab::Appearance, "alt+a", current),
+        None
+    );
+    assert!(!settings_default_app_icons_next(true));
+    assert!(settings_default_app_icons_next(false));
+    assert!(settings_row_is_visible(
+        SettingsTab::Appearance,
+        "a",
+        "use_default_app_icons"
+    ));
+    assert!(APPEARANCE_ICONS_KEYWORDS.contains(&"use_default_app_icons"));
+    assert!(APPEARANCE_ICONS_KEYWORDS.contains(&"a"));
+    assert!(APPEARANCE_ICONS_DESCRIPTION.contains("（a でキーボードから切替）"));
+    assert!(APPEARANCE_ICONS_DESCRIPTION.contains(SETTINGS_INPUT_GUARD_NOTE));
 }

@@ -76,9 +76,15 @@ pub(super) const APPEARANCE_ICONS_KEYWORDS: &[&str] = &[
     "app",
     "外観",
     "表示",
+    "キーボード",
+    "切替",
+    "a",
 ];
-pub(super) const APPEARANCE_ICONS_DESCRIPTION: &str =
-    "各ファイルを標準で開くアプリのアイコンを表示します（見つからない場合は MIME アイコンに自動フォールバック）";
+pub(super) const APPEARANCE_ICONS_DESCRIPTION: &str = concat!(
+    "各ファイルを標準で開くアプリのアイコンを表示します（未検出時は MIME アイコンに自動フォールバック）",
+    "（a でキーボードから切替）",
+    crate::strings::settings_input_guard_note!()
+);
 pub(super) const FILES_HIDDEN_KEYWORDS: &[&str] = &[
     "隠しファイル",
     "hidden",

@@ -243,6 +243,25 @@ impl SettingsUiHost for Explorer {
                     cx.notify();
                 }
             }
+            SettingsUiAction::ResetDefaults => {
+                if self.settings.ui_is_read_only() {
+                    return;
+                }
+                if let Some(state) = self.settings_ui_mut() {
+                    state.set_theme_choice("dark");
+                    state.set_view_choice("details");
+                    state.set_sort_choice("name");
+                    state.set_show_hidden(false);
+                    state.set_show_thumbnails(true);
+                    state.set_use_default_app_icons(true);
+                    state.column_prefs = crate::settings::ColumnPrefs::default();
+                    state.error = None;
+                    state.dirty = true;
+                }
+                self.preview_theme_choice(crate::settings::ThemeChoice::Dark, cx);
+                self.system_icon_resolver.set_prefer_default_app_icons(true);
+                cx.notify();
+            }
             SettingsUiAction::Cancel => {
                 let persisted = self.settings.theme_choice;
                 let persisted_str = match persisted {

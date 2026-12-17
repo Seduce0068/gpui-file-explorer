@@ -195,6 +195,9 @@ pub fn render_settings_content<V: SettingsUiHost>(
     let save_click = cx.listener(|this: &mut V, _: &ClickEvent, _window, cx| {
         this.on_settings_action(SettingsUiAction::Save, cx);
     });
+    let reset_click = cx.listener(|this: &mut V, _: &ClickEvent, _window, cx| {
+        this.on_settings_action(SettingsUiAction::ResetDefaults, cx);
+    });
     let cancel_click = cx.listener(|this: &mut V, _: &ClickEvent, _window, cx| {
         this.on_settings_action(SettingsUiAction::Cancel, cx);
     });
@@ -669,6 +672,12 @@ pub fn render_settings_content<V: SettingsUiHost>(
                     palette.muted
                 }))
                 .child(footer_status_text(state.dirty, state.read_only)),
+        )
+        .child(
+            Button::new("settings-reset")
+                .label("表示を既定に戻す")
+                .disabled(state.read_only)
+                .on_click(reset_click),
         )
         .child(
             Button::new("settings-cancel")
