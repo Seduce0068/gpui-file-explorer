@@ -56,6 +56,7 @@ fn setting_row(
 ) -> impl IntoElement {
     div()
         .w_full()
+        .min_w_0()
         .flex()
         .items_center()
         .justify_between()
@@ -64,23 +65,26 @@ fn setting_row(
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_1()
                 .child(
                     div()
+                        .w_full()
                         .text_sm()
                         .text_color(rgb(palette.text))
                         .child(label.to_string()),
                 )
                 .child(
                     div()
+                        .w_full()
                         .text_xs()
                         .text_color(rgb(palette.subtext))
                         .child(description.to_string()),
                 ),
         )
-        .child(control)
+        .child(div().flex_shrink_0().child(control))
 }
 
 /// One static line of read-only information (used by Personalize / Shortcuts).
@@ -285,7 +289,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
 
     let body = match state.tab {
         SettingsTab::Appearance => {
-            let mut column = div().w_full().flex().flex_col().gap_2();
+            let mut column = div().w_full().min_w_0().flex().flex_col().gap_2();
             if show_appearance_theme {
                 let swatches = div()
                     .w_full()
@@ -357,7 +361,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
             column
         }
         SettingsTab::Files => {
-            let mut column = div().w_full().flex().flex_col().gap_2();
+            let mut column = div().w_full().min_w_0().flex().flex_col().gap_2();
             if show_files_hidden {
                 column = column
                     .child(section_title(palette, "ファイルの表示"))
@@ -429,6 +433,8 @@ pub fn render_settings_content<V: SettingsUiHost>(
                             ));
                     let accent = palette.accent;
                     let mut switch_wrap = div()
+                        .id(("settings-column-switch-wrap", key_index.unwrap_or(0)))
+                        .role(gpui::Role::Group)
                         .rounded_sm()
                         .p(px(1.0))
                         .border_1()
@@ -501,7 +507,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
             column
         }
         SettingsTab::Shortcuts => {
-            let mut column = div().w_full().flex().flex_col().gap_2();
+            let mut column = div().w_full().min_w_0().flex().flex_col().gap_2();
             if show_shortcuts_keymap {
                 column = column
                     .child(section_title(palette, "キーボードショートカット"))
@@ -525,7 +531,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
             column
         }
         SettingsTab::Terminal => {
-            let mut column = div().w_full().flex().flex_col().gap_2();
+            let mut column = div().w_full().min_w_0().flex().flex_col().gap_2();
             if show_terminal_command {
                 column = column
                     .child(section_title(palette, "ターミナル"))
@@ -544,7 +550,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
             column
         }
         SettingsTab::Personalize => {
-            let mut column = div().w_full().flex().flex_col().gap_2();
+            let mut column = div().w_full().min_w_0().flex().flex_col().gap_2();
             if show_personalize_palette {
                 column = column
                     .child(section_title(palette, "カラーパレット"))
@@ -623,6 +629,8 @@ pub fn render_settings_content<V: SettingsUiHost>(
         .gap_4()
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -643,6 +651,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
         .child(
             div()
                 .w(px(240.0))
+                .flex_shrink_0()
                 // AR01: gpui-kit 0.9.1 の組み込み × クリアボタン。入力がある
                 // ときだけ右端に出て、InputState::clean で検索欄だけを空にする。
                 // 検索は設定ではないので `state.dirty` は一切書き換えない。
@@ -666,6 +675,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
         tab_bar = tab_bar.child(
             div()
                 .id(("settings-tab", idx))
+                .role(gpui::Role::Tab)
                 .aria_label(format!("設定タブ: {}", tab.label()))
                 .flex_1()
                 .px_2()
@@ -709,6 +719,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .text_xs()
                 .text_color(rgb(if state.dirty && !state.read_only {
                     palette.red

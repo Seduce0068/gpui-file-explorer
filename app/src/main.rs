@@ -810,6 +810,7 @@ impl Render for Explorer {
 
         div()
             .id("explorer-root")
+            .role(gpui::Role::Main)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .relative()

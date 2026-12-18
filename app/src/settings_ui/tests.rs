@@ -2990,3 +2990,37 @@ fn resolved_sort_spec_for_save_restores_dir_and_dirs_first_only_after_reset() {
     assert_eq!(reset_then_kind.dir, SortDir::Asc);
     assert!(reset_then_kind.dirs_first);
 }
+
+#[test]
+fn setting_row_constrains_description_column_to_wrap_inside_card() {
+    let render = include_str!("render.rs");
+    let fn_start = render
+        .find("fn setting_row(")
+        .expect("setting_row helper must exist");
+    let fn_end = fn_start
+        + render[fn_start..]
+            .find("\n/// One static line")
+            .expect("setting_row helper must terminate before info_line");
+    let body = &render[fn_start..fn_end];
+    assert!(
+        body.contains(".flex_1()") && body.contains(".min_w_0()"),
+        "setting_row text column must set .min_w_0() so long Japanese descriptions wrap instead of clipping: {body}"
+    );
+    assert!(
+        body.contains(".flex_shrink_0().child(control)"),
+        "setting_row must keep the right-hand control unshrunk while the description wraps: {body}"
+    );
+}
+
+#[test]
+fn explorer_root_exposes_a11y_role_alongside_focus_handle() {
+    let main_rs = include_str!("../main.rs");
+    let start = main_rs
+        .find(".id(\"explorer-root\")")
+        .expect("explorer-root id must exist");
+    let window = &main_rs[start..start.saturating_add(160)];
+    assert!(
+        window.contains(".role(gpui::Role::Main)") && window.contains(".track_focus(&self.focus_handle)"),
+        "explorer-root must declare both .id(...) and .role(...) before .track_focus(...) to avoid GPUI a11y warnings: {window}"
+    );
+}
