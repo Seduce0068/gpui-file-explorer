@@ -73,9 +73,11 @@
    - ネイティブ Rust からは `gfe_core::model::read_entries` および
      `gfe_core::search::search_by_name` 等のネイティブ `core` API を呼び出し、
      仮想リスト表示・日本語 IME 検索・tap 選択・long-press 詳細（下端シート相当）を確認する
-     （`CoreViewer::list_entries` / `search` は `#[cfg(target_family = "wasm")]` 限定のため、
+     （`CoreViewer::list_entries` / `search` は
+     `#[cfg(target_family = "wasm")]` 限定のため、
      ネイティブ Android PoC からは直接呼ばない）。
-   - `GpuiInputActivity` を継承したホスト Activity と `accesskit_android`（TalkBack 読み上げ）を検証する。
+   - `GpuiInputActivity` を継承したホスト Activity と
+     `accesskit_android`（TalkBack 読み上げ）を検証する。
 4. **ビルド例（独立した `gpui-mobile` リポジトリの `example/` 配下で実行）**
    - 以下は `itsbalamurali/gpui-mobile` README の `example/` 構成を前提としたコマンド例であり、
      本リポジトリの `android/`（`gradlew` 未同梱）のパスではない。
