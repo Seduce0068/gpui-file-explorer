@@ -98,6 +98,18 @@
         </label>
       </div>
 
+      <div class="controls view-filter-bar">
+        <div class="chip-group" role="group" aria-label="種別で絞り込み">
+          <button id="filter-kind-all" type="button" class="filter-chip" data-kind="all" aria-pressed="true">すべて</button>
+          <button id="filter-kind-dir" type="button" class="filter-chip" data-kind="dir" aria-pressed="false">フォルダ</button>
+          <button id="filter-kind-file" type="button" class="filter-chip" data-kind="file" aria-pressed="false">ファイル</button>
+        </div>
+        <div class="view-toggle-group" role="group" aria-label="表示形式">
+          <button id="view-mode-list" type="button" class="view-toggle-btn" data-view="list" aria-pressed="true">一覧</button>
+          <button id="view-mode-grid" type="button" class="view-toggle-btn" data-view="grid" aria-pressed="false">グリッド</button>
+        </div>
+      </div>
+
       <p id="mode-note" class="mode-note" hidden></p>
 
       <section aria-labelledby="list-heading">

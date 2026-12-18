@@ -523,6 +523,112 @@ button:disabled {
   margin-top: 1.15rem;
 }
 
+/* 種別フィルタチップ・表示形式切替（スマホ親指操作・Files/Finder/Dolphin 参考） */
+.view-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.chip-group,
+.view-toggle-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.filter-chip,
+.view-toggle-btn {
+  min-height: 44px;
+  padding: 0.4rem 0.85rem;
+  border-radius: 999px;
+  border: 1px solid var(--control-border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.view-toggle-btn {
+  border-radius: 8px;
+}
+
+.filter-chip[aria-pressed="true"],
+.view-toggle-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--selected-bg);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.filter-chip:hover,
+.view-toggle-btn:hover {
+  background: var(--hover-bg);
+  border-color: var(--accent);
+}
+
+/* グリッド表示（Files / Finder / Android Files 風のカード配置） */
+.entry-list[data-view="grid"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: 0.6rem;
+  padding: 0.6rem;
+}
+
+.entry-list[data-view="grid"] li:not(.empty) {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.35rem;
+  min-height: 6.75rem;
+  padding: 0.75rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.entry-list[data-view="grid"] li.empty {
+  grid-column: 1 / -1;
+}
+
+.entry-list[data-view="grid"] .entry-name {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  width: 100%;
+}
+
+.entry-list[data-view="grid"] .entry-icon {
+  font-size: 1.75rem;
+  line-height: 1;
+  margin-inline-end: 0;
+}
+
+.entry-list[data-view="grid"] .entry-label {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.entry-list[data-view="grid"] .entry-meta {
+  width: auto;
+  padding-inline-start: 0;
+  font-size: 0.75rem;
+}
+
+.empty-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: center;
+}
+
 /* コンテナクエリによるレスポンシブ最適化 */
 @container main (max-width: 34rem) {
   .sort-field {
@@ -537,6 +643,51 @@ button:disabled {
   .entry-meta {
     width: 100%;
     padding-inline-start: 1.5rem;
+  }
+
+  .entry-list[data-view="grid"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .entry-list[data-view="grid"] .entry-meta {
+    width: auto;
+    padding-inline-start: 0;
+  }
+}
+
+/* モバイル狭幅：親指の届く下端スティッキー操作バー＆ボトムシート型モーダル */
+@media (max-width: 600px) {
+  .select-actions:not([hidden]) {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 20;
+    margin: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    padding: 0.6rem 0.75rem calc(0.6rem + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.16);
+  }
+
+  .select-actions:not([hidden]) > * {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  body:has(.select-actions:not([hidden])) .app-main {
+    padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .gfe-dialog {
+    margin: auto 0 0;
+    width: 100%;
+    max-width: 100%;
+    border-radius: 16px 16px 0 0;
+    padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
   }
 }
 
