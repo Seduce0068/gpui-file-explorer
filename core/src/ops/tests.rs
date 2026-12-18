@@ -2077,3 +2077,71 @@ fn total_bytes_walks_nested_directories_iteratively() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn move_entry_honours_pre_cancelled_flag() {
+    let dir = scratch("move-pre-cancelled");
+    let src_dir = dir.join("src");
+    let dst_dir = dir.join("dst");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::create_dir_all(&dst_dir).unwrap();
+    let src = src_dir.join("note.txt");
+    write(&src, b"keep-me");
+
+    let cancel = CancelFlag::new();
+    cancel.cancel();
+    let err = move_entry(&src, &dst_dir, ConflictPolicy::Fail, &cancel, |_| {})
+        .expect_err("a pre-cancelled move must fail with Cancelled before mutating disk");
+    assert!(
+        matches!(err, OpError::Cancelled),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(fs::read(&src).unwrap(), b"keep-me");
+    assert!(!dst_dir.join("note.txt").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn move_into_same_directory_via_alias_path_is_a_noop() {
+    let dir = scratch("move-same-dir-alias");
+    let sub = dir.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let src = dir.join("item.txt");
+    write(&src, b"unchanged");
+
+    // Non-canonical `..` alias pointing back to `dir`.
+    let dotdot_alias = sub.join("..");
+    let stats = move_entry(
+        &src,
+        &dotdot_alias,
+        ConflictPolicy::Rename,
+        &CancelFlag::new(),
+        |_| {},
+    )
+    .expect("moving into a `..` alias of the same directory must be a no-op");
+    assert!(stats.created.is_empty());
+    assert!(stats.skipped.is_empty());
+    assert!(src.exists());
+    assert!(!dir.join("item (1).txt").exists());
+
+    #[cfg(unix)]
+    {
+        let link = dir.join("alias_to_dir");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let stats = move_entry(
+            &src,
+            &link,
+            ConflictPolicy::Rename,
+            &CancelFlag::new(),
+            |_| {},
+        )
+        .expect("moving into a symlink alias of the same directory must be a no-op");
+        assert!(stats.created.is_empty());
+        assert!(stats.skipped.is_empty());
+        assert!(src.exists());
+        assert!(!dir.join("item (1).txt").exists());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

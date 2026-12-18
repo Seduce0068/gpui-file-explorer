@@ -135,14 +135,26 @@ pub fn move_entry(
     cancel: &CancelFlag,
     mut on_progress: impl FnMut(u64),
 ) -> Result<OpStats, OpError> {
+    if cancel.is_cancelled() {
+        return Err(OpError::Cancelled);
+    }
     // `src.exists()` would hide EACCES behind a `false`; `require_entry`
     // preserves the OS error category while still accepting dangling symlinks.
     require_entry(src)?;
     require_directory(dest_dir, "移動先")?;
     ensure_not_into_itself(src, dest_dir)?;
 
-    // Same-directory move is a no-op.
-    if src.parent() == Some(dest_dir) {
+    // Same-directory move is a no-op. Also compare canonical parent/dest paths
+    // so a symlinked or `..`-spelled alias of `src.parent()` is treated as the
+    // same directory instead of triggering a spurious `name (1)` rename under
+    // `ConflictPolicy::Rename` or `AlreadyExists` under `Fail`.
+    let same_dir = src.parent() == Some(dest_dir)
+        || src
+            .parent()
+            .and_then(|parent| fs::canonicalize(parent).ok())
+            .zip(fs::canonicalize(dest_dir).ok())
+            .is_some_and(|(a, b)| a == b);
+    if same_dir {
         return Ok(OpStats::default());
     }
 
@@ -348,7 +360,7 @@ pub fn rename_entry(src: &Path, new_name: &str) -> Result<PathBuf, OpError> {
         // Windows cannot rename onto an existing entry, so it releases the
         // reservation first and keeps the documented residual TOCTOU window.
         #[cfg(windows)]
-        temp_reservation.cleanup();
+        temp_reservation.release_for_rename();
         if let Err(error) = fs::rename(src, &temp) {
             temp_reservation.cleanup();
             return Err(io_error(src, error));
