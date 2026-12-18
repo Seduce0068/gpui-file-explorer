@@ -919,3 +919,102 @@ fn reset_defaults_guards_read_only_previews_reverts_on_cancel_and_restores_sort_
         );
     }
 }
+
+#[test]
+fn modal_dialogs_occlude_foreground_card_from_backdrop_dismissal() {
+    let dialogs_source = super::without_comments(include_str!("../dialogs.rs"));
+    let markers = [
+        (
+            "fuzzy_dialog",
+            "pub(super) fn fuzzy_dialog(",
+            "let body = div()",
+        ),
+        (
+            "help_dialog",
+            "pub(super) fn help_dialog(",
+            "let mut body = div()",
+        ),
+        (
+            "properties_dialog",
+            "pub(super) fn properties_dialog(",
+            "let mut form = div()",
+        ),
+        (
+            "rename_dialog",
+            "pub(super) fn rename_dialog(",
+            "let mut form = div()",
+        ),
+        (
+            "settings_dialog",
+            "pub(super) fn settings_dialog(",
+            "let mut card = div()",
+        ),
+        (
+            "terminal_command_dialog",
+            "pub(super) fn terminal_command_dialog(",
+            "let mut form = div()",
+        ),
+        (
+            "keymap_dialog",
+            "pub(super) fn keymap_dialog(",
+            "let mut form = div()",
+        ),
+        (
+            "undo_history_dialog",
+            "pub(super) fn undo_history_dialog(",
+            "let mut body = div()",
+        ),
+        (
+            "preview_dialog",
+            "pub(super) fn preview_dialog(",
+            "let mut panel = div()",
+        ),
+        (
+            "label_dialog",
+            "pub(super) fn label_dialog(",
+            "let form = div()",
+        ),
+    ];
+
+    assert_eq!(
+        dialogs_source.matches(".child(backdrop)").count(),
+        markers.len(),
+        "every modal dialog with a backdrop in dialogs.rs must be covered by this test"
+    );
+
+    for (idx, (name, start, fg_decl)) in markers.iter().enumerate() {
+        let body = if let Some((_, next_start, _)) = markers.get(idx + 1) {
+            source_region(&dialogs_source, start, next_start)
+        } else {
+            let offset = dialogs_source
+                .find(start)
+                .unwrap_or_else(|| panic!("missing marker: {start}"));
+            &dialogs_source[offset..]
+        };
+        assert!(
+            body.contains(".child(backdrop)"),
+            "{name} should render a backdrop layer"
+        );
+        let backdrop_stmt = source_region(body, "let backdrop = div()", ";");
+        assert!(
+            !backdrop_stmt.contains(".occlude()"),
+            "{name} must NOT put .occlude() on the backdrop"
+        );
+        let fg_stmt = source_region(body, fg_decl, ";");
+        assert!(
+            fg_stmt.contains(".occlude()"),
+            "{name} foreground container ({fg_decl}) must call .occlude() so clicks inside do not pass through to backdrop dismissal"
+        );
+    }
+
+    let hooks_source = super::without_comments(include_str!("../render_hooks.rs"));
+    let overlay_fn = source_region(
+        &hooks_source,
+        "pub(super) fn overlay(",
+        "    pub(super) fn ",
+    );
+    assert!(
+        overlay_fn.contains(".occlude()"),
+        "render_hooks::overlay foreground card must call .occlude() to prevent click-through to stale rows"
+    );
+}

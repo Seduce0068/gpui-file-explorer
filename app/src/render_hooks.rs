@@ -42,6 +42,7 @@ impl Explorer {
                 .justify_center()
                 .child(
                     div()
+                        .occlude()
                         .max_w(px(640.0))
                         .px_4()
                         .flex()
