@@ -2990,3 +2990,98 @@ fn resolved_sort_spec_for_save_restores_dir_and_dirs_first_only_after_reset() {
     assert_eq!(reset_then_kind.dir, SortDir::Asc);
     assert!(reset_then_kind.dirs_first);
 }
+
+#[test]
+fn setting_row_constrains_description_column_to_wrap_inside_card() {
+    let render = include_str!("render.rs");
+    let fn_start = render
+        .find("fn setting_row(")
+        .expect("setting_row helper must exist");
+    let fn_end = fn_start
+        + render[fn_start..]
+            .find("\n/// One static line")
+            .expect("setting_row helper must terminate before info_line");
+    let body = &render[fn_start..fn_end];
+    let text_col_start = body
+        .find(".flex_1()")
+        .expect("setting_row must have a .flex_1() text column");
+    let text_col_end = body
+        .find(".child(control)")
+        .expect("setting_row must render its right-hand control");
+    let text_col = &body[text_col_start..text_col_end];
+    assert!(
+        text_col.contains(".min_w_0()"),
+        "setting_row text column itself must set .min_w_0() so long descriptions wrap: {text_col}"
+    );
+    assert!(
+        text_col.matches(".w_full()").count() >= 2,
+        "setting_row label and description divs must both set .w_full() to wrap inside the constrained column: {text_col}"
+    );
+}
+
+#[test]
+fn settings_tabs_and_column_switches_expose_complete_a11y_semantics() {
+    let render = include_str!("render.rs");
+
+    let tab_bar_start = render
+        .find(".id(\"settings-tab-bar\")")
+        .expect("settings-tab-bar id must exist");
+    let tab_bar_end = tab_bar_start
+        + render[tab_bar_start..]
+            .find("for (idx, tab)")
+            .expect("settings-tab-bar must precede tab loop");
+    let tab_bar = &render[tab_bar_start..tab_bar_end];
+    assert!(
+        tab_bar.contains(".role(gpui::Role::TabList)"),
+        "settings-tab-bar must expose Role::TabList for its Role::Tab children: {tab_bar}"
+    );
+
+    let tab_item_start = render
+        .find(".id((\"settings-tab\", idx))")
+        .expect("settings-tab item must exist");
+    let tab_item_end = tab_item_start
+        + render[tab_item_start..]
+            .find(".on_click(")
+            .expect("settings-tab item must bind on_click");
+    let tab_item = &render[tab_item_start..tab_item_end];
+    assert!(
+        tab_item.contains(".role(gpui::Role::Tab)")
+            && tab_item.contains(".aria_selected(active)")
+            && tab_item.contains(".aria_position_in_set(idx + 1)")
+            && tab_item.contains(".aria_size_of_set(SettingsTab::ALL.len())"),
+        "settings-tab items must expose Role::Tab with selected and set-position state: {tab_item}"
+    );
+
+    let switch_start = render
+        .find(".id((\"settings-column-switch-wrap\", row_idx))")
+        .expect("column switch wrapper must use per-row unique ID");
+    let switch_end = switch_start
+        + render[switch_start..]
+            .find(".child(switch)")
+            .expect("column switch wrapper must contain switch");
+    let switch_wrap = &render[switch_start..switch_end];
+    assert!(
+        switch_wrap.contains(".role(gpui::Role::Switch)")
+            && switch_wrap.contains(".aria_label(")
+            && switch_wrap.contains(".aria_toggled("),
+        "column switch wrapper must expose Role::Switch with label and toggled state: {switch_wrap}"
+    );
+}
+
+#[test]
+fn explorer_root_exposes_a11y_role_alongside_focus_handle() {
+    let main_rs = include_str!("../main.rs");
+    let start = main_rs
+        .find(".id(\"explorer-root\")")
+        .expect("explorer-root id must exist");
+    let end = start
+        + main_rs[start..]
+            .find(".on_key_down(")
+            .expect("explorer-root must bind on_key_down");
+    let root_header = &main_rs[start..end];
+    assert!(
+        root_header.contains(".role(gpui::Role::Application)")
+            && root_header.contains(".track_focus(&self.focus_handle)"),
+        "explorer-root must declare .id(...) and Role::Application alongside .track_focus(...) to avoid GPUI a11y warnings: {root_header}"
+    );
+}
