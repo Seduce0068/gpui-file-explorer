@@ -84,7 +84,7 @@ fn setting_row(
                         .child(description.to_string()),
                 ),
         )
-        .child(div().flex_shrink_0().child(control))
+        .child(control)
 }
 
 /// One static line of read-only information (used by Personalize / Shortcuts).
@@ -411,11 +411,12 @@ pub fn render_settings_content<V: SettingsUiHost>(
                 // canonical order so every column can be re-enabled.
                 let ordered = ordered_column_keys(&state.column_prefs);
                 let visible_len = state.column_prefs.visible.len();
-                for key in ordered {
+                for (row_idx, key) in ordered.into_iter().enumerate() {
                     let position = state.column_prefs.visible.iter().position(|k| *k == key);
                     let key_index = COLUMN_KEYS.iter().position(|candidate| *candidate == key);
                     let handles = key_index.and_then(|idx| state.column_focus.get(idx));
                     let ids = column_ids(&key);
+                    let label = column_label(&key);
                     let switch_key = key.clone();
                     let switch =
                         Switch::new(ids.0)
@@ -433,8 +434,14 @@ pub fn render_settings_content<V: SettingsUiHost>(
                             ));
                     let accent = palette.accent;
                     let mut switch_wrap = div()
-                        .id(("settings-column-switch-wrap", key_index.unwrap_or(0)))
-                        .role(gpui::Role::Group)
+                        .id(("settings-column-switch-wrap", row_idx))
+                        .role(gpui::Role::Switch)
+                        .aria_label(format!("{label} 列を表示"))
+                        .aria_toggled(if position.is_some() {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
+                        })
                         .rounded_sm()
                         .p(px(1.0))
                         .border_1()
@@ -480,7 +487,6 @@ pub fn render_settings_content<V: SettingsUiHost>(
                     if let Some(handles) = handles {
                         down = down.track_focus(&handles[2]);
                     }
-                    let label = column_label(&key);
                     let width = column_width_label(&state.column_prefs, &key);
                     column = column.child(
                         div()
@@ -507,7 +513,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
             column
         }
         SettingsTab::Shortcuts => {
-            let mut column = div().w_full().min_w_0().flex().flex_col().gap_2();
+            let mut column = div().w_full().flex().flex_col().gap_2();
             if show_shortcuts_keymap {
                 column = column
                     .child(section_title(palette, "キーボードショートカット"))
@@ -651,7 +657,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
         .child(
             div()
                 .w(px(240.0))
-                .flex_shrink_0()
+                .min_w_0()
                 // AR01: gpui-kit 0.9.1 の組み込み × クリアボタン。入力がある
                 // ときだけ右端に出て、InputState::clean で検索欄だけを空にする。
                 // 検索は設定ではないので `state.dirty` は一切書き換えない。
@@ -660,6 +666,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
 
     let mut tab_bar = div()
         .id("settings-tab-bar")
+        .role(gpui::Role::TabList)
         .w_full()
         .flex_shrink_0()
         .flex()
@@ -676,6 +683,9 @@ pub fn render_settings_content<V: SettingsUiHost>(
             div()
                 .id(("settings-tab", idx))
                 .role(gpui::Role::Tab)
+                .aria_selected(active)
+                .aria_position_in_set(idx + 1)
+                .aria_size_of_set(SettingsTab::ALL.len())
                 .aria_label(format!("設定タブ: {}", tab.label()))
                 .flex_1()
                 .px_2()
