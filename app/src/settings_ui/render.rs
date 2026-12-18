@@ -816,7 +816,10 @@ pub fn render_settings_content<V: SettingsUiHost>(
         // fixed siblings keep their content size.
         .child(
             div()
-                .id("settings-card-scroll")
+                // Key scroll state by active tab so switching tabs resets the
+                // body scroll offset to the top instead of carrying over the
+                // previous tab's scroll position.
+                .id(("settings-card-scroll", state.tab.index()))
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
