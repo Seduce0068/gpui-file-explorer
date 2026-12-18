@@ -2433,7 +2433,7 @@ fn av03_settings_card_scrolls_only_the_body() {
     let lines: Vec<&str> = render.lines().collect();
     let scroll_line = lines
         .iter()
-        .position(|line| line.contains(".id(\"settings-card-scroll\")"))
+        .position(|line| line.contains(".id((\"settings-card-scroll\", state.tab.index()))"))
         .expect("scroll id must exist");
     let start = lines[..scroll_line]
         .iter()
