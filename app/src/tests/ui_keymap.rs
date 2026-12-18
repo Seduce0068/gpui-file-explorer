@@ -1117,3 +1117,33 @@ fn search_pills_active_tab_and_undo_counter_polish() {
         "active tab must use semibold weight for visual hierarchy consistency"
     );
 }
+
+#[test]
+fn toolbar_wires_grouping_copy_path_quick_preview_terminal_and_active_toggle() {
+    let bars = include_str!("../bars.rs");
+    let toolbar = without_comments(source_region(
+        bars,
+        "    pub(super) fn toolbar(",
+        "    }\n}\n",
+    ));
+    for expected in [
+        r#""copy-current-path""#,
+        r#""quick-preview""#,
+        r#""open-terminal""#,
+        "this.copy_path(this.cwd.clone(), cx)",
+        "this.open_preview_selected(cx)",
+        "this.close_preview(cx)",
+        "this.open_terminal_for_selection(cx)",
+        "toolbar_separator(&p)",
+    ] {
+        assert!(toolbar.contains(expected), "toolbar must wire {expected}");
+    }
+    assert!(
+        toolbar.contains("let toggle_hidden = icon_button_active("),
+        "toggle-hidden must use icon_button_active so active state shows clearly"
+    );
+    assert!(
+        toolbar.matches("toolbar_separator(&p)").count() >= 4,
+        "toolbar must visually separate navigation, history, view/location, actions, and settings"
+    );
+}
