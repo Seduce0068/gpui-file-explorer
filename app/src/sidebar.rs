@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::Icon;
 use gpui_kit::gpui::prelude::FluentBuilder;
@@ -155,6 +156,8 @@ impl Explorer {
                         this.focus_handle.focus(window, cx);
                         this.enter_trash(cx);
                     }));
+                scroll_area =
+                    scroll_area.child(row.context_menu(Self::sidebar_trash_menu(cx.entity())));
             } else if let Some(target) = place.path.clone().filter(|_| existing) {
                 let click_target = target.clone();
                 row = row
@@ -167,9 +170,12 @@ impl Explorer {
                 row = self.sidebar_middle_click_handler(row, target.clone(), cx);
                 // BM08: a file dropped on a location goes into that folder,
                 // not into the currently displayed directory.
-                row = self.sidebar_drop_handlers(row, target, cx);
+                row = self.sidebar_drop_handlers(row, target.clone(), cx);
+                scroll_area = scroll_area
+                    .child(row.context_menu(Self::sidebar_dir_menu(cx.entity(), target)));
+            } else {
+                scroll_area = scroll_area.child(row);
             }
-            scroll_area = scroll_area.child(row);
         }
         if !self.bookmarks.is_empty() {
             scroll_area = scroll_area.child(
@@ -217,7 +223,9 @@ impl Explorer {
                     .child(Icon::new(IconName::Star))
                     .child(div().min_w_0().truncate().child(label));
                 let row = self.sidebar_middle_click_handler(row, path.clone(), cx);
-                scroll_area = scroll_area.child(self.sidebar_drop_handlers(row, path.clone(), cx));
+                let row = self.sidebar_drop_handlers(row, path.clone(), cx);
+                scroll_area = scroll_area
+                    .child(row.context_menu(Self::sidebar_dir_menu(cx.entity(), path.clone())));
             }
         }
         let recent = &self.recent;
@@ -267,7 +275,9 @@ impl Explorer {
                     .child(Icon::new(IconName::Clock))
                     .child(div().min_w_0().truncate().child(label));
                 let row = self.sidebar_middle_click_handler(row, path.clone(), cx);
-                scroll_area = scroll_area.child(self.sidebar_drop_handlers(row, path.clone(), cx));
+                let row = self.sidebar_drop_handlers(row, path.clone(), cx);
+                scroll_area = scroll_area
+                    .child(row.context_menu(Self::sidebar_dir_menu(cx.entity(), path.clone())));
             }
         }
         if !self.mounts.is_empty() {
@@ -330,8 +340,10 @@ impl Explorer {
                     .child(Icon::new(IconName::HardDrive))
                     .child(div().min_w_0().truncate().child(label));
                 let row = self.sidebar_middle_click_handler(row, mount.path.clone(), cx);
-                scroll_area =
-                    scroll_area.child(self.sidebar_drop_handlers(row, mount.path.clone(), cx));
+                let row = self.sidebar_drop_handlers(row, mount.path.clone(), cx);
+                scroll_area = scroll_area.child(
+                    row.context_menu(Self::sidebar_dir_menu(cx.entity(), mount.path.clone())),
+                );
             }
         }
         sidebar.child(scroll_area)

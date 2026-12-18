@@ -72,6 +72,21 @@ pub(crate) fn effective_dialog_width(requested: f32, viewport: f32) -> f32 {
         .max(DIALOG_MIN_WIDTH_PX)
 }
 
+/// Maximum dialog height for a given viewport height.
+///
+/// Uses an explicit pixel cap (84% of viewport, keeping at least 32px margin
+/// and a 320px usability floor) because Taffy ignores percentage `max_h`
+/// inside an auto-height flex wrapper, which would otherwise let the card grow
+/// past the window and prevent the inner scroll container from scrolling.
+pub(crate) fn effective_dialog_height(viewport_height: f32) -> f32 {
+    if !viewport_height.is_finite() || viewport_height <= 0.0 {
+        return 580.0;
+    }
+    (viewport_height * 0.84)
+        .min(viewport_height - DIALOG_VIEWPORT_MARGIN_PX)
+        .max(320.0)
+}
+
 /// Icon-grid column count for a viewport, subtracting the effective sidebar
 /// width first. Wide viewports therefore produce exactly the same count as the
 /// previous `viewport - SIDEBAR_WIDTH_PX` calculation.
@@ -179,6 +194,21 @@ mod tests {
             grid_columns_for_viewport(viewport, resolved_sidebar_width(viewport, true)),
             grid_columns_for_width(viewport - SIDEBAR_WIDTH_PX)
         );
+    }
+
+    #[test]
+    fn effective_dialog_height_stays_within_viewport_and_above_minimum() {
+        assert_eq!(effective_dialog_height(0.0), 580.0);
+        assert_eq!(effective_dialog_height(-100.0), 580.0);
+        assert_eq!(effective_dialog_height(f32::NAN), 580.0);
+        for viewport in [480.0, 720.0, 900.0, 1080.0] {
+            let h = effective_dialog_height(viewport);
+            assert!(h >= 320.0, "height {h} below floor @ {viewport}");
+            assert!(
+                h <= viewport - DIALOG_VIEWPORT_MARGIN_PX,
+                "height {h} overflows @ {viewport}"
+            );
+        }
     }
 
     #[test]

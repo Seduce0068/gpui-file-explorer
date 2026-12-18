@@ -5,7 +5,6 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::radio::RadioGroup;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::Disableable;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -182,16 +181,15 @@ pub fn render_settings_content<V: SettingsUiHost>(
     theme_options: &[(&str, &str)],
     view_options: &[(&str, &str)],
     sort_options: &[(&str, &str)],
-    viewport_width: f32,
+    viewport: (f32, f32),
     cx: &mut Context<V>,
 ) -> impl IntoElement {
+    let (viewport_width, viewport_height) = viewport;
     let card_width = crate::effective_dialog_width(760.0, viewport_width);
+    let card_max_height = crate::layout::effective_dialog_height(viewport_height);
     let query_value = state.search_input.read(cx).value();
     let query = query_value.trim();
 
-    let tab_click = cx.listener(|this: &mut V, index: &usize, _window, cx| {
-        this.on_settings_action(SettingsUiAction::Tab(SettingsTab::from_index(*index)), cx);
-    });
     let save_click = cx.listener(|this: &mut V, _: &ClickEvent, _window, cx| {
         this.on_settings_action(SettingsUiAction::Save, cx);
     });
@@ -618,6 +616,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
 
     let header = div()
         .w_full()
+        .flex_shrink_0()
         .flex()
         .items_center()
         .justify_between()
@@ -650,12 +649,56 @@ pub fn render_settings_content<V: SettingsUiHost>(
                 .child(Input::new(&state.search_input).w_full().cleanable(true)),
         );
 
-    let tab_bar = TabBar::new("settings-tab-bar")
-        .segmented()
-        .selected_index(state.tab.index())
-        .children(SettingsTab::ALL.iter().map(|tab| tab.label()))
-        .on_click(tab_click)
-        .w_full();
+    let mut tab_bar = div()
+        .id("settings-tab-bar")
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap_1()
+        .p_1()
+        .rounded_md()
+        .bg(rgb(palette.overlay))
+        .border_1()
+        .border_color(rgb(palette.overlay));
+    for (idx, tab) in SettingsTab::ALL.iter().copied().enumerate() {
+        let active = state.tab == tab;
+        tab_bar = tab_bar.child(
+            div()
+                .id(("settings-tab", idx))
+                .flex_1()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(if active {
+                    rgb(palette.accent)
+                } else {
+                    rgb(palette.overlay)
+                })
+                .bg(if active {
+                    rgb(palette.surface)
+                } else {
+                    rgb(palette.overlay)
+                })
+                .text_xs()
+                .text_center()
+                .text_color(if active {
+                    rgb(palette.text)
+                } else {
+                    rgb(palette.subtext)
+                })
+                .when(active, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(palette.surface)))
+                .child(tab.label())
+                .on_click(
+                    cx.listener(move |this: &mut V, _: &ClickEvent, _window, cx| {
+                        this.on_settings_action(SettingsUiAction::Tab(tab), cx);
+                    }),
+                ),
+        );
+    }
 
     let actions = div()
         .w_full()
@@ -698,7 +741,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
     // Validation / save errors live in one shared footer above the buttons so
     // they remain visible on every tab (E01). Rendering them here instead of in
     // a single tab also avoids a duplicate display on Terminal.
-    let mut footer = div().w_full().flex().flex_col().gap_2();
+    let mut footer = div().w_full().flex_shrink_0().flex().flex_col().gap_2();
     if let Some(error) = &state.error {
         footer = footer.child(
             div()
@@ -731,7 +774,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
 
     div()
         .w(px(card_width))
-        .max_h(relative(0.82))
+        .max_h(px(card_max_height))
         .bg(rgb(palette.surface))
         .rounded_lg()
         .border_1()
@@ -752,6 +795,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
         .child(
             div()
                 .id("settings-card-scroll")
+                .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
                 // AW12: long chords in the Shortcuts list are wider than the
