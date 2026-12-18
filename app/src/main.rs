@@ -64,6 +64,7 @@ mod trash_undo;
 mod trash_view;
 mod undo;
 mod undo_controller;
+mod updater;
 mod view_routing;
 mod watch_reconcile;
 mod watcher;
