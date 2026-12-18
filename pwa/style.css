@@ -516,6 +516,14 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.clipboard-fallback {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .details-copy-status {
   margin: 0.75rem 0 0;
   color: var(--muted);

@@ -2562,16 +2562,101 @@ test('PWA 詳細ダイアログ: copyTextToClipboard と formatCopyFeedback の�
   assert.equal(main.formatCopyFeedback('パス', true), 'パスをコピーしました');
   assert.equal(main.formatCopyFeedback('名前', false), 'クリップボードへコピーできませんでした');
 
-  assert.equal(await main.copyTextToClipboard('', { async writeText() {} }), false);
-  assert.equal(await main.copyTextToClipboard('readme.md', {}), false);
+  assert.equal(await main.copyTextToClipboard('', { async writeText() {} }, null), false);
+  assert.equal(await main.copyTextToClipboard('readme.md', {}, null), false);
   assert.equal(
     await main.copyTextToClipboard('readme.md', {
       async writeText() {
         throw new Error('denied');
       },
-    }),
+    }, null),
     false,
   );
+
+  // CSP-safe execCommand fallback when Clipboard API is unavailable or rejects
+  const makeStubDoc = (execResult) => {
+    const appended = [];
+    let removed = 0;
+    let selected = 0;
+    return {
+      appended,
+      get removed() { return removed; },
+      get selected() { return selected; },
+      body: {
+        appendChild(el) { appended.push(el); },
+      },
+      createElement(tag) {
+        const attrs = {};
+        return {
+          tag,
+          className: '',
+          value: '',
+          attrs,
+          setAttribute(k, v) { attrs[k] = v; },
+          select() { selected += 1; },
+          remove() { removed += 1; },
+        };
+      },
+      execCommand(cmd) {
+        assert.equal(cmd, 'copy');
+        return execResult;
+      },
+    };
+  };
+  const docOk = makeStubDoc(true);
+  assert.equal(await main.copyTextToClipboard('/fallback/path', {}, docOk), true);
+  assert.equal(docOk.appended.length, 1);
+  assert.equal(docOk.appended[0].className, 'clipboard-fallback');
+  assert.equal(docOk.appended[0].value, '/fallback/path');
+  assert.equal(docOk.selected, 1);
+  assert.equal(docOk.removed, 1);
+
+  const docFail = makeStubDoc(false);
+  assert.equal(
+    await main.copyTextToClipboard('/fail/path', { async writeText() { throw new Error('denied'); } }, docFail),
+    false,
+  );
+  assert.equal(docFail.removed, 1);
+});
+
+test('PWA 詳細ダイアログ: コピーボタン配線と再表示時の aria-live フィードバック初期化', async () => {
+  let clickHandler = null;
+  const btn = {
+    addEventListener(type, fn) {
+      if (type === 'click') clickHandler = fn;
+    },
+  };
+  const statusEl = { textContent: '', hidden: true };
+  const notified = [];
+  const entry = { name: 'notes.md', path: '/docs/notes.md' };
+  const copied = [];
+  main.wireDetailsCopyButton(
+    btn,
+    'パス',
+    () => entry,
+    (e) => e.path,
+    statusEl,
+    (msg) => notified.push(msg),
+    { async writeText(val) { copied.push(val); } },
+    null,
+  );
+  assert.equal(typeof clickHandler, 'function');
+  await clickHandler();
+  assert.deepEqual(copied, ['/docs/notes.md']);
+  assert.equal(statusEl.textContent, 'パスをコピーしました');
+  assert.equal(statusEl.hidden, false);
+  assert.deepEqual(notified, ['パスをコピーしました']);
+
+  // Re-opening details resets prior aria-live feedback
+  main.resetDetailsCopyStatus(statusEl);
+  assert.equal(statusEl.textContent, '');
+  assert.equal(statusEl.hidden, true);
+
+  // showEntryMeta calls resetDetailsCopyStatus and boot wires both copy buttons
+  const js = readPwaFile('main.js');
+  assert.match(js, /resetDetailsCopyStatus\(els\.detailsCopyStatus\)/);
+  assert.match(js, /wireDetailsCopyButton\(\s*els\.detailsCopyName,/);
+  assert.match(js, /wireDetailsCopyButton\(\s*els\.detailsCopyPath,/);
 });
 
 test('PWA 詳細ダイアログ: HTML/CSS/SW にコピー導線・折返しフッター・v6 キャッシュが定義されている', () => {

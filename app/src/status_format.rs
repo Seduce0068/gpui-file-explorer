@@ -822,7 +822,7 @@ mod tests {
 
         let huge = [make("huge1", false, u64::MAX), make("huge2", false, 1024)];
         let saturated = format_multi_selection_summary(huge.iter()).expect("summary");
-        assert!(saturated.starts_with("合計 "), "{saturated}");
+        assert_eq!(saturated, format!("合計 {}", human_size(u64::MAX)));
     }
 
     #[test]
