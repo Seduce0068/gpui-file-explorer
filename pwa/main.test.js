@@ -2547,5 +2547,129 @@ test('PWA HTML, CSS, and SW wire mobile grid, kind chips, sticky bar, and bottom
     'mobile fixed selection bar must stay single-row scrollable so 5.5rem clearance holds',
   );
   assert.ok(css.includes('border-radius: 16px 16px 0 0;'), 'mobile dialogs must render as bottom sheets');
-  assert.ok(sw.includes("CACHE_NAME = 'gfe-viewer-v5'"), 'sw.js cache must bump to gfe-viewer-v5');
+  assert.match(sw, /CACHE_NAME = 'gfe-viewer-v([5-9]|\d{2,})'/, 'sw.js cache must be v5 or newer');
+});
+
+test('PWA 詳細ダイアログ: copyTextToClipboard と formatCopyFeedback の正常・失敗・未対応系', async () => {
+  const written = [];
+  const ok = await main.copyTextToClipboard('/docs/readme.md', {
+    async writeText(val) {
+      written.push(val);
+    },
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(written, ['/docs/readme.md']);
+  assert.equal(main.formatCopyFeedback('パス', true), 'パスをコピーしました');
+  assert.equal(main.formatCopyFeedback('名前', false), 'クリップボードへコピーできませんでした');
+
+  assert.equal(await main.copyTextToClipboard('', { async writeText() {} }, null), false);
+  assert.equal(await main.copyTextToClipboard('readme.md', {}, null), false);
+  assert.equal(
+    await main.copyTextToClipboard('readme.md', {
+      async writeText() {
+        throw new Error('denied');
+      },
+    }, null),
+    false,
+  );
+
+  // CSP-safe execCommand fallback when Clipboard API is unavailable or rejects
+  const makeStubDoc = (execResult) => {
+    const appended = [];
+    let removed = 0;
+    let selected = 0;
+    return {
+      appended,
+      get removed() { return removed; },
+      get selected() { return selected; },
+      body: {
+        appendChild(el) { appended.push(el); },
+      },
+      createElement(tag) {
+        const attrs = {};
+        return {
+          tag,
+          className: '',
+          value: '',
+          attrs,
+          setAttribute(k, v) { attrs[k] = v; },
+          select() { selected += 1; },
+          remove() { removed += 1; },
+        };
+      },
+      execCommand(cmd) {
+        assert.equal(cmd, 'copy');
+        return execResult;
+      },
+    };
+  };
+  const docOk = makeStubDoc(true);
+  assert.equal(await main.copyTextToClipboard('/fallback/path', {}, docOk), true);
+  assert.equal(docOk.appended.length, 1);
+  assert.equal(docOk.appended[0].className, 'clipboard-fallback');
+  assert.equal(docOk.appended[0].value, '/fallback/path');
+  assert.equal(docOk.selected, 1);
+  assert.equal(docOk.removed, 1);
+
+  const docFail = makeStubDoc(false);
+  assert.equal(
+    await main.copyTextToClipboard('/fail/path', { async writeText() { throw new Error('denied'); } }, docFail),
+    false,
+  );
+  assert.equal(docFail.removed, 1);
+});
+
+test('PWA 詳細ダイアログ: コピーボタン配線と再表示時の aria-live フィードバック初期化', async () => {
+  let clickHandler = null;
+  const btn = {
+    addEventListener(type, fn) {
+      if (type === 'click') clickHandler = fn;
+    },
+  };
+  const statusEl = { textContent: '', hidden: true };
+  const notified = [];
+  const entry = { name: 'notes.md', path: '/docs/notes.md' };
+  const copied = [];
+  main.wireDetailsCopyButton(
+    btn,
+    'パス',
+    () => entry,
+    (e) => e.path,
+    statusEl,
+    (msg) => notified.push(msg),
+    { async writeText(val) { copied.push(val); } },
+    null,
+  );
+  assert.equal(typeof clickHandler, 'function');
+  await clickHandler();
+  assert.deepEqual(copied, ['/docs/notes.md']);
+  assert.equal(statusEl.textContent, 'パスをコピーしました');
+  assert.equal(statusEl.hidden, false);
+  assert.deepEqual(notified, ['パスをコピーしました']);
+
+  // Re-opening details resets prior aria-live feedback
+  main.resetDetailsCopyStatus(statusEl);
+  assert.equal(statusEl.textContent, '');
+  assert.equal(statusEl.hidden, true);
+
+  // showEntryMeta calls resetDetailsCopyStatus and boot wires both copy buttons
+  const js = readPwaFile('main.js');
+  assert.match(js, /resetDetailsCopyStatus\(els\.detailsCopyStatus\)/);
+  assert.match(js, /wireDetailsCopyButton\(\s*els\.detailsCopyName,/);
+  assert.match(js, /wireDetailsCopyButton\(\s*els\.detailsCopyPath,/);
+});
+
+test('PWA 詳細ダイアログ: HTML/CSS/SW にコピー導線・折返しフッター・v6 キャッシュが定義されている', () => {
+  const html = readPwaFile('index.html');
+  assert.match(html, /id="details-copy-name"/);
+  assert.match(html, /id="details-copy-path"/);
+  assert.match(html, /id="details-copy-status"[^>]*aria-live="polite"/);
+  assert.doesNotMatch(html, /\son[a-z]+=/i);
+
+  const css = readPwaFile('style.css');
+  assert.match(css, /\.details-copy-status\s*\{/);
+  assert.match(css, /\.dialog-footer\s*\{[^}]*flex-wrap:\s*wrap/);
+
+  const sw = readPwaFile('sw.js');
+  assert.match(sw, /const CACHE_NAME = 'gfe-viewer-v6';/);
 });

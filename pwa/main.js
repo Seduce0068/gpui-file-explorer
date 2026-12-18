@@ -63,6 +63,9 @@ const els = hasDom ? {
   detailsKind: document.getElementById('details-kind'),
   detailsSize: document.getElementById('details-size'),
   detailsModified: document.getElementById('details-modified'),
+  detailsCopyName: document.getElementById('details-copy-name'),
+  detailsCopyPath: document.getElementById('details-copy-path'),
+  detailsCopyStatus: document.getElementById('details-copy-status'),
 } : {};
 
 const state = {
@@ -92,6 +95,7 @@ const state = {
   // 失わないため、また別由来の controllerchange で誤リロードしないための追跡。
   skipWaitingWorker: null,
   skipWaitingAt: 0,
+  detailsEntry: null,
   rootName: '.',
   directoryHandle: null,
   directoryEntries: null,
@@ -1096,8 +1100,75 @@ function populateDetailsDialog(entry, fields) {
   }
 }
 
+function copyViaExecCommandFallback(value, docObj) {
+  const doc = docObj
+    ?? (typeof document !== 'undefined' && document ? document : null);
+  if (!doc || !doc.body || typeof doc.createElement !== 'function' || typeof doc.execCommand !== 'function') {
+    return false;
+  }
+  const textarea = doc.createElement('textarea');
+  textarea.className = 'clipboard-fallback';
+  textarea.value = value;
+  textarea.setAttribute('readonly', '');
+  doc.body.appendChild(textarea);
+  try {
+    if (typeof textarea.select === 'function') textarea.select();
+    return Boolean(doc.execCommand('copy'));
+  } catch {
+    return false;
+  } finally {
+    if (typeof textarea.remove === 'function') {
+      textarea.remove();
+    } else if (textarea.parentNode && typeof textarea.parentNode.removeChild === 'function') {
+      textarea.parentNode.removeChild(textarea);
+    }
+  }
+}
+
+async function copyTextToClipboard(text, clipboardObj, docObj) {
+  const value = String(text ?? '');
+  if (!value) return false;
+  const target = clipboardObj
+    ?? (typeof navigator !== 'undefined' && navigator ? navigator.clipboard : null);
+  if (target && typeof target.writeText === 'function') {
+    try {
+      await target.writeText(value);
+      return true;
+    } catch {
+      // Fall through to CSP-safe execCommand fallback when Clipboard API rejects.
+    }
+  }
+  return copyViaExecCommandFallback(value, docObj);
+}
+
+function formatCopyFeedback(label, ok) {
+  return ok ? `${label}をコピーしました` : 'クリップボードへコピーできませんでした';
+}
+
+function resetDetailsCopyStatus(statusEl) {
+  if (!statusEl) return;
+  statusEl.textContent = '';
+  statusEl.hidden = true;
+}
+
+function wireDetailsCopyButton(btn, label, getEntry, pickText, statusEl, notifyStatus, clipboardObj, docObj) {
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    const entry = getEntry();
+    if (!entry) return;
+    const ok = await copyTextToClipboard(pickText(entry), clipboardObj, docObj);
+    const msg = formatCopyFeedback(label, ok);
+    if (statusEl) {
+      statusEl.textContent = msg;
+      statusEl.hidden = false;
+    }
+    if (typeof notifyStatus === 'function') notifyStatus(msg);
+  });
+}
+
 function showEntryMeta(entry) {
   if (!entry) return;
+  state.detailsEntry = entry;
   const kind = entry.isDir ? 'フォルダ' : 'ファイル';
   // textContent 経由（setStatus）なので path に HTML が入っていても実行されない。
   setStatus(
@@ -1111,6 +1182,7 @@ function showEntryMeta(entry) {
       size: els.detailsSize,
       modified: els.detailsModified,
     });
+    resetDetailsCopyStatus(els.detailsCopyStatus);
     openNativeDialog(els.detailsDialog);
   }
   // 長押し / 右クリック後の click が選択として誤処理されないようにする。
@@ -1884,6 +1956,22 @@ async function boot() {
   }
   wireDialogBackdropClose(els.settingsDialog);
   wireDialogBackdropClose(els.detailsDialog);
+  wireDetailsCopyButton(
+    els.detailsCopyName,
+    '名前',
+    () => state.detailsEntry,
+    (entry) => entry.name,
+    els.detailsCopyStatus,
+    setStatus,
+  );
+  wireDetailsCopyButton(
+    els.detailsCopyPath,
+    'パス',
+    () => state.detailsEntry,
+    (entry) => entry.path,
+    els.detailsCopyStatus,
+    setStatus,
+  );
   if (darkMedia && typeof darkMedia.addEventListener === 'function') {
     darkMedia.addEventListener('change', (ev) => {
       if (activeTheme === 'system') {
@@ -2060,5 +2148,9 @@ if (typeof module !== 'undefined' && module.exports) {
     normalizeKindFilter,
     filterEntriesByKind,
     shouldShowResetKindFilter,
+    copyTextToClipboard,
+    formatCopyFeedback,
+    resetDetailsCopyStatus,
+    wireDetailsCopyButton,
   };
 }

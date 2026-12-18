@@ -1147,3 +1147,23 @@ fn toolbar_wires_grouping_copy_path_quick_preview_terminal_and_active_toggle() {
         "toolbar must visually separate navigation, history, view/location, actions, and settings"
     );
 }
+
+#[test]
+fn status_bar_wires_multi_selection_summary_outside_trash() {
+    let bars = include_str!("../bars.rs");
+    let status_bar = without_comments(source_region(
+        bars,
+        "    pub(super) fn status_bar(",
+        "    /// Horizontal tab bar",
+    ));
+    for expected in [
+        "self.selection.len() >= 2 && self.view != ViewSource::Trash",
+        "format_multi_selection_summary(",
+        "format_selection_status(",
+    ] {
+        assert!(
+            status_bar.contains(expected),
+            "status_bar must wire {expected}"
+        );
+    }
+}
