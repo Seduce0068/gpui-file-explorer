@@ -25,7 +25,7 @@ use crate::status_format::{
     visible_secondary_slots, SecondarySlot,
 };
 use crate::strings::*;
-use crate::toolbar_buttons::{icon_button, icon_button_active};
+use crate::toolbar_buttons::{icon_button, icon_button_active, toolbar_separator};
 use crate::view_routing::forward_enabled;
 use crate::{trash_view, Explorer, SearchKind, SearchMode, SearchScope, ViewSource};
 
@@ -881,17 +881,62 @@ impl Explorer {
                 this.new_folder(cx);
             }),
         );
+        let copy_current_path = icon_button(
+            &p,
+            "copy-current-path",
+            "現在のパスをコピー",
+            IconName::Copy,
+            self.view != ViewSource::Trash,
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.copy_path(this.cwd.clone(), cx);
+            }),
+        );
+        let preview_open = self.preview().is_some();
+        let selected_previewable = self
+            .selected_entry()
+            .is_some_and(|entry| !entry.is_dir && !entry.is_symlink);
+        let preview_enabled =
+            preview_open || (self.view == ViewSource::Directory && selected_previewable);
+        let quick_preview = icon_button_active(
+            &p,
+            "quick-preview",
+            "クイックプレビュー (Space)",
+            IconName::FileText,
+            preview_enabled,
+            preview_open,
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                if this.preview().is_some() {
+                    this.close_preview(cx);
+                } else {
+                    this.open_preview_selected(cx);
+                }
+            }),
+        );
+        let open_terminal = icon_button(
+            &p,
+            "open-terminal",
+            "ターミナルを開く (F4)",
+            IconName::Terminal,
+            self.view != ViewSource::Trash,
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.open_terminal_for_selection(cx);
+            }),
+        );
         let hidden_icon = if self.settings.show_hidden {
             IconName::EyeOff
         } else {
             IconName::Eye
         };
-        let toggle_hidden = icon_button(
+        let toggle_hidden = icon_button_active(
             &p,
             "toggle-hidden",
             "隠しファイル切替",
             hidden_icon,
             true,
+            self.settings.show_hidden,
             cx.listener(|this, _event, window, cx| {
                 this.focus_handle.focus(window, cx);
                 this.toggle_hidden(cx);
@@ -939,14 +984,21 @@ impl Explorer {
             .child(forward)
             .child(up)
             .child(refresh)
+            .child(toolbar_separator(&p))
             .child(undo_button)
             .child(redo_button)
+            .child(toolbar_separator(&p))
             .child(view_details)
             .child(view_grid)
             .child(breadcrumb)
+            .child(copy_current_path)
             .children(name_filter)
+            .child(toolbar_separator(&p))
             .child(new_folder)
+            .child(quick_preview)
             .child(toggle_hidden)
+            .child(open_terminal)
+            .child(toolbar_separator(&p))
             .child(settings)
             .child(help)
     }

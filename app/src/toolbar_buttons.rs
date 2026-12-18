@@ -24,6 +24,27 @@ pub(crate) fn icon_button_text_color(palette: &AppPalette, enabled: bool) -> u32
     }
 }
 
+/// Border color for toggleable toolbar buttons. Keeping a 1px border in both
+/// states avoids layout shift when toggling while making active tools clear
+/// across dark, light, and high-contrast themes.
+pub(crate) fn icon_button_active_border_color(palette: &AppPalette, active: bool) -> u32 {
+    if active {
+        palette.blue
+    } else {
+        palette.mantle
+    }
+}
+
+/// Subtle vertical divider separating logical toolbar command groups
+/// (navigation, history, view, location, actions).
+pub(crate) fn toolbar_separator(palette: &AppPalette) -> Div {
+    div()
+        .w(px(1.0))
+        .h(px(16.0))
+        .mx_0p5()
+        .bg(rgb(palette.surface))
+}
+
 /// Toolbar button that shows a persistent active state (e.g. the current
 /// list/grid layout). Colors come from the active `palette`; the explicit
 /// `text_color`/`hover` overrides win over any inherited component theme.
@@ -38,6 +59,7 @@ pub(crate) fn icon_button_active(
 ) -> Stateful<Div> {
     let text = icon_button_text_color(palette, enabled);
     let surface = palette.surface;
+    let border = icon_button_active_border_color(palette, active);
     div()
         .id(id)
         .aria_label(label)
@@ -47,6 +69,8 @@ pub(crate) fn icon_button_active(
         .w(px(28.0))
         .h(px(28.0))
         .rounded_md()
+        .border_1()
+        .border_color(rgb(border))
         .when(active, |button| button.bg(rgb(surface)))
         .text_color(rgb(text))
         .when(enabled, |button| {
@@ -115,5 +139,28 @@ mod tests {
             icon_button_text_color(&light, true),
             icon_button_text_color(&dark, true)
         );
+    }
+
+    #[test]
+    fn toolbar_active_border_uses_accent_when_active_and_mantle_when_idle() {
+        for palette in [
+            AppPalette::dark(),
+            AppPalette::light(),
+            AppPalette::high_contrast_dark(),
+            AppPalette::high_contrast_light(),
+        ] {
+            assert_eq!(
+                super::icon_button_active_border_color(&palette, true),
+                palette.blue
+            );
+            assert_eq!(
+                super::icon_button_active_border_color(&palette, false),
+                palette.mantle
+            );
+            assert_ne!(
+                super::icon_button_active_border_color(&palette, true),
+                super::icon_button_active_border_color(&palette, false)
+            );
+        }
     }
 }
