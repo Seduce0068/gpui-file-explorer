@@ -1067,3 +1067,53 @@ fn list_grid_focus_zero_shift_dir_new_tab_menu_and_hidden_counter() {
         "tab-new button must reuse TAB_MENU_NEW_TAB for its shortcut tooltip"
     );
 }
+
+#[test]
+fn search_pills_active_tab_and_undo_counter_polish() {
+    let bars = include_str!("../bars.rs");
+    let search_bar = without_comments(source_region(
+        bars,
+        "    pub(super) fn search_bar(",
+        "    pub(super) fn search_history_bar(",
+    ));
+    assert_eq!(
+        search_bar.matches(".border_1()").count(),
+        3,
+        "search mode, scope, and kind pills must reserve a fixed 1px border"
+    );
+    assert_eq!(
+        search_bar.matches("FontWeight::SEMIBOLD").count(),
+        3,
+        "active search mode, scope, and kind pills must use semibold weight"
+    );
+    assert_eq!(
+        search_bar.matches(".aria_label(").count(),
+        3,
+        "search mode, scope, and kind pills must expose aria_label"
+    );
+
+    let status_bar = without_comments(source_region(
+        bars,
+        "    pub(super) fn status_bar(",
+        "    pub(super) fn tab_bar(",
+    ));
+    let undo_slot = source_region(
+        &status_bar,
+        ".id(\"undo-counter\")",
+        "ActiveModal::UndoHistory",
+    );
+    assert!(
+        undo_slot.contains(".aria_label(") && undo_slot.contains("Tooltip::new("),
+        "undo-counter must expose aria_label and tooltip matching hidden-counter"
+    );
+
+    let tab_bar = without_comments(source_region(
+        bars,
+        "    pub(super) fn tab_bar(",
+        "    pub(super) fn toolbar(",
+    ));
+    assert!(
+        tab_bar.contains(".font_weight(FontWeight::SEMIBOLD)"),
+        "active tab must use semibold weight for visual hierarchy consistency"
+    );
+}
