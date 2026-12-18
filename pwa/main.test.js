@@ -37,6 +37,14 @@ const {
   compareNatural,
   compareNames,
   sortEntries,
+  PWA_VIEW_MODES,
+  PWA_KIND_FILTERS,
+  normalizeViewMode,
+  loadStoredViewMode,
+  applyViewMode,
+  normalizeKindFilter,
+  filterEntriesByKind,
+  shouldShowResetKindFilter,
 } = require('./main.js');
 
 test('isClickSuppressed uses a fixed clock and a strict lower bound', () => {
@@ -2451,4 +2459,85 @@ test('Modern Web Guidance: HTML/CSS はネイティブ <dialog>・コンテナ�
       `${theme}: --dir on --hover-bg must meet ${textMin}:1`,
     );
   }
+});
+
+test('normalizeViewMode and loadStoredViewMode default safely to list', () => {
+  assert.deepEqual(PWA_VIEW_MODES, ['list', 'grid']);
+  assert.equal(normalizeViewMode('grid'), 'grid');
+  assert.equal(normalizeViewMode('  list  '), 'list');
+  assert.equal(normalizeViewMode('columns'), 'list');
+  assert.equal(normalizeViewMode(null), 'list');
+
+  const stored = new Map([['gfe.pwa.view', 'grid']]);
+  assert.equal(loadStoredViewMode({ getItem: (k) => stored.get(k) }), 'grid');
+  assert.equal(loadStoredViewMode({ getItem: () => { throw new Error('blocked'); } }), 'list');
+  assert.equal(loadStoredViewMode(null), 'list');
+});
+
+test('applyViewMode updates list dataset and tolerates read-only storage', () => {
+  const listEl = { dataset: {} };
+  const saved = new Map();
+  const storage = { setItem: (k, v) => saved.set(k, v) };
+
+  assert.equal(applyViewMode('grid', listEl, storage), 'grid');
+  assert.equal(listEl.dataset.view, 'grid');
+  assert.equal(saved.get('gfe.pwa.view'), 'grid');
+
+  assert.equal(
+    applyViewMode('invalid', listEl, { setItem: () => { throw new Error('quota'); } }),
+    'list',
+  );
+  assert.equal(listEl.dataset.view, 'list');
+});
+
+test('normalizeKindFilter and filterEntriesByKind filter without mutating input', () => {
+  assert.deepEqual(PWA_KIND_FILTERS, ['all', 'dir', 'file']);
+  assert.equal(normalizeKindFilter('dir'), 'dir');
+  assert.equal(normalizeKindFilter(' file '), 'file');
+  assert.equal(normalizeKindFilter('unknown'), 'all');
+  assert.equal(shouldShowResetKindFilter('all'), false);
+  assert.equal(shouldShowResetKindFilter('dir'), true);
+  assert.equal(shouldShowResetKindFilter('file'), true);
+
+  const entries = [
+    { name: 'docs', path: '/docs', isDir: true },
+    { name: 'README.md', path: '/README.md', isDir: false },
+    { name: 'src', path: '/src', isDir: true },
+  ];
+  const dirs = filterEntriesByKind(entries, 'dir');
+  const files = filterEntriesByKind(entries, 'file');
+  const all = filterEntriesByKind(entries, 'all');
+
+  assert.deepEqual(dirs.map((e) => e.name), ['docs', 'src']);
+  assert.deepEqual(files.map((e) => e.name), ['README.md']);
+  assert.equal(all.length, 3);
+  assert.notEqual(all, entries);
+  assert.equal(entries.length, 3);
+});
+
+test('emptyStateText adapts to kindFilter while preserving plain-text safety', () => {
+  assert.equal(emptyStateText('', 'list', 'dir'), 'フォルダの項目はありません');
+  assert.equal(emptyStateText('', 'list', 'file'), 'ファイルの項目はありません');
+  assert.equal(emptyStateText('app', 'search', 'dir'), '「app」に一致するフォルダはありません');
+  assert.equal(emptyStateText('', 'search', 'file'), '検索に一致するファイルはありません');
+  assert.equal(
+    emptyStateText('<b>x</b>', 'search', 'file'),
+    '「<b>x</b>」に一致するファイルはありません',
+  );
+});
+
+test('PWA HTML, CSS, and SW wire mobile grid, kind chips, sticky bar, and bottom sheet', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  const sw = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');
+
+  for (const id of ['filter-kind-all', 'filter-kind-dir', 'filter-kind-file', 'view-mode-list', 'view-mode-grid']) {
+    assert.ok(html.includes(`id="${id}"`), `index.html must include #${id}`);
+  }
+  assert.ok(css.includes('.entry-list[data-view="grid"]'), 'style.css must style grid view');
+  assert.ok(css.includes('repeat(2, minmax(0, 1fr))'), 'mobile narrow grid must use 2 columns');
+  assert.ok(css.includes('.select-actions:not([hidden])'), 'mobile selection bar must be styled');
+  assert.ok(css.includes('position: fixed;'), 'mobile selection bar must stay anchored at bottom');
+  assert.ok(css.includes('border-radius: 16px 16px 0 0;'), 'mobile dialogs must render as bottom sheets');
+  assert.ok(sw.includes("CACHE_NAME = 'gfe-viewer-v5'"), 'sw.js cache must bump to gfe-viewer-v5');
 });

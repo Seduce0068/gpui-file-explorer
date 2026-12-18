@@ -45,6 +45,12 @@ const els = hasDom ? {
   // ソート関連（core wasm API の既定値に依存せず JS 側で並べ替える）。
   sortKey: document.getElementById('sort-key'),
   sortDir: document.getElementById('sort-dir'),
+  // 種別フィルタ・表示形式切替（スマホ親指操作＆Files/Finder/Dolphin 参考）
+  filterKindAll: document.getElementById('filter-kind-all'),
+  filterKindDir: document.getElementById('filter-kind-dir'),
+  filterKindFile: document.getElementById('filter-kind-file'),
+  viewModeList: document.getElementById('view-mode-list'),
+  viewModeGrid: document.getElementById('view-mode-grid'),
   // 表示設定・詳細ネイティブ <dialog>（Modern Web Guidance 準拠）
   openSettings: document.getElementById('open-settings'),
   settingsDialog: document.getElementById('settings-dialog'),
@@ -99,6 +105,8 @@ const state = {
   focusIndex: 0,
   selectMode: false,
   rangeArmed: false,
+  kindFilter: 'all',
+  viewMode: 'list',
   touch: null,
   suppressClickUntil: 0,
 };
@@ -188,15 +196,23 @@ function canPickDirectory(wasmReady, fsaSupported) {
 //   query あり            → 「${q}」に一致する項目はありません（クエリをエコー）
 //   query なし & 検索モード → 検索に一致する項目はありません
 //   一覧ゼロ              → 項目がありません
-function emptyStateText(query, mode) {
+function emptyStateText(query, mode, kindFilter = 'all') {
   const q = typeof query === 'string' ? query.trim() : '';
-  if (q) return `「${q}」に一致する項目はありません`;
-  return mode === 'search' ? '検索に一致する項目はありません' : '項目がありません';
+  const kind = normalizeKindFilter(kindFilter);
+  const noun = kind === 'dir' ? 'フォルダ' : kind === 'file' ? 'ファイル' : '項目';
+  if (q) return `「${q}」に一致する${noun}はありません`;
+  if (mode === 'search') return `検索に一致する${noun}はありません`;
+  return kind === 'all' ? '項目がありません' : `${noun}の項目はありません`;
 }
 
 // 「検索をクリア」ボタンは検索0件のときだけ出し、一覧そのものが空のときは出さない。
 function shouldShowClearSearch(mode) {
   return mode === 'search';
+}
+
+// 種別フィルタで絞り込み中の 0 件時はワンタップで解除できる導線を出す。
+function shouldShowResetKindFilter(kindFilter) {
+  return normalizeKindFilter(kindFilter) !== 'all';
 }
 
 // --- 非同期検索の世代ガード（BD05） ----------------------------------------
@@ -552,7 +568,8 @@ function rerender() {
 function render(entries, { heading, query = '', mode = 'list' } = {}) {
   const options = { heading, query, mode };
   state.lastRender = { entries, options };
-  const view = sortEntries(entries, currentSort().key, currentSort().dir);
+  const filtered = filterEntriesByKind(entries, state.kindFilter);
+  const view = sortEntries(filtered, currentSort().key, currentSort().dir);
   // BO06: 再描画前のフォーカス行 path を resolveFocusIndex へ渡すため保存する。
   const previousEntries = state.renderedEntries;
 
@@ -591,20 +608,36 @@ function render(entries, { heading, query = '', mode = 'list' } = {}) {
     const text = document.createElement('span');
     text.className = 'empty-text';
     // クエリをエコーする文言も textContent 経由なので HTML として実行されない。
-    text.textContent = emptyStateText(query, mode);
+    text.textContent = emptyStateText(query, mode, state.kindFilter);
     li.append(text);
 
-    // 検索0件のときだけ復帰導線を出す。一覧が空のときはクリアする検索が無いので出さない。
-    if (shouldShowClearSearch(mode)) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'empty-clear';
-      button.textContent = '検索をクリア';
-      button.addEventListener('click', () => {
-        clearSearch().catch((error) =>
-          setStatus(`検索のクリアに失敗: ${errorMessage(error)}`, 'error'));
-      });
-      li.append(button);
+    const showClearSearch = shouldShowClearSearch(mode);
+    const showResetKind = shouldShowResetKindFilter(state.kindFilter);
+    if (showClearSearch || showResetKind) {
+      const actions = document.createElement('div');
+      actions.className = 'empty-actions';
+      if (showClearSearch) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'empty-clear';
+        button.textContent = '検索をクリア';
+        button.addEventListener('click', () => {
+          clearSearch().catch((error) =>
+            setStatus(`検索のクリアに失敗: ${errorMessage(error)}`, 'error'));
+        });
+        actions.append(button);
+      }
+      if (showResetKind) {
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'empty-clear';
+        resetBtn.textContent = 'フィルタを解除';
+        resetBtn.addEventListener('click', () => {
+          setKindFilter('all');
+        });
+        actions.append(resetBtn);
+      }
+      li.append(actions);
     }
     els.list.append(li);
     applySelectionAria();
@@ -836,6 +869,78 @@ const PWA_THEME_CHOICES = Object.freeze([
 ]);
 const THEME_STORAGE_KEY = 'gfe.pwa.theme';
 const COMPACT_STORAGE_KEY = 'gfe.pwa.compact';
+const VIEW_STORAGE_KEY = 'gfe.pwa.view';
+const PWA_VIEW_MODES = Object.freeze(['list', 'grid']);
+const PWA_KIND_FILTERS = Object.freeze(['all', 'dir', 'file']);
+
+function normalizeViewMode(value) {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return PWA_VIEW_MODES.includes(trimmed) ? trimmed : 'list';
+}
+
+function loadStoredViewMode(storage) {
+  try {
+    if (!storage || typeof storage.getItem !== 'function') return 'list';
+    return normalizeViewMode(storage.getItem(VIEW_STORAGE_KEY));
+  } catch {
+    return 'list';
+  }
+}
+
+function applyViewMode(mode, listEl = (hasDom ? els.list : null), storage = null) {
+  const normalized = normalizeViewMode(mode);
+  if (listEl) {
+    if (listEl.dataset) listEl.dataset.view = normalized;
+    else if (typeof listEl.setAttribute === 'function') {
+      listEl.setAttribute('data-view', normalized);
+    }
+  }
+  if (storage && typeof storage.setItem === 'function') {
+    try {
+      storage.setItem(VIEW_STORAGE_KEY, normalized);
+    } catch {
+      // ストレージ書込不可でも表示形式の適用は継続する。
+    }
+  }
+  return normalized;
+}
+
+function normalizeKindFilter(value) {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return PWA_KIND_FILTERS.includes(trimmed) ? trimmed : 'all';
+}
+
+function filterEntriesByKind(entries, kindFilter = 'all') {
+  const list = Array.isArray(entries) ? entries : [];
+  const kind = normalizeKindFilter(kindFilter);
+  if (kind === 'dir') return list.filter((entry) => Boolean(entry && entry.isDir));
+  if (kind === 'file') return list.filter((entry) => Boolean(entry) && !entry.isDir);
+  return list.slice();
+}
+
+function updateKindFilterUi() {
+  const map = [
+    [els.filterKindAll, 'all'],
+    [els.filterKindDir, 'dir'],
+    [els.filterKindFile, 'file'],
+  ];
+  for (const [btn, kind] of map) {
+    if (btn) btn.setAttribute('aria-pressed', String(state.kindFilter === kind));
+  }
+}
+
+function updateViewModeUi() {
+  if (els.viewModeList) els.viewModeList.setAttribute('aria-pressed', String(state.viewMode === 'list'));
+  if (els.viewModeGrid) els.viewModeGrid.setAttribute('aria-pressed', String(state.viewMode === 'grid'));
+}
+
+function setKindFilter(kind) {
+  const next = normalizeKindFilter(kind);
+  if (state.kindFilter === next) return;
+  state.kindFilter = next;
+  updateKindFilterUi();
+  rerender();
+}
 
 function normalizeThemeChoice(value) {
   if (typeof value !== 'string') return 'system';
@@ -1767,6 +1872,8 @@ async function boot() {
         Boolean(darkMedia && darkMedia.matches),
       );
       activeCompact = applyDensity(false, document, storage);
+      state.viewMode = applyViewMode('list', els.list, storage);
+      updateViewModeUi();
       if (els.themeSelect) els.themeSelect.value = activeTheme;
       if (els.compactMode) els.compactMode.checked = activeCompact;
       setStatus('表示設定を既定に戻しました');
@@ -1831,6 +1938,27 @@ async function boot() {
   }
   if (els.sortKey) els.sortKey.addEventListener('change', rerender);
   if (els.sortDir) els.sortDir.addEventListener('change', rerender);
+  state.viewMode = applyViewMode(loadStoredViewMode(storage), els.list, null);
+  updateViewModeUi();
+  updateKindFilterUi();
+  for (const [btn, kind] of [
+    [els.filterKindAll, 'all'],
+    [els.filterKindDir, 'dir'],
+    [els.filterKindFile, 'file'],
+  ]) {
+    if (btn) btn.addEventListener('click', () => setKindFilter(kind));
+  }
+  for (const [btn, mode] of [
+    [els.viewModeList, 'list'],
+    [els.viewModeGrid, 'grid'],
+  ]) {
+    if (btn) {
+      btn.addEventListener('click', () => {
+        state.viewMode = applyViewMode(mode, els.list, storage);
+        updateViewModeUi();
+      });
+    }
+  }
   updateSelectModeUi();
 
   if (els.resetDemo) {
@@ -1923,5 +2051,14 @@ if (typeof module !== 'undefined' && module.exports) {
     isDialogBackdropClick,
     wireDialogBackdropClose,
     populateDetailsDialog,
+    // スマホ/モバイル UX: 表示形式・種別フィルタの pure helper
+    PWA_VIEW_MODES,
+    PWA_KIND_FILTERS,
+    normalizeViewMode,
+    loadStoredViewMode,
+    applyViewMode,
+    normalizeKindFilter,
+    filterEntriesByKind,
+    shouldShowResetKindFilter,
   };
 }
