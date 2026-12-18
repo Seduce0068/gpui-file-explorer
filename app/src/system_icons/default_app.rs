@@ -171,12 +171,7 @@ impl DefaultAppResolver {
     /// Build a resolver configured from standard XDG environment variables.
     /// Does not perform any filesystem I/O until the first lookup.
     pub(super) fn new() -> Self {
-        let desktops: Vec<String> = env::var("XDG_CURRENT_DESKTOP")
-            .unwrap_or_default()
-            .split(':')
-            .filter(|part| !part.is_empty())
-            .map(|part| part.to_ascii_lowercase())
-            .collect();
+        let desktops = parse_xdg_desktops(&env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
 
         let config_home = dirs::config_dir();
         let data_home = dirs::data_local_dir();
@@ -515,8 +510,28 @@ fn is_safe_path_segment(segment: &str) -> bool {
         && !segment.contains('\0')
 }
 
+pub(super) fn parse_xdg_desktops(raw: &str) -> Vec<String> {
+    raw.split(':')
+        .map(|part| part.trim().to_ascii_lowercase())
+        .filter(|part| is_safe_path_segment(part))
+        .collect()
+}
+
 fn read_bounded_utf8(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .ok()?
+    };
+    #[cfg(not(unix))]
     let file = fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut buf = Vec::new();
     file.take(MAX_XDG_FILE_BYTES).read_to_end(&mut buf).ok()?;
     String::from_utf8(buf).ok()

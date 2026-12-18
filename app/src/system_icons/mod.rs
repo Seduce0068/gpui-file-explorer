@@ -189,6 +189,15 @@ impl Default for SystemIconResolver {
 /// [`SystemIconResolver::new`] is the only production caller. `None` and
 /// `Some("")` both mean "unset", and an explicit theme that already appears in
 /// the standard ladder is not duplicated.
+fn is_safe_theme_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains('\0')
+}
+
 fn theme_names_for(desktop: Option<&str>, explicit: Option<&str>) -> Vec<String> {
     let kde = desktop
         .unwrap_or_default()
@@ -201,7 +210,7 @@ fn theme_names_for(desktop: Option<&str>, explicit: Option<&str>) -> Vec<String>
     };
 
     let mut themes: Vec<String> = Vec::new();
-    if let Some(name) = explicit.filter(|name| !name.is_empty()) {
+    if let Some(name) = explicit.filter(|name| is_safe_theme_name(name)) {
         themes.push(name.to_string());
     }
     for name in fallback {

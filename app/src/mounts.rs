@@ -236,15 +236,31 @@ pub fn parse_mounts(text: &str) -> Vec<MountPoint> {
     parse_mounts_bytes(text.as_bytes())
 }
 
+/// Upper bound on bytes read from `/proc/mounts` to prevent unbounded allocation.
+#[cfg(any(target_os = "linux", test))]
+const MAX_MOUNTS_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Read a mounts-style file as raw bytes up to `max_bytes`.
+#[cfg(any(target_os = "linux", test))]
+fn read_mounts_file_bounded(path: impl AsRef<std::path::Path>, max_bytes: u64) -> Vec<u8> {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut buf = Vec::new();
+    let _ = file.take(max_bytes).read_to_end(&mut buf);
+    buf
+}
+
 /// Read a mounts-style file as raw bytes.
 ///
 /// Blocking: this touches the filesystem on the calling thread. UI code must
 /// offload it (e.g. `cx.background_spawn(async { mounts::list_mounts() })`).
-/// Using `fs::read` instead of `read_to_string` avoids failing the entire
-/// mount table if any mount point contains non-UTF-8 bytes.
+/// Using bounded raw reads instead of `read_to_string` avoids failing the entire
+/// mount table if any mount point contains non-UTF-8 bytes and caps memory usage.
 #[cfg(target_os = "linux")]
 fn read_mounts_file(path: impl AsRef<std::path::Path>) -> Vec<u8> {
-    std::fs::read(path).unwrap_or_default()
+    read_mounts_file_bounded(path, MAX_MOUNTS_BYTES)
 }
 
 /// List the visible mounts on the current system. Blocking: call from the
@@ -511,6 +527,27 @@ overlay /var/lib/docker/overlay2/abc overlay rw 0 0
                 "/mnt/timeshift"
             ]
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_mounts_file_bounded_caps_allocation() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("gpui-fe-mounts-cap-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("mounts");
+        std::fs::write(&file, vec![b'a'; 1024]).unwrap();
+
+        let read = read_mounts_file_bounded(&file, 128);
+        assert_eq!(read.len(), 128);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

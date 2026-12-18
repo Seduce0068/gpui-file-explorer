@@ -99,10 +99,25 @@ pub(super) struct ContentDigest {
 /// copies can verify every file against what was written.
 pub(super) type ExpectedDigests = HashMap<PathBuf, ContentDigest>;
 
+fn open_regular_nofollow(path: &Path) -> std::io::Result<fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::File::open(path)
+    }
+}
+
 fn digest_of_file(path: &Path, cancel: &CancelFlag) -> Result<ContentDigest, OpError> {
     #[cfg(unix)]
     let pre = fs::symlink_metadata(path).map_err(|e| io_error(path, e))?;
-    let mut file = fs::File::open(path).map_err(|e| io_error(path, e))?;
+    let mut file = open_regular_nofollow(path).map_err(|e| io_error(path, e))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -179,7 +194,7 @@ pub(super) fn copy_file_atomic(
 
     // Open the source before reserving a temp name so a missing/unreadable
     // source leaves no partial behind at all.
-    let mut input = fs::File::open(src).map_err(|e| io_error(src, e))?;
+    let mut input = open_regular_nofollow(src).map_err(|e| io_error(src, e))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -774,4 +789,32 @@ pub fn copy_entry(
     stats.created.insert(0, dest);
     progress(stats.bytes);
     Ok(stats)
+}
+
+#[cfg(all(test, unix))]
+mod nofollow_tests {
+    use super::*;
+
+    #[test]
+    fn open_regular_nofollow_refuses_symlinks() {
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-copy-nofollow-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.txt");
+        fs::write(&real, b"hello").unwrap();
+        let link = dir.join("link.txt");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        assert!(open_regular_nofollow(&real).is_ok());
+        assert!(open_regular_nofollow(&link).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
