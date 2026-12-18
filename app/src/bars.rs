@@ -74,14 +74,25 @@ impl Explorer {
             modes = modes.child(
                 div()
                     .id(("search-mode", mode as u64))
+                    .aria_label(format!("検索モード: {label}"))
                     .px_2()
                     .py_0p5()
                     .rounded_md()
+                    .border_1()
+                    .border_color(if active { rgb(p.blue) } else { rgb(p.mantle) })
                     .text_xs()
                     .cursor_pointer()
-                    .when(active, |button| button.bg(rgb(p.surface)))
+                    .when(active, |button| {
+                        button.bg(rgb(p.surface)).font_weight(FontWeight::SEMIBOLD)
+                    })
                     .text_color(if active { rgb(p.text) } else { rgb(p.subtext) })
-                    .hover(|style| style.bg(rgb(p.surface)))
+                    .hover(|style| {
+                        style.bg(rgb(p.surface)).border_color(if active {
+                            rgb(p.blue)
+                        } else {
+                            rgb(p.surface)
+                        })
+                    })
                     .child(label)
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         if this.search.mode == mode {
@@ -105,14 +116,25 @@ impl Explorer {
             scopes = scopes.child(
                 div()
                     .id(("search-scope", scope as u64))
+                    .aria_label(format!("検索範囲: {}", scope.label()))
                     .px_2()
                     .py_0p5()
                     .rounded_md()
+                    .border_1()
+                    .border_color(if active { rgb(p.blue) } else { rgb(p.mantle) })
                     .text_xs()
                     .cursor_pointer()
-                    .when(active, |button| button.bg(rgb(p.surface)))
+                    .when(active, |button| {
+                        button.bg(rgb(p.surface)).font_weight(FontWeight::SEMIBOLD)
+                    })
                     .text_color(if active { rgb(p.text) } else { rgb(p.subtext) })
-                    .hover(|style| style.bg(rgb(p.surface)))
+                    .hover(|style| {
+                        style.bg(rgb(p.surface)).border_color(if active {
+                            rgb(p.blue)
+                        } else {
+                            rgb(p.surface)
+                        })
+                    })
                     .child(scope.label())
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         if this.search.scope == scope {
@@ -133,14 +155,25 @@ impl Explorer {
             kinds = kinds.child(
                 div()
                     .id(("search-kind", kind as u64))
+                    .aria_label(format!("対象種別: {label}"))
                     .px_2()
                     .py_0p5()
                     .rounded_md()
+                    .border_1()
+                    .border_color(if active { rgb(p.blue) } else { rgb(p.mantle) })
                     .text_xs()
                     .cursor_pointer()
-                    .when(active, |button| button.bg(rgb(p.surface)))
+                    .when(active, |button| {
+                        button.bg(rgb(p.surface)).font_weight(FontWeight::SEMIBOLD)
+                    })
                     .text_color(if active { rgb(p.text) } else { rgb(p.subtext) })
-                    .hover(|style| style.bg(rgb(p.surface)))
+                    .hover(|style| {
+                        style.bg(rgb(p.surface)).border_color(if active {
+                            rgb(p.blue)
+                        } else {
+                            rgb(p.surface)
+                        })
+                    })
                     .child(label)
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.search.kind = kind;
@@ -478,9 +511,17 @@ impl Explorer {
                 } else {
                     div()
                         .id("undo-counter")
+                        .aria_label(format!(
+                            "操作の履歴を開く（元に戻す {} / やり直す {}）",
+                            self.undo.undo_len(),
+                            self.undo.redo_len()
+                        ))
                         .text_color(rgb(p.muted))
                         .cursor_pointer()
                         .hover(|style| style.text_color(rgb(p.text)))
+                        .tooltip(|window, cx| {
+                            Tooltip::new("クリックで操作の履歴を表示").build(window, cx)
+                        })
                         .child(format!(
                             "元に戻す {} / やり直す {}",
                             self.undo.undo_len(),
@@ -591,7 +632,9 @@ impl Explorer {
                 .border_color(if active { rgb(p.blue) } else { rgb(p.base) })
                 .text_sm()
                 .cursor_pointer()
-                .when(active, |item| item.bg(rgb(p.surface)))
+                .when(active, |item| {
+                    item.bg(rgb(p.surface)).font_weight(FontWeight::SEMIBOLD)
+                })
                 .text_color(if active { rgb(p.text) } else { rgb(p.subtext) })
                 .hover(|style| style.bg(rgb(p.surface)))
                 .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx))
