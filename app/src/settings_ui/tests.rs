@@ -2418,8 +2418,8 @@ fn av03_settings_card_scrolls_only_the_body() {
         .next()
         .expect("outer card must render a header child");
     assert!(
-        outer.contains(".max_h(relative(0.82))"),
-        "outer card must keep the height cap: {outer}"
+        outer.contains(".max_h(px(card_max_height))"),
+        "outer card must keep the explicit pixel height cap: {outer}"
     );
     assert!(
         !outer.contains("settings-card-scroll"),
@@ -2445,6 +2445,10 @@ fn av03_settings_card_scrolls_only_the_body() {
             .position(|line| line.trim() == ")")
             .expect("scroll wrapper must close");
     let wrapper = lines[start..=end].join("\n");
+    assert!(
+        wrapper.contains(".flex_1()") && wrapper.contains(".min_h_0()"),
+        "body wrapper must flex-shrink inside the capped card: {wrapper}"
+    );
     assert!(
         wrapper.contains(".overflow_y_scroll()"),
         "body wrapper must scroll vertically: {wrapper}"

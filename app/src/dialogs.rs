@@ -502,6 +502,7 @@ impl Explorer {
     pub(super) fn settings_dialog(
         &self,
         viewport_width: f32,
+        viewport_height: f32,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let state = self.settings_ui()?;
@@ -529,7 +530,7 @@ impl Explorer {
             &theme_options,
             &view_options,
             &sort_options,
-            viewport_width,
+            (viewport_width, viewport_height),
             cx,
         );
         let backdrop = div()
@@ -1225,6 +1226,7 @@ impl Explorer {
     pub(super) fn active_modal_overlay(
         &self,
         viewport_width: f32,
+        viewport_height: f32,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         match self.active_modal_kind()? {
@@ -1237,7 +1239,7 @@ impl Explorer {
             ModalKind::Fuzzy => self.fuzzy_dialog(viewport_width, cx),
             ModalKind::TerminalCommandEditor => self.terminal_command_dialog(viewport_width, cx),
             ModalKind::KeymapEditor => self.keymap_dialog(viewport_width, cx),
-            ModalKind::SettingsUi => self.settings_dialog(viewport_width, cx),
+            ModalKind::SettingsUi => self.settings_dialog(viewport_width, viewport_height, cx),
             ModalKind::Location => None,
         }
     }

@@ -1167,3 +1167,52 @@ fn status_bar_wires_multi_selection_summary_outside_trash() {
         );
     }
 }
+
+#[test]
+fn sidebar_context_menu_menubar_tab_order_and_settings_tabs_are_wired() {
+    let sidebar = super::without_comments(include_str!("../sidebar.rs"));
+    assert!(
+        sidebar.matches("Self::sidebar_dir_menu(").count() >= 4,
+        "all 4 sidebar directory sections (places, bookmarks, recent, mounts) must wire sidebar_dir_menu"
+    );
+    assert!(
+        sidebar.contains("Self::sidebar_trash_menu("),
+        "sidebar Trash row must wire sidebar_trash_menu"
+    );
+
+    let main_src = super::without_comments(include_str!("../main.rs"));
+    let menu_pos = main_src
+        .find(".child(self.menu_bar(cx))")
+        .expect("main.rs must render menu_bar");
+    let tab_pos = main_src
+        .find(".children(tab_bar)")
+        .expect("main.rs must render tab_bar");
+    let toolbar_pos = main_src
+        .find(".child(self.toolbar(window, cx))")
+        .expect("main.rs must render toolbar");
+    assert!(
+        menu_pos < tab_pos && tab_pos < toolbar_pos,
+        "top chrome order must be menu_bar -> tab_bar -> toolbar (tabs above path)"
+    );
+
+    let bars = super::without_comments(include_str!("../bars.rs"));
+    for label in [
+        r#""ファイル""#,
+        r#""編集""#,
+        r#""表示""#,
+        r#""移動""#,
+        r#""ヘルプ""#,
+    ] {
+        assert!(bars.contains(label), "menu_bar must include {label} menu");
+    }
+
+    let settings_render = super::without_comments(include_str!("../settings_ui/render.rs"));
+    assert!(
+        !settings_render.contains("TabBar::new"),
+        "settings_ui must use native GPUI segmented tabs instead of gpui-component TabBar"
+    );
+    assert!(
+        settings_render.contains(r#"("settings-tab", idx)"#),
+        "settings_ui must wire native clickable settings-tab items"
+    );
+}

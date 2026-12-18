@@ -72,6 +72,27 @@ pub(crate) fn effective_dialog_width(requested: f32, viewport: f32) -> f32 {
         .max(DIALOG_MIN_WIDTH_PX)
 }
 
+/// Maximum dialog height for a given viewport height.
+///
+/// Uses an explicit pixel cap (80% of viewport, leaving at least 56px margin
+/// for backdrop padding and any footer notice) with a 320px usability floor
+/// whenever `viewport_height - DIALOG_VIEWPORT_MARGIN_PX` can fit it, and caps
+/// at `(viewport_height - DIALOG_VIEWPORT_MARGIN_PX).max(1.0)` on shorter
+/// viewports so it never exceeds the available height. Taffy ignores
+/// percentage `max_h` inside an auto-height flex wrapper, which would
+/// otherwise let the card grow past the window and prevent inner scrolling.
+pub(crate) fn effective_dialog_height(viewport_height: f32) -> f32 {
+    if !viewport_height.is_finite() || viewport_height <= 0.0 {
+        return 580.0;
+    }
+    let max_fitting = (viewport_height - DIALOG_VIEWPORT_MARGIN_PX).max(1.0);
+    let floor = 320.0_f32.min(max_fitting);
+    (viewport_height * 0.80)
+        .min(viewport_height - 56.0)
+        .max(floor)
+        .min(max_fitting)
+}
+
 /// Icon-grid column count for a viewport, subtracting the effective sidebar
 /// width first. Wide viewports therefore produce exactly the same count as the
 /// previous `viewport - SIDEBAR_WIDTH_PX` calculation.
@@ -179,6 +200,24 @@ mod tests {
             grid_columns_for_viewport(viewport, resolved_sidebar_width(viewport, true)),
             grid_columns_for_width(viewport - SIDEBAR_WIDTH_PX)
         );
+    }
+
+    #[test]
+    fn effective_dialog_height_stays_within_viewport_and_above_minimum() {
+        assert_eq!(effective_dialog_height(0.0), 580.0);
+        assert_eq!(effective_dialog_height(-100.0), 580.0);
+        assert_eq!(effective_dialog_height(f32::NAN), 580.0);
+        assert_eq!(effective_dialog_height(20.0), 1.0);
+        for viewport in [100.0, 191.0, 300.0, 360.0, 480.0, 720.0, 900.0, 1080.0] {
+            let h = effective_dialog_height(viewport);
+            assert!(
+                h <= viewport - DIALOG_VIEWPORT_MARGIN_PX,
+                "height {h} overflows @ {viewport}"
+            );
+            if viewport >= 320.0 + DIALOG_VIEWPORT_MARGIN_PX {
+                assert!(h >= 320.0, "height {h} below floor @ {viewport}");
+            }
+        }
     }
 
     #[test]

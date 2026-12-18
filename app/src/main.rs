@@ -667,8 +667,10 @@ impl Render for Explorer {
         let saved_search_bar = self.saved_search_bar(cx);
         let location_bar = self.location_bar();
         self.apply_overlay_hooks(window, cx);
-        let viewport_width = window.viewport_size().width.to_f64() as f32;
-        let active_modal_overlay = self.active_modal_overlay(viewport_width, cx);
+        let viewport_size = window.viewport_size();
+        let viewport_width = viewport_size.width.to_f64() as f32;
+        let viewport_height = viewport_size.height.to_f64() as f32;
+        let active_modal_overlay = self.active_modal_overlay(viewport_width, viewport_height, cx);
 
         let grid_mode = self.settings.view == ViewLayout::Icons;
         // Column headers only make sense in the details list.
@@ -773,8 +775,9 @@ impl Render for Explorer {
             .flex_col()
             .bg(rgb(p.base))
             .text_color(rgb(p.text))
-            .child(self.toolbar(window, cx))
+            .child(self.menu_bar(cx))
             .children(tab_bar)
+            .child(self.toolbar(window, cx))
             .children(search_bar)
             .children(search_history_bar)
             .children(saved_search_bar)

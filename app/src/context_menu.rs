@@ -344,4 +344,102 @@ impl Explorer {
             )
         }
     }
+    /// Right-click context menu for directory rows in the left sidebar
+    /// (places, bookmarks, recent folders, and mounted drives).
+    pub(super) fn sidebar_dir_menu(
+        entity: Entity<Self>,
+        path: PathBuf,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let weak = entity.downgrade();
+        move |menu, _window, menu_cx| {
+            let (can_open_tab, is_bookmarked) = weak
+                .update(menu_cx, |this, _cx| {
+                    (
+                        this.view == ViewSource::Directory && this.tabs.can_open_tab(),
+                        this.bookmarks.iter().any(|b| b == &path),
+                    )
+                })
+                .unwrap_or((false, false));
+
+            let open_weak = weak.clone();
+            let open_path = path.clone();
+            let tab_weak = weak.clone();
+            let tab_path = path.clone();
+            let copy_weak = weak.clone();
+            let copy_path = path.clone();
+            let term_weak = weak.clone();
+            let term_path = path.clone();
+            let bm_weak = weak.clone();
+            let bm_path = path.clone();
+
+            let bookmark_label = if is_bookmarked {
+                "ブックマークから削除"
+            } else {
+                "ブックマークに追加"
+            };
+
+            menu.item(
+                PopupMenuItem::new("開く")
+                    .icon(Icon::new(IconName::FolderOpen))
+                    .on_click(move |_, _window, cx| {
+                        let target = open_path.clone();
+                        let _ = open_weak.update(cx, |this, cx| this.navigate_to(target, cx));
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("新しいタブで開く")
+                    .icon(Icon::new(IconName::Plus))
+                    .disabled(!can_open_tab)
+                    .on_click(move |_, _window, cx| {
+                        let target = tab_path.clone();
+                        let _ = tab_weak.update(cx, |this, cx| this.new_tab_at(target, cx));
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("パスをコピー")
+                    .icon(Icon::new(IconName::Copy))
+                    .on_click(move |_, _window, cx| {
+                        let target = copy_path.clone();
+                        let _ = copy_weak.update(cx, |this, cx| this.copy_path(target, cx));
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("ターミナルで開く")
+                    .icon(Icon::new(IconName::SquareTerminal))
+                    .on_click(move |_, _window, cx| {
+                        let target = term_path.clone();
+                        let _ = term_weak.update(cx, |this, cx| this.open_terminal(target, cx));
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(bookmark_label)
+                    .icon(Icon::new(IconName::Star))
+                    .on_click(move |_, _window, cx| {
+                        let target = bm_path.clone();
+                        let _ = bm_weak.update(cx, |this, cx| {
+                            this.toggle_bookmark_path(&target, cx);
+                        });
+                    }),
+            )
+        }
+    }
+
+    /// Right-click context menu for the Trash row in the left sidebar.
+    pub(super) fn sidebar_trash_menu(
+        entity: Entity<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let weak = entity.downgrade();
+        move |menu, _window, _menu_cx| {
+            let open_weak = weak.clone();
+            menu.item(
+                PopupMenuItem::new("ゴミ箱を開く")
+                    .icon(Icon::new(IconName::Trash))
+                    .on_click(move |_, _window, cx| {
+                        let _ = open_weak.update(cx, |this, cx| this.enter_trash(cx));
+                    }),
+            )
+        }
+    }
 }
