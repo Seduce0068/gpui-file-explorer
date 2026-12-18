@@ -212,18 +212,26 @@ impl Explorer {
             .xsmall()
             .label("表示")
             .dropdown_menu(move |menu, _window, menu_cx| {
-                let (layout, show_hidden, in_dir, preview_open) = view_weak
+                let (layout, show_hidden, in_dir, preview_open, dual_pane, has_sel) = view_weak
                     .update(menu_cx, |this, _cx| {
                         (
                             this.settings.view,
                             this.settings.show_hidden,
                             this.view == ViewSource::Directory,
                             this.preview().is_some(),
+                            this.is_dual_pane(),
+                            this.selected_entry().is_some(),
                         )
                     })
-                    .unwrap_or((ViewLayout::Details, false, true, false));
+                    .unwrap_or((ViewLayout::Details, false, true, false, false, false));
                 let w_det = view_weak.clone();
                 let w_grid = view_weak.clone();
+                let w_dual = view_weak.clone();
+                let w_switch = view_weak.clone();
+                let w_dp_copy = view_weak.clone();
+                let w_dp_move = view_weak.clone();
+                let w_dp_sync = view_weak.clone();
+                let w_dp_swap = view_weak.clone();
                 let w_hid = view_weak.clone();
                 let w_prev = view_weak.clone();
                 let w_sb = view_weak.clone();
@@ -244,6 +252,55 @@ impl Explorer {
                         .on_click(move |_, _window, cx| {
                             let _ =
                                 w_grid.update(cx, |this, cx| this.set_view(ViewLayout::Icons, cx));
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("左右2ペインモード")
+                        .icon(Icon::new(IconName::PanelLeft))
+                        .checked(dual_pane)
+                        .on_click(move |_, _window, cx| {
+                            let _ = w_dual.update(cx, |this, cx| this.toggle_dual_pane(cx));
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("反対ペインへ切替 (Tab)")
+                        .disabled(!dual_pane || !in_dir)
+                        .on_click(move |_, _window, cx| {
+                            let _ = w_switch.update(cx, |this, cx| this.switch_active_pane(cx));
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("反対ペインへコピー")
+                        .icon(Icon::new(IconName::Copy))
+                        .disabled(!dual_pane || !in_dir || !has_sel)
+                        .on_click(move |_, _window, cx| {
+                            let _ = w_dp_copy
+                                .update(cx, |this, cx| this.transfer_to_opposite_pane(false, cx));
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("反対ペインへ移動")
+                        .icon(Icon::new(IconName::Scissors))
+                        .disabled(!dual_pane || !in_dir || !has_sel)
+                        .on_click(move |_, _window, cx| {
+                            let _ = w_dp_move
+                                .update(cx, |this, cx| this.transfer_to_opposite_pane(true, cx));
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("左右ペインを同期")
+                        .disabled(!dual_pane || !in_dir)
+                        .on_click(move |_, _window, cx| {
+                            let _ = w_dp_sync
+                                .update(cx, |this, cx| this.sync_opposite_pane_to_active(cx));
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("左右ペインを入れ替え")
+                        .disabled(!dual_pane || !in_dir)
+                        .on_click(move |_, _window, cx| {
+                            let _ = w_dp_swap.update(cx, |this, cx| this.swap_panes(cx));
                         }),
                 )
                 .separator()
@@ -1262,6 +1319,18 @@ impl Explorer {
                 this.set_view(ViewLayout::Icons, cx);
             }),
         );
+        let toggle_dual_pane = icon_button_active(
+            &p,
+            "toggle-dual-pane",
+            "左右2ペインモード (Tabで切替)",
+            IconName::PanelLeft,
+            true,
+            self.is_dual_pane(),
+            cx.listener(|this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                this.toggle_dual_pane(cx);
+            }),
+        );
         let new_folder = icon_button(
             &p,
             "new-folder",
@@ -1382,6 +1451,7 @@ impl Explorer {
             .child(toolbar_separator(&p))
             .child(view_details)
             .child(view_grid)
+            .child(toggle_dual_pane)
             .child(breadcrumb)
             .child(copy_current_path)
             .children(name_filter)

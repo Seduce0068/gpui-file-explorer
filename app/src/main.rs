@@ -16,6 +16,7 @@ mod context_menu;
 mod debug_hooks;
 mod dialog_controllers;
 mod dialogs;
+mod dual_pane;
 mod empty_state;
 mod fuzzy;
 mod history;
@@ -84,6 +85,7 @@ pub(crate) use crate::bookmark_ops::labeled_display_name;
 use crate::debug_hooks::DebugHooks;
 #[cfg(debug_assertions)]
 use crate::debug_hooks::{apply_debug_settings_overrides, DebugSettingsOverrides};
+use crate::dual_pane::{DualPaneState, PaneSide};
 #[cfg(test)]
 use crate::empty_state::empty_state_message;
 use crate::history::History;
@@ -445,6 +447,8 @@ struct Explorer {
     /// Debounced notification task coalescing rapid thumbnail completions into
     /// a single `cx.notify()` redraw.
     thumbnail_notify_task: Option<Task<()>>,
+    /// Double Commander-style secondary pane state (`None` in single-pane mode).
+    dual_pane: Option<DualPaneState>,
 }
 
 // ---------------------------------------------------------------------------
@@ -606,6 +610,7 @@ impl Explorer {
             thumbnail_generation: 0,
             thumbnail_inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             thumbnail_notify_task: None,
+            dual_pane: None,
         };
 
         // Remember the directory we actually started in (also proves the
@@ -682,10 +687,13 @@ impl Render for Explorer {
         // Keep the icon grid's available width in sync with the sidebar the
         // render below actually draws (Ctrl+B can force it open on a narrow
         // viewport). Without this the grid would overflow behind the sidebar.
-        let columns = grid_columns_for_viewport(
-            viewport_width,
-            resolved_sidebar_width(viewport_width, self.sidebar_forced_open),
-        );
+        let sidebar_width = resolved_sidebar_width(viewport_width, self.sidebar_forced_open);
+        let grid_viewport_width = if self.is_dual_pane() {
+            sidebar_width + ((viewport_width - sidebar_width - 1.0) / 2.0).max(0.0)
+        } else {
+            viewport_width
+        };
+        let columns = grid_columns_for_viewport(grid_viewport_width, sidebar_width);
         self.grid_column_count = columns;
         let item_count = if grid_mode {
             grid_row_count(self.entries.len(), columns)
@@ -750,20 +758,55 @@ impl Render for Explorer {
             list_area = list_area.child(overlay);
         }
 
+        let panes = if let Some(active_side) = self.dual_pane.as_ref().map(|dp| dp.active_side) {
+            let active_pane = div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .border_t_2()
+                .border_color(rgb(p.blue))
+                .child(self.render_pane_header(
+                    active_side,
+                    true,
+                    &self.cwd,
+                    self.entries.len(),
+                    cx,
+                ))
+                .children(header)
+                .child(list_area);
+            let secondary_pane = self.render_secondary_pane(cx);
+            let divider = div().w(px(1.0)).h_full().bg(rgb(p.surface));
+            let active_pane = active_pane.into_any_element();
+            let (left_pane, right_pane) = match active_side {
+                PaneSide::Left => (active_pane, secondary_pane),
+                PaneSide::Right => (secondary_pane, active_pane),
+            };
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .child(left_pane)
+                .child(divider)
+                .child(right_pane)
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .children(header)
+                .child(list_area)
+        };
+
         let body = div()
             .flex_1()
             .min_h_0()
             .flex()
             .child(self.sidebar(viewport_width, self.sidebar_forced_open, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .children(header)
-                    .child(list_area),
-            );
+            .child(panes);
 
         div()
             .id("explorer-root")

@@ -323,6 +323,19 @@ impl Explorer {
             self.cancel_op(cx);
             return;
         }
+        // Double Commander-style pane switch: bare Tab toggles between left and
+        // right panes when dual-pane mode is active (all modal and text-input
+        // focus guards have already run above).
+        if key == "tab"
+            && !modifiers.control
+            && !modifiers.alt
+            && !modifiers.shift
+            && self.is_dual_pane()
+            && self.view == ViewSource::Directory
+        {
+            self.switch_active_pane(cx);
+            return;
+        }
         // Page step: how many 28px rows fit into the window viewport.
         let page_step = {
             let viewport_height = window.viewport_size().height.to_f64();

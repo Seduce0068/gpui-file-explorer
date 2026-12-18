@@ -173,7 +173,7 @@ fn run_transfer_snapshots_generation_before_task_and_calls_the_guard() {
     );
     assert!(
         body.contains(
-            "                    start_generation,\n                    this.clipboard_generation,"
+            "                        start_generation,\n                        this.clipboard_generation,"
         ),
         "the guard must compare the start snapshot with the live generation"
     );
@@ -1214,5 +1214,74 @@ fn sidebar_context_menu_menubar_tab_order_and_settings_tabs_are_wired() {
     assert!(
         settings_render.contains(r#"("settings-tab", idx)"#),
         "settings_ui must wire native clickable settings-tab items"
+    );
+}
+
+#[test]
+fn dual_pane_wiring_covers_toolbar_menubar_tab_switch_and_transfer_reload() {
+    let bars = include_str!("../bars.rs");
+    assert!(
+        bars.contains("\"toggle-dual-pane\""),
+        "toolbar must expose the dual-pane toggle button"
+    );
+    assert!(
+        bars.contains("\"左右2ペインモード\""),
+        "menu bar View menu must expose dual-pane mode toggle"
+    );
+    assert!(
+        bars.contains("transfer_to_opposite_pane(false, cx)")
+            && bars.contains("transfer_to_opposite_pane(true, cx)"),
+        "menu bar View menu must expose cross-pane copy and move"
+    );
+
+    let shortcuts = include_str!("../shortcuts.rs");
+    let escape_pos = shortcuts
+        .find("// Escape is intentionally literal here:")
+        .expect("main directory escape cancel guard missing");
+    let tab_pos = shortcuts
+        .find("self.switch_active_pane(cx);")
+        .expect("bare Tab dual-pane switch missing");
+    assert!(
+        escape_pos < tab_pos,
+        "bare Tab pane switch must run after modal, filter-input, and main escape guards"
+    );
+    let loading = include_str!("../loading.rs");
+    let rebuild = source_region(
+        loading,
+        "    pub(super) fn rebuild_view(&mut self, keep: Option<PathBuf>) {",
+        "    pub(super) fn watched_dirs(&self) -> Vec<PathBuf> {",
+    );
+    assert!(
+        rebuild.contains("self.refresh_secondary_pane_view();"),
+        "rebuild_view must call refresh_secondary_pane_view to sync hidden/sort changes"
+    );
+    let dp_src = include_str!("../dual_pane.rs");
+    let focus_fn = source_region(
+        dp_src,
+        "    pub(super) fn focus_secondary_pane_at(",
+        "    /// Open the active pane's current directory in the opposite pane.",
+    );
+    let guard_pos = focus_fn
+        .find("self.view != ViewSource::Directory")
+        .expect("focus_secondary_pane_at must guard non-Directory view");
+    let switch_pos = focus_fn
+        .find("self.switch_active_pane(cx);")
+        .expect("focus_secondary_pane_at must call switch_active_pane");
+    assert!(
+        guard_pos < switch_pos,
+        "non-Directory guard must return before switching or selecting"
+    );
+
+    let actions = include_str!("../actions_controller.rs");
+    assert!(
+        actions.contains("this.reload_secondary_pane(cx);"),
+        "transfer completion must refresh the secondary pane in dual-pane mode"
+    );
+
+    let main_src = include_str!("../main.rs");
+    assert!(
+        main_src.contains("self.render_secondary_pane(cx)")
+            && main_src.contains("PaneSide::Left => (active_pane, secondary_pane)"),
+        "Explorer::render must render left/right split panes ordered by active_side"
     );
 }
