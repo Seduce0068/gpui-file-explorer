@@ -250,9 +250,18 @@ impl Explorer {
     pub(super) fn refresh_secondary_pane_view(&mut self) {
         let show_hidden = self.settings.show_hidden;
         let order = self.settings.sort.order();
+        let same_dir_entries = (self.view == ViewSource::Directory)
+            .then(|| self.dual_pane.as_ref().is_some_and(|dp| dp.cwd == self.cwd))
+            .filter(|same| *same)
+            .map(|_| self.all_entries.clone());
         let Some(dp) = self.dual_pane.as_mut() else {
             return;
         };
+        if let Some(fresh) = same_dir_entries {
+            dp.all_entries = fresh;
+            dp.load_error = None;
+            dp.loading = false;
+        }
         let previous_focus = dp.entries.get(dp.selected).map(|e| e.path.clone());
         dp.entries = directory_view_entries(&dp.all_entries, show_hidden, order, None);
         reconcile_secondary_selection(
@@ -305,7 +314,11 @@ impl Explorer {
         open_dir: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_dual_pane() {
+        if !self.is_dual_pane() || self.view != ViewSource::Directory {
+            if self.is_dual_pane() {
+                self.status = "フォルダ表示でのみ左右ペインを切り替えできます".to_string();
+                cx.notify();
+            }
             return;
         }
         self.switch_active_pane(cx);

@@ -1255,6 +1255,22 @@ fn dual_pane_wiring_covers_toolbar_menubar_tab_switch_and_transfer_reload() {
         rebuild.contains("self.refresh_secondary_pane_view();"),
         "rebuild_view must call refresh_secondary_pane_view to sync hidden/sort changes"
     );
+    let dp_src = include_str!("../dual_pane.rs");
+    let focus_fn = source_region(
+        dp_src,
+        "    pub(super) fn focus_secondary_pane_at(",
+        "    /// Open the active pane's current directory in the opposite pane.",
+    );
+    let guard_pos = focus_fn
+        .find("self.view != ViewSource::Directory")
+        .expect("focus_secondary_pane_at must guard non-Directory view");
+    let switch_pos = focus_fn
+        .find("self.switch_active_pane(cx);")
+        .expect("focus_secondary_pane_at must call switch_active_pane");
+    assert!(
+        guard_pos < switch_pos,
+        "non-Directory guard must return before switching or selecting"
+    );
 
     let actions = include_str!("../actions_controller.rs");
     assert!(

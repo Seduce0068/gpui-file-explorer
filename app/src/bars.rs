@@ -289,7 +289,7 @@ impl Explorer {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("左右ペインを同期 (=)")
+                    PopupMenuItem::new("左右ペインを同期")
                         .disabled(!dual_pane || !in_dir)
                         .on_click(move |_, _window, cx| {
                             let _ = w_dp_sync
@@ -297,7 +297,7 @@ impl Explorer {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("左右ペインを入れ替え (⇄)")
+                    PopupMenuItem::new("左右ペインを入れ替え")
                         .disabled(!dual_pane || !in_dir)
                         .on_click(move |_, _window, cx| {
                             let _ = w_dp_swap.update(cx, |this, cx| this.swap_panes(cx));
