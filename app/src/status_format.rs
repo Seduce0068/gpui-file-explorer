@@ -80,6 +80,50 @@ pub(crate) fn selection_status_text(
     }
 }
 
+/// Format folder/file breakdown and total file size for a multi-item selection
+/// (Windows Explorer / Dolphin / Double Commander / Files style).
+pub(crate) fn format_multi_selection_summary<'a>(
+    entries: impl IntoIterator<Item = &'a Entry>,
+) -> Option<String> {
+    let mut dirs: usize = 0;
+    let mut files: usize = 0;
+    let mut total_bytes: u64 = 0;
+    for entry in entries {
+        if entry.is_dir {
+            dirs += 1;
+        } else {
+            files += 1;
+            total_bytes = total_bytes.saturating_add(entry.size);
+        }
+    }
+    match (dirs, files) {
+        (0, 0) => None,
+        (d, 0) => Some(format!("フォルダ {d}")),
+        (0, _) => Some(format!("合計 {}", human_size(total_bytes))),
+        (d, f) => Some(format!(
+            "フォルダ {d} / ファイル {f}・合計 {}",
+            human_size(total_bytes)
+        )),
+    }
+}
+
+/// Status-bar selection label enriched with an optional multi-selection
+/// size/kind breakdown while preserving [`selection_status_text`] for 0 or 1
+/// selected entries.
+pub(crate) fn format_selection_status(
+    selection_count: usize,
+    single_detail: Option<&str>,
+    multi_summary: Option<&str>,
+    implicit: bool,
+) -> String {
+    if selection_count >= 2 {
+        if let Some(summary) = multi_summary.filter(|text| !text.is_empty()) {
+            return format!("{selection_count} 件選択（{summary}）");
+        }
+    }
+    selection_status_text(selection_count, single_detail, implicit)
+}
+
 /// Expression in the status bar (relaxed English/Japanese)
 pub(crate) fn format_selected(entry: &Entry) -> String {
     format_selected_at(entry, SystemTime::now())
@@ -736,5 +780,73 @@ mod tests {
             ..base
         };
         assert_eq!(format_selected_at(&dir, now), "item（フォルダ）");
+    }
+
+    #[test]
+    fn format_multi_selection_summary_reports_breakdown_and_saturating_size() {
+        let make = |name: &str, is_dir: bool, size: u64| Entry {
+            name: OsString::from(name),
+            name_text: name.to_string(),
+            sort_key: name.to_lowercase(),
+            path: PathBuf::from(format!("/tmp/{name}")),
+            is_dir,
+            is_file: !is_dir,
+            is_symlink: false,
+            size,
+            modified: None,
+        };
+        let empty: Vec<Entry> = Vec::new();
+        assert_eq!(format_multi_selection_summary(empty.iter()), None);
+
+        let files_only = [make("a.txt", false, 1024), make("b.txt", false, 2048)];
+        assert_eq!(
+            format_multi_selection_summary(files_only.iter()),
+            Some("合計 3.0 K".to_string())
+        );
+
+        let dirs_only = [make("d1", true, 4096), make("d2", true, 4096)];
+        assert_eq!(
+            format_multi_selection_summary(dirs_only.iter()),
+            Some("フォルダ 2".to_string())
+        );
+
+        let mixed = [
+            make("d1", true, 4096),
+            make("a.txt", false, 1024),
+            make("b.txt", false, 2048),
+        ];
+        assert_eq!(
+            format_multi_selection_summary(mixed.iter()),
+            Some("フォルダ 1 / ファイル 2・合計 3.0 K".to_string())
+        );
+
+        let huge = [make("huge1", false, u64::MAX), make("huge2", false, 1024)];
+        let saturated = format_multi_selection_summary(huge.iter()).expect("summary");
+        assert!(saturated.starts_with("合計 "), "{saturated}");
+    }
+
+    #[test]
+    fn format_selection_status_appends_multi_summary_and_preserves_single_states() {
+        assert_eq!(
+            format_selection_status(0, Some("a.txt"), Some("合計 1.0 K"), false),
+            "選択なし"
+        );
+        assert_eq!(
+            format_selection_status(1, Some("a.txt（1.0 K）"), Some("合計 1.0 K"), true),
+            "カーソル: a.txt（1.0 K）"
+        );
+        assert_eq!(
+            format_selection_status(1, Some("a.txt（1.0 K）"), None, false),
+            "選択: a.txt（1.0 K）"
+        );
+        assert_eq!(
+            format_selection_status(3, None, Some("フォルダ 1 / ファイル 2・合計 3.0 K"), false),
+            "3 件選択（フォルダ 1 / ファイル 2・合計 3.0 K）"
+        );
+        assert_eq!(format_selection_status(2, None, None, false), "2 件選択");
+        assert_eq!(
+            format_selection_status(2, None, Some(""), false),
+            "2 件選択"
+        );
     }
 }

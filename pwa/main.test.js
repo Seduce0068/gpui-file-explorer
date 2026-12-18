@@ -2547,5 +2547,44 @@ test('PWA HTML, CSS, and SW wire mobile grid, kind chips, sticky bar, and bottom
     'mobile fixed selection bar must stay single-row scrollable so 5.5rem clearance holds',
   );
   assert.ok(css.includes('border-radius: 16px 16px 0 0;'), 'mobile dialogs must render as bottom sheets');
-  assert.ok(sw.includes("CACHE_NAME = 'gfe-viewer-v5'"), 'sw.js cache must bump to gfe-viewer-v5');
+  assert.match(sw, /CACHE_NAME = 'gfe-viewer-v([5-9]|\d{2,})'/, 'sw.js cache must be v5 or newer');
+});
+
+test('PWA 詳細ダイアログ: copyTextToClipboard と formatCopyFeedback の正常・失敗・未対応系', async () => {
+  const written = [];
+  const ok = await main.copyTextToClipboard('/docs/readme.md', {
+    async writeText(val) {
+      written.push(val);
+    },
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(written, ['/docs/readme.md']);
+  assert.equal(main.formatCopyFeedback('パス', true), 'パスをコピーしました');
+  assert.equal(main.formatCopyFeedback('名前', false), 'クリップボードへコピーできませんでした');
+
+  assert.equal(await main.copyTextToClipboard('', { async writeText() {} }), false);
+  assert.equal(await main.copyTextToClipboard('readme.md', {}), false);
+  assert.equal(
+    await main.copyTextToClipboard('readme.md', {
+      async writeText() {
+        throw new Error('denied');
+      },
+    }),
+    false,
+  );
+});
+
+test('PWA 詳細ダイアログ: HTML/CSS/SW にコピー導線・折返しフッター・v6 キャッシュが定義されている', () => {
+  const html = readPwaFile('index.html');
+  assert.match(html, /id="details-copy-name"/);
+  assert.match(html, /id="details-copy-path"/);
+  assert.match(html, /id="details-copy-status"[^>]*aria-live="polite"/);
+  assert.doesNotMatch(html, /\son[a-z]+=/i);
+
+  const css = readPwaFile('style.css');
+  assert.match(css, /\.details-copy-status\s*\{/);
+  assert.match(css, /\.dialog-footer\s*\{[^}]*flex-wrap:\s*wrap/);
+
+  const sw = readPwaFile('sw.js');
+  assert.match(sw, /const CACHE_NAME = 'gfe-viewer-v6';/);
 });

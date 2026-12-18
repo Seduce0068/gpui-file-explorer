@@ -63,6 +63,9 @@ const els = hasDom ? {
   detailsKind: document.getElementById('details-kind'),
   detailsSize: document.getElementById('details-size'),
   detailsModified: document.getElementById('details-modified'),
+  detailsCopyName: document.getElementById('details-copy-name'),
+  detailsCopyPath: document.getElementById('details-copy-path'),
+  detailsCopyStatus: document.getElementById('details-copy-status'),
 } : {};
 
 const state = {
@@ -92,6 +95,7 @@ const state = {
   // 失わないため、また別由来の controllerchange で誤リロードしないための追跡。
   skipWaitingWorker: null,
   skipWaitingAt: 0,
+  detailsEntry: null,
   rootName: '.',
   directoryHandle: null,
   directoryEntries: null,
@@ -1096,8 +1100,27 @@ function populateDetailsDialog(entry, fields) {
   }
 }
 
+async function copyTextToClipboard(text, clipboardObj) {
+  const value = String(text ?? '');
+  if (!value) return false;
+  const target = clipboardObj
+    ?? (typeof navigator !== 'undefined' && navigator ? navigator.clipboard : null);
+  if (!target || typeof target.writeText !== 'function') return false;
+  try {
+    await target.writeText(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function formatCopyFeedback(label, ok) {
+  return ok ? `${label}をコピーしました` : 'クリップボードへコピーできませんでした';
+}
+
 function showEntryMeta(entry) {
   if (!entry) return;
+  state.detailsEntry = entry;
   const kind = entry.isDir ? 'フォルダ' : 'ファイル';
   // textContent 経由（setStatus）なので path に HTML が入っていても実行されない。
   setStatus(
@@ -1111,6 +1134,10 @@ function showEntryMeta(entry) {
       size: els.detailsSize,
       modified: els.detailsModified,
     });
+    if (els.detailsCopyStatus) {
+      els.detailsCopyStatus.textContent = '';
+      els.detailsCopyStatus.hidden = true;
+    }
     openNativeDialog(els.detailsDialog);
   }
   // 長押し / 右クリック後の click が選択として誤処理されないようにする。
@@ -1884,6 +1911,22 @@ async function boot() {
   }
   wireDialogBackdropClose(els.settingsDialog);
   wireDialogBackdropClose(els.detailsDialog);
+  const wireDetailsCopy = (btn, label, pickText) => {
+    if (!btn) return;
+    btn.addEventListener('click', async () => {
+      const entry = state.detailsEntry;
+      if (!entry) return;
+      const ok = await copyTextToClipboard(pickText(entry));
+      const msg = formatCopyFeedback(label, ok);
+      if (els.detailsCopyStatus) {
+        els.detailsCopyStatus.textContent = msg;
+        els.detailsCopyStatus.hidden = false;
+      }
+      setStatus(msg);
+    });
+  };
+  wireDetailsCopy(els.detailsCopyName, '名前', (entry) => entry.name);
+  wireDetailsCopy(els.detailsCopyPath, 'パス', (entry) => entry.path);
   if (darkMedia && typeof darkMedia.addEventListener === 'function') {
     darkMedia.addEventListener('change', (ev) => {
       if (activeTheme === 'system') {
@@ -2060,5 +2103,7 @@ if (typeof module !== 'undefined' && module.exports) {
     normalizeKindFilter,
     filterEntriesByKind,
     shouldShowResetKindFilter,
+    copyTextToClipboard,
+    formatCopyFeedback,
   };
 }

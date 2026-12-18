@@ -21,8 +21,8 @@ use crate::model::{breadcrumb_segments, display_path, human_datetime, parent_dir
 use crate::settings::ViewLayout;
 use crate::settings_status::saved_search_caption;
 use crate::status_format::{
-    format_selected, load_error_display_text, selection_status_text, tab_label, version_label,
-    visible_secondary_slots, SecondarySlot,
+    format_multi_selection_summary, format_selected, format_selection_status,
+    load_error_display_text, tab_label, version_label, visible_secondary_slots, SecondarySlot,
 };
 use crate::strings::*;
 use crate::toolbar_buttons::{icon_button, icon_button_active, toolbar_separator};
@@ -373,6 +373,16 @@ impl Explorer {
         } else {
             None
         };
+        let multi_selection_summary = if self.selection.len() >= 2 && self.view != ViewSource::Trash
+        {
+            format_multi_selection_summary(
+                self.entries
+                    .iter()
+                    .filter(|entry| self.selection.contains(&entry.path)),
+            )
+        } else {
+            None
+        };
         let left = div()
             .flex()
             .items_center()
@@ -391,11 +401,16 @@ impl Explorer {
             )
             .child(div().text_color(rgb(p.dim)).child("|"))
             .child(format!("{} 件", self.entries.len()))
-            .child(div().text_color(rgb(p.muted)).child(selection_status_text(
-                self.selection.len(),
-                selection_detail.as_deref(),
-                self.implicit_selection,
-            )));
+            .child(
+                div()
+                    .text_color(rgb(p.muted))
+                    .child(format_selection_status(
+                        self.selection.len(),
+                        selection_detail.as_deref(),
+                        multi_selection_summary.as_deref(),
+                        self.implicit_selection,
+                    )),
+            );
         let right = div()
             .flex()
             .items_center()
