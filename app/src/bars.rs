@@ -93,7 +93,7 @@ impl Explorer {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("プロパティ (Alt+Enter)")
+                    PopupMenuItem::new("プロパティ (Ctrl+I)")
                         .icon(Icon::new(IconName::Info))
                         .disabled(selected_path.is_none())
                         .on_click(move |_, _window, cx| {
@@ -195,7 +195,7 @@ impl Explorer {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("やり直す (Ctrl+Y)")
+                    PopupMenuItem::new("やり直す (Ctrl+Shift+Z)")
                         .icon(Icon::new(IconName::Redo2))
                         .disabled(!can_redo)
                         .on_click(move |_, _window, cx| {

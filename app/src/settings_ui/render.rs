@@ -666,6 +666,7 @@ pub fn render_settings_content<V: SettingsUiHost>(
         tab_bar = tab_bar.child(
             div()
                 .id(("settings-tab", idx))
+                .aria_label(format!("設定タブ: {}", tab.label()))
                 .flex_1()
                 .px_2()
                 .py_1()

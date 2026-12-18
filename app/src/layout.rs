@@ -82,8 +82,8 @@ pub(crate) fn effective_dialog_height(viewport_height: f32) -> f32 {
     if !viewport_height.is_finite() || viewport_height <= 0.0 {
         return 580.0;
     }
-    (viewport_height * 0.84)
-        .min(viewport_height - DIALOG_VIEWPORT_MARGIN_PX)
+    (viewport_height * 0.80)
+        .min(viewport_height - 56.0)
         .max(320.0)
 }
 

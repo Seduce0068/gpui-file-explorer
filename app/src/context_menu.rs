@@ -355,7 +355,7 @@ impl Explorer {
             let (can_open_tab, is_bookmarked) = weak
                 .update(menu_cx, |this, _cx| {
                     (
-                        this.tabs.can_open_tab(),
+                        this.view == ViewSource::Directory && this.tabs.can_open_tab(),
                         this.bookmarks.iter().any(|b| b == &path),
                     )
                 })
