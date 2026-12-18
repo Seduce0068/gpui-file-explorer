@@ -2538,6 +2538,14 @@ test('PWA HTML, CSS, and SW wire mobile grid, kind chips, sticky bar, and bottom
   assert.ok(css.includes('repeat(2, minmax(0, 1fr))'), 'mobile narrow grid must use 2 columns');
   assert.ok(css.includes('.select-actions:not([hidden])'), 'mobile selection bar must be styled');
   assert.ok(css.includes('position: fixed;'), 'mobile selection bar must stay anchored at bottom');
+  assert.ok(
+    /\.entry-list\[data-view="grid"\] \.entry-name\s*\{[^}]*display:\s*flex;/s.test(css),
+    'grid .entry-name must be a flex container so column/gap rules apply',
+  );
+  assert.ok(
+    css.includes('flex-wrap: nowrap;') && css.includes('overflow-x: auto;'),
+    'mobile fixed selection bar must stay single-row scrollable so 5.5rem clearance holds',
+  );
   assert.ok(css.includes('border-radius: 16px 16px 0 0;'), 'mobile dialogs must render as bottom sheets');
   assert.ok(sw.includes("CACHE_NAME = 'gfe-viewer-v5'"), 'sw.js cache must bump to gfe-viewer-v5');
 });

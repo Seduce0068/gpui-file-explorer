@@ -594,6 +594,7 @@ button:disabled {
 }
 
 .entry-list[data-view="grid"] .entry-name {
+  display: flex;
   flex-direction: column;
   align-items: center;
   gap: 0.25rem;
@@ -603,6 +604,7 @@ button:disabled {
 .entry-list[data-view="grid"] .entry-icon {
   font-size: 1.75rem;
   line-height: 1;
+  margin-inline-end: 0;
 }
 
 .entry-list[data-view="grid"] .entry-label {
@@ -662,10 +664,18 @@ button:disabled {
     bottom: 0;
     z-index: 20;
     margin: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
     background: var(--surface);
     border-top: 1px solid var(--border);
     padding: 0.6rem 0.75rem calc(0.6rem + env(safe-area-inset-bottom, 0px));
     box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.16);
+  }
+
+  .select-actions:not([hidden]) > * {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 
   body:has(.select-actions:not([hidden])) .app-main {
