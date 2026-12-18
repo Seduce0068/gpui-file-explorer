@@ -121,6 +121,7 @@ impl Explorer {
         }
         let body = div()
             .id("fuzzy-dialog")
+            .occlude()
             .w(px(effective_dialog_width(760.0, viewport_width)))
             .bg(rgb(p.surface))
             .rounded_lg()
@@ -223,6 +224,7 @@ impl Explorer {
         }
         let overrides_line = help_overrides_line(&self.keymap);
         let mut body = div()
+            .occlude()
             .w(px(effective_dialog_width(720.0, viewport_width)))
             .bg(rgb(p.surface))
             .rounded_lg()
@@ -316,6 +318,7 @@ impl Explorer {
                 )
         };
         let mut form = div()
+            .occlude()
             .w(px(effective_dialog_width(560.0, viewport_width)))
             .bg(rgb(p.surface))
             .rounded_lg()
@@ -430,6 +433,7 @@ impl Explorer {
         });
 
         let mut form = div()
+            .occlude()
             .w(px(effective_dialog_width(480.0, viewport_width)))
             .bg(rgb(p.surface))
             .rounded_lg()
@@ -543,6 +547,7 @@ impl Explorer {
         // AW11: keep the backup notice visible below the card for as long as
         // the session holds it; the startup status bar line is transient.
         let mut card = div()
+            .occlude()
             .flex()
             .flex_col()
             .items_center()
@@ -599,6 +604,7 @@ impl Explorer {
             this.confirm_terminal_command(cx);
         });
         let mut form = div()
+            .occlude()
             .w(px(effective_dialog_width(480.0, viewport_width)))
             .bg(rgb(p.surface))
             .rounded_lg()
@@ -688,6 +694,7 @@ impl Explorer {
             this.confirm_keymap(cx);
         });
         let mut form = div()
+            .occlude()
             .w(px(effective_dialog_width(480.0, viewport_width)))
             .bg(rgb(p.surface))
             .rounded_lg()
@@ -792,6 +799,7 @@ impl Explorer {
             );
         let mut body = div()
             .id("undo-history")
+            .occlude()
             .w(px(effective_dialog_width(720.0, viewport_width)))
             .bg(rgb(p.surface))
             .rounded_lg()
@@ -982,6 +990,7 @@ impl Explorer {
         let body_text = preview.text.clone().unwrap_or_default();
         let mut panel = div()
             .id("preview-dialog")
+            .occlude()
             .w(px(effective_dialog_width(820.0, viewport_width)))
             .max_h(px(620.0))
             .bg(rgb(p.surface))
@@ -1154,6 +1163,7 @@ impl Explorer {
             })
         };
         let form = div()
+            .occlude()
             .w(px(effective_dialog_width(480.0, viewport_width)))
             .bg(rgb(p.surface))
             .rounded_lg()

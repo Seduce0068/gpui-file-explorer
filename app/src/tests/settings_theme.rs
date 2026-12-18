@@ -919,3 +919,42 @@ fn reset_defaults_guards_read_only_previews_reverts_on_cancel_and_restores_sort_
         );
     }
 }
+
+#[test]
+fn modal_dialogs_occlude_foreground_card_from_backdrop_dismissal() {
+    let dialogs_source = include_str!("../dialogs.rs");
+    let markers = [
+        ("fuzzy_dialog", "pub(super) fn fuzzy_dialog("),
+        ("help_dialog", "pub(super) fn help_dialog("),
+        ("properties_dialog", "pub(super) fn properties_dialog("),
+        ("rename_dialog", "pub(super) fn rename_dialog("),
+        ("settings_dialog", "pub(super) fn settings_dialog("),
+        (
+            "terminal_command_dialog",
+            "pub(super) fn terminal_command_dialog(",
+        ),
+        ("keymap_dialog", "pub(super) fn keymap_dialog("),
+        ("undo_history_dialog", "pub(super) fn undo_history_dialog("),
+        ("preview_dialog", "pub(super) fn preview_dialog("),
+        ("label_dialog", "pub(super) fn label_dialog("),
+    ];
+
+    for (idx, (name, start)) in markers.iter().enumerate() {
+        let body = if let Some((_, next_start)) = markers.get(idx + 1) {
+            source_region(dialogs_source, start, next_start)
+        } else {
+            let offset = dialogs_source
+                .find(start)
+                .unwrap_or_else(|| panic!("missing marker: {start}"));
+            &dialogs_source[offset..]
+        };
+        assert!(
+            body.contains(".child(backdrop)"),
+            "{name} should render a backdrop layer"
+        );
+        assert!(
+            body.contains(".occlude()"),
+            "{name} foreground container must call .occlude() so clicks inside do not pass through to backdrop dismissal"
+        );
+    }
+}
