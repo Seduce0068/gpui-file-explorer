@@ -23,6 +23,28 @@ pub const MAX_THUMBNAIL_BYTES: u64 = 8 * 1024 * 1024;
 /// `MAX_THUMBNAIL_BYTES` 超過を示す `kind` の値（PWA は現状未使用）。
 pub const OVERSIZED_KIND: &str = "oversized";
 
+/// wasm in-memory JSON API で受け付ける入力 JSON の最大バイト数（16 MiB、fail-closed）。
+pub const MAX_WASM_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+/// wasm in-memory JSON API で受け付ける最大エントリ件数（fail-closed）。
+pub const MAX_WASM_ENTRIES: usize = 50_000;
+
+/// wasm JSON 入力のバイト長を fail-closed で検証する。
+pub fn validate_json_byte_len(len: usize) -> Result<(), &'static str> {
+    if len > MAX_WASM_JSON_BYTES {
+        return Err("JSON input exceeds maximum size limit");
+    }
+    Ok(())
+}
+
+/// wasm JSON 入力のエントリ件数を fail-closed で検証する。
+pub fn validate_entry_count(count: usize) -> Result<(), &'static str> {
+    if count > MAX_WASM_ENTRIES {
+        return Err("Entry count exceeds maximum limit");
+    }
+    Ok(())
+}
+
 /// `EntryView.kind` を決める。通常ファイルが上限を超えた場合だけ
 /// [`OVERSIZED_KIND`] を返し、ディレクトリ / リンクの種別は変えない。
 pub fn entry_kind(entry: &model::Entry) -> String {
@@ -316,5 +338,16 @@ mod tests {
         assert_eq!(view.entry.name, "src");
         assert_eq!(view.entry.modified_ms, Some(9));
         assert_eq!(view.match_line, Some(7));
+    }
+
+    #[test]
+    fn wasm_input_bounds_accept_limit_and_reject_over_limit() {
+        assert!(validate_json_byte_len(0).is_ok());
+        assert!(validate_json_byte_len(MAX_WASM_JSON_BYTES).is_ok());
+        assert!(validate_json_byte_len(MAX_WASM_JSON_BYTES + 1).is_err());
+
+        assert!(validate_entry_count(0).is_ok());
+        assert!(validate_entry_count(MAX_WASM_ENTRIES).is_ok());
+        assert!(validate_entry_count(MAX_WASM_ENTRIES + 1).is_err());
     }
 }
