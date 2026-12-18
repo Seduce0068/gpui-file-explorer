@@ -1216,3 +1216,46 @@ fn sidebar_context_menu_menubar_tab_order_and_settings_tabs_are_wired() {
         "settings_ui must wire native clickable settings-tab items"
     );
 }
+
+#[test]
+fn dual_pane_wiring_covers_toolbar_menubar_tab_switch_and_transfer_reload() {
+    let bars = include_str!("../bars.rs");
+    assert!(
+        bars.contains("\"toggle-dual-pane\""),
+        "toolbar must expose the dual-pane toggle button"
+    );
+    assert!(
+        bars.contains("\"左右2ペインモード\""),
+        "menu bar View menu must expose dual-pane mode toggle"
+    );
+    assert!(
+        bars.contains("transfer_to_opposite_pane(false, cx)")
+            && bars.contains("transfer_to_opposite_pane(true, cx)"),
+        "menu bar View menu must expose cross-pane copy and move"
+    );
+
+    let shortcuts = include_str!("../shortcuts.rs");
+    let escape_pos = shortcuts
+        .find("self.cancel_op(cx);")
+        .expect("escape cancel handler missing");
+    let tab_pos = shortcuts
+        .find("self.switch_active_pane(cx);")
+        .expect("bare Tab dual-pane switch missing");
+    assert!(
+        escape_pos < tab_pos,
+        "bare Tab pane switch must run after modal, filter-input, and escape guards"
+    );
+
+    let actions = include_str!("../actions_controller.rs");
+    assert!(
+        actions.contains("this.reload_secondary_pane(cx);"),
+        "transfer completion must refresh the secondary pane in dual-pane mode"
+    );
+
+    let main_src = include_str!("../main.rs");
+    assert!(
+        main_src.contains("self.render_secondary_pane(cx)")
+            && main_src.contains("PaneSide::Left => (active_pane, secondary_pane)"),
+        "Explorer::render must render left/right split panes ordered by active_side"
+    );
+}

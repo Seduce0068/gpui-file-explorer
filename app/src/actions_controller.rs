@@ -731,6 +731,9 @@ impl Explorer {
                 }
                 this.status = format!("{target_prefix}{status}");
                 this.reload(cx);
+                if this.is_dual_pane() {
+                    this.reload_secondary_pane(cx);
+                }
                 cx.notify();
             });
         });
