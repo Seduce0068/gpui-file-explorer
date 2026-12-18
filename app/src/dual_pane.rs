@@ -18,9 +18,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::Icon;
 use gpui_kit::gpui::prelude::FluentBuilder;
 use gpui_kit::gpui::{
-    div, px, rgb, uniform_list, AnyElement, Context, Div, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Task,
-    UniformListScrollHandle,
+    div, px, rgb, uniform_list, AnyElement, Context, Div, ExternalPaths, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement,
+    Styled, Task, UniformListScrollHandle,
 };
 
 use gfe_core::model::{display_path, human_size, read_entries, Entry, Selection};
@@ -70,6 +70,7 @@ pub(crate) struct DualPaneState {
     pub(crate) entries: Vec<Entry>,
     pub(crate) selected: usize,
     pub(crate) selection: Selection,
+    pub(crate) implicit_selection: bool,
     pub(crate) history: History,
     pub(crate) scroll_handle: UniformListScrollHandle,
     pub(crate) loading: bool,
@@ -87,6 +88,7 @@ impl DualPaneState {
             entries,
             selected: 0,
             selection: Selection::default(),
+            implicit_selection: false,
             history: History::new(),
             scroll_handle: UniformListScrollHandle::new(),
             loading: false,
@@ -100,6 +102,63 @@ impl DualPaneState {
 /// Returns true when a cross-pane move targets the same directory (no-op).
 pub(crate) fn is_same_dir_cross_pane_move(cut: bool, source_dir: &Path, target_dir: &Path) -> bool {
     cut && source_dir == target_dir
+}
+
+/// Reconcile a secondary pane's `selection`, `selected` cursor index, and
+/// `implicit_selection` flag after its `entries` list is reloaded or re-sorted.
+pub(crate) fn reconcile_secondary_selection(
+    entries: &[Entry],
+    selected: &mut usize,
+    selection: &mut Selection,
+    implicit_selection: &mut bool,
+    previous_focus: Option<&Path>,
+) {
+    let paths: Vec<PathBuf> = entries.iter().map(|entry| entry.path.clone()).collect();
+    selection.retain(&paths);
+    let focused = previous_focus
+        .and_then(|path| paths.iter().position(|candidate| candidate == path))
+        .or_else(|| {
+            selection
+                .paths()
+                .first()
+                .and_then(|path| paths.iter().position(|candidate| candidate == path))
+        })
+        .unwrap_or(0);
+    *selected = if entries.is_empty() {
+        0
+    } else {
+        focused.min(entries.len() - 1)
+    };
+    if selection.is_empty() {
+        if let Some(entry) = entries.get(*selected) {
+            *implicit_selection = true;
+            selection.select_single(entry.path.clone());
+        } else {
+            *implicit_selection = false;
+        }
+    }
+}
+
+/// Cancel any in-flight secondary load and bump its generation counter so a
+/// superseded async read cannot overwrite the pane after a switch or swap.
+pub(crate) fn invalidate_secondary_load(dp: &mut DualPaneState) {
+    dp.generation = dp.generation.wrapping_add(1);
+    dp.load_task = None;
+    dp.loading = false;
+    dp.load_error = None;
+}
+
+/// Clear stale listing and selection state before syncing the secondary pane
+/// to a different directory so old entries are never shown under the new path.
+pub(crate) fn reset_secondary_for_directory(dp: &mut DualPaneState, new_cwd: PathBuf) {
+    dp.cwd = new_cwd;
+    dp.all_entries.clear();
+    dp.entries.clear();
+    dp.selected = 0;
+    dp.selection.clear();
+    dp.implicit_selection = false;
+    dp.load_error = None;
+    dp.loading = true;
 }
 
 impl Explorer {
@@ -156,20 +215,25 @@ impl Explorer {
                 dp.loading = false;
                 match result {
                     Ok(all) => {
+                        let previous_focus = dp.entries.get(dp.selected).map(|e| e.path.clone());
                         let visible = directory_view_entries(&all, show_hidden, order, None);
                         dp.all_entries = all;
                         dp.entries = visible;
-                        if dp.entries.is_empty() {
-                            dp.selected = 0;
-                        } else if dp.selected >= dp.entries.len() {
-                            dp.selected = dp.entries.len() - 1;
-                        }
+                        reconcile_secondary_selection(
+                            &dp.entries,
+                            &mut dp.selected,
+                            &mut dp.selection,
+                            &mut dp.implicit_selection,
+                            previous_focus.as_deref(),
+                        );
                         dp.load_error = None;
                     }
                     Err(err) => {
                         dp.all_entries.clear();
                         dp.entries.clear();
                         dp.selected = 0;
+                        dp.selection.clear();
+                        dp.implicit_selection = false;
                         dp.load_error = Some(err.to_string());
                     }
                 }
@@ -189,30 +253,39 @@ impl Explorer {
         let Some(dp) = self.dual_pane.as_mut() else {
             return;
         };
+        let previous_focus = dp.entries.get(dp.selected).map(|e| e.path.clone());
         dp.entries = directory_view_entries(&dp.all_entries, show_hidden, order, None);
-        if dp.entries.is_empty() {
-            dp.selected = 0;
-        } else if dp.selected >= dp.entries.len() {
-            dp.selected = dp.entries.len() - 1;
-        }
+        reconcile_secondary_selection(
+            &dp.entries,
+            &mut dp.selected,
+            &mut dp.selection,
+            &mut dp.implicit_selection,
+            previous_focus.as_deref(),
+        );
     }
 
     /// Switch focus between the left and right panes (`Tab` or clicking the
     /// inactive pane).
     pub(super) fn switch_active_pane(&mut self, cx: &mut Context<Self>) {
+        if self.view != ViewSource::Directory {
+            self.status = "フォルダ表示でのみ左右ペインを切り替えできます".to_string();
+            cx.notify();
+            return;
+        }
         let Some(dp) = self.dual_pane.as_mut() else {
             return;
         };
-        if self.view != ViewSource::Directory {
-            self.view = ViewSource::Directory;
-        }
+        invalidate_secondary_load(dp);
         std::mem::swap(&mut self.cwd, &mut dp.cwd);
         std::mem::swap(&mut self.all_entries, &mut dp.all_entries);
         std::mem::swap(&mut self.entries, &mut dp.entries);
         std::mem::swap(&mut self.selected, &mut dp.selected);
         std::mem::swap(&mut self.selection, &mut dp.selection);
+        std::mem::swap(&mut self.implicit_selection, &mut dp.implicit_selection);
         std::mem::swap(&mut self.history, &mut dp.history);
         std::mem::swap(&mut self.scroll_handle, &mut dp.scroll_handle);
+        self.pending_select = None;
+        self.pending_rename = None;
         dp.active_side = dp.active_side.opposite();
         let active_label = dp.active_side.label();
 
@@ -252,12 +325,16 @@ impl Explorer {
 
     /// Open the active pane's current directory in the opposite pane.
     pub(super) fn sync_opposite_pane_to_active(&mut self, cx: &mut Context<Self>) {
+        if self.view != ViewSource::Directory {
+            self.status = "フォルダ表示でのみ反対ペインを同期できます".to_string();
+            cx.notify();
+            return;
+        }
+        let target = self.cwd.clone();
         let Some(dp) = self.dual_pane.as_mut() else {
             return;
         };
-        dp.cwd = self.cwd.clone();
-        dp.selected = 0;
-        dp.selection.clear();
+        reset_secondary_for_directory(dp, target);
         self.status = format!("反対ペインを同期しました: {}", display_path(&self.cwd));
         self.reload_secondary_pane(cx);
         cx.notify();
@@ -265,19 +342,25 @@ impl Explorer {
 
     /// Swap the left and right pane directories while keeping the active side.
     pub(super) fn swap_panes(&mut self, cx: &mut Context<Self>) {
+        if self.view != ViewSource::Directory {
+            self.status = "フォルダ表示でのみ左右ペインを入れ替えできます".to_string();
+            cx.notify();
+            return;
+        }
         let Some(dp) = self.dual_pane.as_mut() else {
             return;
         };
-        if self.view != ViewSource::Directory {
-            self.view = ViewSource::Directory;
-        }
+        invalidate_secondary_load(dp);
         std::mem::swap(&mut self.cwd, &mut dp.cwd);
         std::mem::swap(&mut self.all_entries, &mut dp.all_entries);
         std::mem::swap(&mut self.entries, &mut dp.entries);
         std::mem::swap(&mut self.selected, &mut dp.selected);
         std::mem::swap(&mut self.selection, &mut dp.selection);
+        std::mem::swap(&mut self.implicit_selection, &mut dp.implicit_selection);
         std::mem::swap(&mut self.history, &mut dp.history);
         std::mem::swap(&mut self.scroll_handle, &mut dp.scroll_handle);
+        self.pending_select = None;
+        self.pending_rename = None;
         self.tabs.sync(self.cwd.clone(), self.history.clone());
         self.status = "左右ペインを入れ替えました".to_string();
         self.reload(cx);
@@ -317,7 +400,7 @@ impl Explorer {
             cx.notify();
             return;
         }
-        self.run_transfer(target_dir, paths, cut, String::new(), cx);
+        self.run_transfer(target_dir, paths, cut, false, String::new(), cx);
     }
 
     /// Compact header bar shown above each pane in dual-pane mode.
@@ -485,6 +568,7 @@ impl Explorer {
         let entry_count = dp.entries.len();
         let header = self.render_pane_header(side, false, &dp.cwd, entry_count, cx);
         let secondary_cwd = dp.cwd.clone();
+        let secondary_cwd_ext = dp.cwd.clone();
 
         let body: AnyElement = if dp.loading && entry_count == 0 {
             div()
@@ -616,6 +700,11 @@ impl Explorer {
             .bg(rgb(p.base))
             .border_t_2()
             .border_color(rgb(p.surface))
+            .on_drop::<ExternalPaths>(cx.listener(
+                move |this, paths: &ExternalPaths, _window, cx| {
+                    this.drop_external_into(secondary_cwd_ext.clone(), paths.paths().to_vec(), cx);
+                },
+            ))
             .on_drop::<RowDragPaths>(cx.listener(move |this, paths: &RowDragPaths, _window, cx| {
                 let resolved = this.batch_paths_for_row(&paths.row_path);
                 this.drop_internal_into(resolved, secondary_cwd.clone(), cx);
@@ -629,6 +718,27 @@ impl Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+
+    fn test_file_entry(path: &str, size: u64) -> Entry {
+        let path_buf = PathBuf::from(path);
+        let name_str = path_buf
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file")
+            .to_string();
+        Entry {
+            name: OsString::from(&name_str),
+            name_text: name_str.clone(),
+            sort_key: name_str.to_lowercase(),
+            path: path_buf,
+            is_dir: false,
+            is_file: true,
+            is_symlink: false,
+            size,
+            modified: None,
+        }
+    }
 
     #[test]
     fn pane_side_opposite_label_and_arrow_are_symmetric() {
@@ -658,5 +768,60 @@ mod tests {
         assert!(!state.loading);
         assert!(state.load_error.is_none());
         assert_eq!(state.generation, 0);
+        assert!(!state.implicit_selection);
+    }
+
+    #[test]
+    fn invalidate_secondary_load_bumps_generation_and_clears_loading_state() {
+        let mut state = DualPaneState::new(PathBuf::from("/tmp/a"), Vec::new(), Vec::new());
+        state.generation = 4;
+        state.loading = true;
+        state.load_error = Some("stale".to_string());
+        invalidate_secondary_load(&mut state);
+        assert_eq!(state.generation, 5);
+        assert!(!state.loading);
+        assert!(state.load_error.is_none());
+        assert!(state.load_task.is_none());
+    }
+
+    #[test]
+    fn reset_secondary_for_directory_clears_stale_entries_and_selection() {
+        let entry = test_file_entry("/tmp/a/old.txt", 10);
+        let mut state = DualPaneState::new(
+            PathBuf::from("/tmp/a"),
+            vec![entry.clone()],
+            vec![entry.clone()],
+        );
+        state.selected = 0;
+        state.selection.select_single(entry.path.clone());
+        state.load_error = Some("err".to_string());
+        reset_secondary_for_directory(&mut state, PathBuf::from("/tmp/b"));
+        assert_eq!(state.cwd, PathBuf::from("/tmp/b"));
+        assert!(state.all_entries.is_empty());
+        assert!(state.entries.is_empty());
+        assert!(state.selection.is_empty());
+        assert!(state.load_error.is_none());
+        assert!(state.loading);
+    }
+
+    #[test]
+    fn reconcile_secondary_selection_remaps_cursor_by_path_after_reorder() {
+        let a = test_file_entry("/tmp/a.txt", 1);
+        let b = test_file_entry("/tmp/b.txt", 2);
+        let mut selected = 0;
+        let mut selection = Selection::default();
+        selection.select_single(b.path.clone());
+        let mut implicit = false;
+        // Reordered so b.txt is now at index 1
+        reconcile_secondary_selection(
+            &[a, b.clone()],
+            &mut selected,
+            &mut selection,
+            &mut implicit,
+            Some(&b.path),
+        );
+        assert_eq!(selected, 1);
+        assert!(selection.contains(&b.path));
+        assert!(!implicit);
     }
 }

@@ -215,7 +215,6 @@ impl Explorer {
         if !self.entries.is_empty() {
             self.scroll_to_entry(self.selected);
         }
-        self.refresh_secondary_pane_view();
     }
 
     pub(super) fn enter_trash(&mut self, cx: &mut Context<Self>) {
@@ -310,6 +309,7 @@ impl Explorer {
         if !self.entries.is_empty() {
             self.scroll_to_entry(self.selected);
         }
+        self.refresh_secondary_pane_view();
     }
 
     /// Offsets of the watched directories: current dir + its parent

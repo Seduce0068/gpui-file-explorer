@@ -331,6 +331,7 @@ impl Explorer {
             && !modifiers.alt
             && !modifiers.shift
             && self.is_dual_pane()
+            && self.view == ViewSource::Directory
         {
             self.switch_active_pane(cx);
             return;

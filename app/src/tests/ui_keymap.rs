@@ -173,7 +173,7 @@ fn run_transfer_snapshots_generation_before_task_and_calls_the_guard() {
     );
     assert!(
         body.contains(
-            "                    start_generation,\n                    this.clipboard_generation,"
+            "                        start_generation,\n                        this.clipboard_generation,"
         ),
         "the guard must compare the start snapshot with the live generation"
     );
@@ -1236,14 +1236,24 @@ fn dual_pane_wiring_covers_toolbar_menubar_tab_switch_and_transfer_reload() {
 
     let shortcuts = include_str!("../shortcuts.rs");
     let escape_pos = shortcuts
-        .find("self.cancel_op(cx);")
-        .expect("escape cancel handler missing");
+        .find("// Escape is intentionally literal here:")
+        .expect("main directory escape cancel guard missing");
     let tab_pos = shortcuts
         .find("self.switch_active_pane(cx);")
         .expect("bare Tab dual-pane switch missing");
     assert!(
         escape_pos < tab_pos,
-        "bare Tab pane switch must run after modal, filter-input, and escape guards"
+        "bare Tab pane switch must run after modal, filter-input, and main escape guards"
+    );
+    let loading = include_str!("../loading.rs");
+    let rebuild = source_region(
+        loading,
+        "    pub(super) fn rebuild_view(&mut self, keep: Option<PathBuf>) {",
+        "    pub(super) fn watched_dirs(&self) -> Vec<PathBuf> {",
+    );
+    assert!(
+        rebuild.contains("self.refresh_secondary_pane_view();"),
+        "rebuild_view must call refresh_secondary_pane_view to sync hidden/sort changes"
     );
 
     let actions = include_str!("../actions_controller.rs");

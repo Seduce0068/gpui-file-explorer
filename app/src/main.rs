@@ -689,7 +689,7 @@ impl Render for Explorer {
         // viewport). Without this the grid would overflow behind the sidebar.
         let sidebar_width = resolved_sidebar_width(viewport_width, self.sidebar_forced_open);
         let grid_viewport_width = if self.is_dual_pane() {
-            sidebar_width + ((viewport_width - sidebar_width) / 2.0).max(200.0)
+            sidebar_width + ((viewport_width - sidebar_width - 1.0) / 2.0).max(0.0)
         } else {
             viewport_width
         };

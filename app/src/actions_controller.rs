@@ -512,7 +512,7 @@ impl Explorer {
             parts.push((STATUS_SKIP_REASON_SAME_DIRECTORY, same_dir));
         }
         let skip_notice = transfer_skip_notice(&parts);
-        self.run_transfer(cwd.clone(), paths, cut, skip_notice, cx);
+        self.run_transfer(cwd.clone(), paths, cut, true, skip_notice, cx);
     }
 
     /// Copy (`cut == false`) or move (`cut == true`) `paths` into `destination`
@@ -530,6 +530,7 @@ impl Explorer {
         destination: PathBuf,
         paths: Vec<PathBuf>,
         cut: bool,
+        from_clipboard: bool,
         skip_notice: String,
         cx: &mut Context<Self>,
     ) {
@@ -707,12 +708,14 @@ impl Explorer {
                 };
                 let status = format!("{status}{skip_notice}");
                 this.suppress_for(SELF_OP_SUPPRESS);
-                if should_clear_clipboard(
-                    start_generation,
-                    this.clipboard_generation,
-                    cut,
-                    fully_succeeded,
-                ) {
+                if from_clipboard
+                    && should_clear_clipboard(
+                        start_generation,
+                        this.clipboard_generation,
+                        cut,
+                        fully_succeeded,
+                    )
+                {
                     // Only a fully completed move makes every source stale, and
                     // only when the user has not installed a new slot in the
                     // meantime. On cancel or partial failure some sources still
@@ -849,6 +852,6 @@ impl Explorer {
         // overwritten by its immediate "コピー中…" update, and the skip reasons
         // would never reach the final status.
         let skip_notice = transfer_skip_notice(&notices);
-        self.run_transfer(destination, existing, false, skip_notice, cx);
+        self.run_transfer(destination, existing, false, false, skip_notice, cx);
     }
 }

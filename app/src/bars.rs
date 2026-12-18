@@ -265,7 +265,7 @@ impl Explorer {
                 )
                 .item(
                     PopupMenuItem::new("反対ペインへ切替 (Tab)")
-                        .disabled(!dual_pane)
+                        .disabled(!dual_pane || !in_dir)
                         .on_click(move |_, _window, cx| {
                             let _ = w_switch.update(cx, |this, cx| this.switch_active_pane(cx));
                         }),
@@ -290,7 +290,7 @@ impl Explorer {
                 )
                 .item(
                     PopupMenuItem::new("左右ペインを同期 (=)")
-                        .disabled(!dual_pane)
+                        .disabled(!dual_pane || !in_dir)
                         .on_click(move |_, _window, cx| {
                             let _ = w_dp_sync
                                 .update(cx, |this, cx| this.sync_opposite_pane_to_active(cx));
@@ -298,7 +298,7 @@ impl Explorer {
                 )
                 .item(
                     PopupMenuItem::new("左右ペインを入れ替え (⇄)")
-                        .disabled(!dual_pane)
+                        .disabled(!dual_pane || !in_dir)
                         .on_click(move |_, _window, cx| {
                             let _ = w_dp_swap.update(cx, |this, cx| this.swap_panes(cx));
                         }),
