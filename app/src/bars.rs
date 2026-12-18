@@ -95,7 +95,7 @@ impl Explorer {
                 .item(
                     PopupMenuItem::new("プロパティ (Ctrl+I)")
                         .icon(Icon::new(IconName::Info))
-                        .disabled(selected_path.is_none())
+                        .disabled(!in_dir || selected_path.is_none())
                         .on_click(move |_, _window, cx| {
                             if let Some(path) = selected_path.clone() {
                                 let _ =
@@ -128,17 +128,18 @@ impl Explorer {
             .xsmall()
             .label("編集")
             .dropdown_menu(move |menu, _window, menu_cx| {
-                let (in_dir, has_sel, can_paste, can_undo, can_redo) = edit_weak
+                let (in_dir, in_trash, has_sel, can_paste, can_undo, can_redo) = edit_weak
                     .update(menu_cx, |this, _cx| {
                         (
                             this.view == ViewSource::Directory,
+                            this.view == ViewSource::Trash,
                             this.selected_entry().is_some(),
                             this.clipboard.is_some(),
                             this.undo.can_undo(),
                             this.undo.can_redo(),
                         )
                     })
-                    .unwrap_or((false, false, false, false, false));
+                    .unwrap_or((false, false, false, false, false, false));
                 let w_copy = edit_weak.clone();
                 let w_cut = edit_weak.clone();
                 let w_paste = edit_weak.clone();
@@ -149,7 +150,7 @@ impl Explorer {
                 menu.item(
                     PopupMenuItem::new("コピー (Ctrl+C)")
                         .icon(Icon::new(IconName::Copy))
-                        .disabled(!has_sel)
+                        .disabled(in_trash || !has_sel)
                         .on_click(move |_, _window, cx| {
                             let _ = w_copy.update(cx, |this, cx| this.copy_selected(cx));
                         }),
@@ -173,6 +174,7 @@ impl Explorer {
                 .item(
                     PopupMenuItem::new("パスをコピー (Ctrl+Shift+C)")
                         .icon(Icon::new(IconName::Copy))
+                        .disabled(in_trash)
                         .on_click(move |_, _window, cx| {
                             let _ = w_cpath.update(cx, |this, cx| this.copy_path_for_selection(cx));
                         }),
@@ -257,6 +259,7 @@ impl Explorer {
                     PopupMenuItem::new("クイックプレビュー (Space)")
                         .icon(Icon::new(IconName::FileText))
                         .checked(preview_open)
+                        .disabled(!in_dir && !preview_open)
                         .on_click(move |_, _window, cx| {
                             let _ = w_prev.update(cx, |this, cx| {
                                 if this.preview().is_some() {
@@ -282,7 +285,7 @@ impl Explorer {
                     PopupMenuItem::new("再読み込み (F5)")
                         .icon(Icon::new(IconName::RefreshCw))
                         .on_click(move |_, _window, cx| {
-                            let _ = w_rel.update(cx, |this, cx| this.reload(cx));
+                            let _ = w_rel.update(cx, |this, cx| this.reload_for_view(cx));
                         }),
                 )
             });
@@ -293,15 +296,16 @@ impl Explorer {
             .xsmall()
             .label("移動")
             .dropdown_menu(move |menu, _window, menu_cx| {
-                let (can_back, can_fwd, can_up) = go_weak
+                let (in_dir, can_back, can_fwd, can_up) = go_weak
                     .update(menu_cx, |this, _cx| {
                         (
+                            this.view == ViewSource::Directory,
                             this.history.can_go_back() || this.view == ViewSource::Trash,
                             forward_enabled(this.view, this.history.can_go_forward()),
                             this.view == ViewSource::Trash || parent_dir(&this.cwd).is_some(),
                         )
                     })
-                    .unwrap_or((false, false, false));
+                    .unwrap_or((false, false, false, false));
                 let w_back = go_weak.clone();
                 let w_fwd = go_weak.clone();
                 let w_up = go_weak.clone();
@@ -346,6 +350,7 @@ impl Explorer {
                 .item(
                     PopupMenuItem::new("パスを入力 (Ctrl+L)")
                         .icon(Icon::new(IconName::FolderOpen))
+                        .disabled(!in_dir)
                         .on_click(move |_, window, cx| {
                             let _ = w_loc.update(cx, |this, cx| this.open_location(window, cx));
                         }),
@@ -353,6 +358,7 @@ impl Explorer {
                 .item(
                     PopupMenuItem::new("クイック移動 (Ctrl+P)")
                         .icon(Icon::new(IconName::Search))
+                        .disabled(!in_dir)
                         .on_click(move |_, window, cx| {
                             let _ = w_fuz.update(cx, |this, cx| this.open_fuzzy_jump(window, cx));
                         }),
