@@ -43,6 +43,10 @@ Compose 側では戻るスワイプを実装しない。Android のシステム 
 （画面端からのスワイプ）に委ねる。アプリ固有のスワイプ戻る処理を追加する必要はない。
 
 
+## GPUI Android 化（`gpui-mobile`）の検討
+
+デスクトップ版と同じ GPUI で Android アプリを構築する案の調査・比較（PWA / Compose / `gpui-mobile`）と最小 PoC 検証手順・Go/No-Go 基準は、[`docs/design/android-gpui-evaluation.md`](../docs/design/android-gpui-evaluation.md) を参照してください。
+
 ## スコープ位置づけ（Issue #48 再定義 / 2026-12-16）
 
 - 本リポジトリの現開発・CI 環境（Linux ホスト）には JDK・Android SDK・NDK が未導入のため、
