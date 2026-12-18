@@ -41,20 +41,22 @@
   - 同梱の `GpuiPathPicker` は **ドキュメントをアプリキャッシュにコピーして
     ファイルシステムパスを返す方式**（広域ストレージ権限不要）。
   - フォルダツリーの継続的ブラウズや元ファイルへのリネーム・移動・削除を行うには、
-    Android **Storage Access Framework（`ACTION_OPEN_DOCUMENT_TREE` / `DocumentFile`）** を
+    Android **Storage Access Framework**（`ACTION_OPEN_DOCUMENT_TREE` /
+    `DocumentFile`）を
     呼ぶ自前 Java/JNI ブリッジを別途設計する必要がある。
-  - `trash` crate は Android 非対応（`app/Cargo.toml` でも `not(target_os = "android")` で除外済み）。
+  - `trash` crate は Android 非対応（`app/Cargo.toml` でも
+    `not(target_os = "android")` で除外済み）。
 
 ## 3. 3 方式の比較（`gpui-file-explorer` 視点）
 
-| 観点 | PWA（`pwa/`） | Android Compose（`android/`） | GPUI Mobile（`gpui-mobile`） |
+| 観点 | PWA (`pwa/`) | Compose (`android/`) | GPUI Mobile |
 | :--- | :--- | :--- | :--- |
-| UI コード共通化 | Web 専用（`core` wasm 共有） | Kotlin 専用（`core` JNI 共有） | デスクトップ GPUI と共有しやすい |
-| 必須ツールチェーン | Node / wasm-bindgen（導入済み） | JDK / Android SDK / NDK | JDK / Android SDK / **NDK r25+ / `cargo-ndk`** |
-| Android 固有 UX | ブラウザ制限あり（FSA 非対応環境等） | Material 3 / Dynamic Color / SAF が自然 | 慣性スクロール・TalkBack 対応だが部品は自作寄り |
-| ファイル操作適合 | 読み取り専用中心 | SAF 連携を素直に実装可能 | `GpuiPathPicker` はキャッシュ取込型のため SAF 追加必須 |
-| 保守・供給網リスク | 低 | 低 | 高（非公式バックエンド・`gpui-pre` 版ズレ） |
-| iOS 展開 | PWA でそのまま対応 | Android 専用 | 理論上 iOS 可（Apple Developer 署名費用あり） |
+| UI 共通化 | Web 専用 (`core` wasm) | Kotlin 専用 (JNI) | GPUI と共有可 |
+| ツール | Node / wasm-bindgen | JDK / SDK / NDK | NDK r25+ / cargo-ndk |
+| Android UX | FSA 非対応環境あり | M3 / SAF が自然 | 慣性スクロール / 自作寄り |
+| ファイル操作 | 読み取り専用中心 | SAF 実装可 | キャッシュ取込型 (SAF要) |
+| 保守リスク | 低 | 低 | 高 (版ズレ / 非公式) |
+| iOS 展開 | PWA で両対応 | Android 専用 | 理論上可 (署名費用あり) |
 
 ## 4. 最小 PoC 検証手順（SDK / NDK 導入環境向け）
 
