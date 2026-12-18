@@ -76,15 +76,16 @@ pub(crate) fn effective_dialog_width(requested: f32, viewport: f32) -> f32 {
 ///
 /// Uses an explicit pixel cap (80% of viewport, leaving at least 56px margin
 /// for backdrop padding and any footer notice) with a 320px usability floor
-/// whenever the viewport can fit it, while never exceeding
-/// `viewport_height - DIALOG_VIEWPORT_MARGIN_PX` on short viewports. Taffy
-/// ignores percentage `max_h` inside an auto-height flex wrapper, which would
+/// whenever `viewport_height - DIALOG_VIEWPORT_MARGIN_PX` can fit it, and caps
+/// at `(viewport_height - DIALOG_VIEWPORT_MARGIN_PX).max(1.0)` on shorter
+/// viewports so it never exceeds the available height. Taffy ignores
+/// percentage `max_h` inside an auto-height flex wrapper, which would
 /// otherwise let the card grow past the window and prevent inner scrolling.
 pub(crate) fn effective_dialog_height(viewport_height: f32) -> f32 {
     if !viewport_height.is_finite() || viewport_height <= 0.0 {
         return 580.0;
     }
-    let max_fitting = (viewport_height - DIALOG_VIEWPORT_MARGIN_PX).max(160.0);
+    let max_fitting = (viewport_height - DIALOG_VIEWPORT_MARGIN_PX).max(1.0);
     let floor = 320.0_f32.min(max_fitting);
     (viewport_height * 0.80)
         .min(viewport_height - 56.0)
@@ -206,7 +207,8 @@ mod tests {
         assert_eq!(effective_dialog_height(0.0), 580.0);
         assert_eq!(effective_dialog_height(-100.0), 580.0);
         assert_eq!(effective_dialog_height(f32::NAN), 580.0);
-        for viewport in [300.0, 360.0, 480.0, 720.0, 900.0, 1080.0] {
+        assert_eq!(effective_dialog_height(20.0), 1.0);
+        for viewport in [100.0, 191.0, 300.0, 360.0, 480.0, 720.0, 900.0, 1080.0] {
             let h = effective_dialog_height(viewport);
             assert!(
                 h <= viewport - DIALOG_VIEWPORT_MARGIN_PX,
