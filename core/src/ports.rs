@@ -11,7 +11,7 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// ポート呼び出しのエラー。std 由来の IO エラーを保持する。
 #[derive(Debug)]
@@ -151,7 +151,8 @@ pub const MAX_CLIPBOARD_FILE_URIS: usize = 256;
 ///
 /// std のみの純粋関数。`file` scheme（大文字小文字不問、authority は空または
 /// `localhost`）だけを受け付け、パーセントエスケープをデコードし、絶対パス
-/// 以外・不正エスケープ・NUL・改行を含む行を捨てる。呼び出し順を保ち、
+/// 以外・`..` 親ディレクトリ参照・不正エスケープ・NUL・改行（パーセント
+/// エンコードされた `%0D`/`%0A` を含む）を含む行を捨てる。呼び出し順を保ち、
 /// [`MAX_CLIPBOARD_FILE_URIS`] 件を超えた行は無視する。
 pub fn parse_file_uri_list(uris: &[String]) -> Vec<PathBuf> {
     let mut paths = Vec::with_capacity(uris.len().min(MAX_CLIPBOARD_FILE_URIS));
@@ -170,7 +171,14 @@ pub fn parse_file_uri_list(uris: &[String]) -> Vec<PathBuf> {
 fn parse_file_uri(uri: &str) -> Option<PathBuf> {
     let bytes = decode_file_uri_bytes(uri, cfg!(windows))?;
     let path = PathBuf::from(decoded_path_bytes(bytes)?);
-    path.is_absolute().then_some(path)
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return None;
+    }
+    Some(path)
 }
 
 /// `file://` URI をデコードし、必要に応じて Windows ドライブ表現（RFC 8089）を正規化する。
@@ -194,7 +202,7 @@ fn decode_file_uri_bytes(uri: &str, windows_drive_syntax: bool) -> Option<Vec<u8
     let encoded = format!("/{raw_path}");
     let bytes = percent_decode(encoded.as_bytes())?;
     let bytes = normalize_decoded_uri_bytes(bytes, windows_drive_syntax);
-    if bytes.is_empty() || bytes.contains(&0) {
+    if bytes.is_empty() || bytes.iter().any(|&b| b == 0 || b == b'\r' || b == b'\n') {
         return None;
     }
     Some(bytes)
@@ -396,6 +404,22 @@ mod tests {
         // 件数と順序を明示的に固定する（長さだけ見ると並び替えを取りこぼす）。
         assert_eq!(parsed.len(), 7, "exactly seven valid URIs must survive");
         assert_eq!(parsed, expected);
+    }
+
+    #[test]
+    fn parse_file_uri_list_rejects_percent_encoded_newlines_and_parent_traversal() {
+        let uri_root = if cfg!(windows) { "C:/tmp" } else { "tmp" };
+        let path_root = if cfg!(windows) { "C:/tmp" } else { "/tmp" };
+        let uris: Vec<String> = vec![
+            format!("file:///{uri_root}/a%0Ab.txt"), // invalid: %0A (LF)
+            format!("file:///{uri_root}/a%0db.txt"), // invalid: %0D (CR)
+            format!("file:///{uri_root}/../etc/passwd"), // invalid: parent traversal
+            format!("file:///{uri_root}/%2e%2e/secret"), // invalid: encoded parent traversal
+            format!("file:///{uri_root}/sub/.."),    // invalid: trailing parent traversal
+            format!("file:///{uri_root}/a..b.txt"),  // valid: literal dots inside filename
+        ];
+        let parsed = parse_file_uri_list(&uris);
+        assert_eq!(parsed, vec![PathBuf::from(format!("{path_root}/a..b.txt"))]);
     }
 
     #[test]
