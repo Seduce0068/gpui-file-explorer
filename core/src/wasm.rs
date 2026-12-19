@@ -13,7 +13,9 @@ use std::sync::atomic::AtomicBool;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
-use crate::wasm_view::{EntryInput, EntryView, SearchHitView};
+use crate::wasm_view::{
+    validate_entry_count, validate_json_byte_len, EntryInput, EntryView, SearchHitView,
+};
 use crate::{model, search};
 
 /// `console.error` を呼ぶ最小の bridge（`web_sys` を使わない）。
@@ -42,8 +44,10 @@ pub fn set_panic_hook() {
 /// JS から渡した JSON 配列をコアの並び順ロジックで整列し、JSON で返す。
 #[wasm_bindgen(js_name = listEntriesFromJson)]
 pub fn list_entries_from_json(json: &str) -> Result<JsValue, JsValue> {
+    validate_json_byte_len(json.len()).map_err(JsValue::from_str)?;
     let inputs: Vec<EntryInput> =
         serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    validate_entry_count(inputs.len()).map_err(JsValue::from_str)?;
     let all: Vec<model::Entry> = inputs.into_iter().map(EntryInput::into_entry).collect();
     let view = model::visible_entries(&all, true, model::SortOrder::default());
     let rendered: Vec<EntryView> = view.iter().map(EntryView::from).collect();
@@ -53,8 +57,10 @@ pub fn list_entries_from_json(json: &str) -> Result<JsValue, JsValue> {
 /// JS から渡した JSON 配列に対してコアの名前検索を実行する。
 #[wasm_bindgen(js_name = searchInJson)]
 pub fn search_in_json(query: &str, json: &str) -> Result<JsValue, JsValue> {
+    validate_json_byte_len(json.len()).map_err(JsValue::from_str)?;
     let inputs: Vec<EntryInput> =
         serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    validate_entry_count(inputs.len()).map_err(JsValue::from_str)?;
     let all: Vec<model::Entry> = inputs.into_iter().map(EntryInput::into_entry).collect();
     // `search_by_name` と同じ正規化を使う（trim + 小文字化 + 空クエリは 0 件）。
     let Some(needle) = search::normalized_query(query) else {

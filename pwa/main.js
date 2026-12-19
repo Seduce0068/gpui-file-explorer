@@ -1106,11 +1106,15 @@ function copyViaExecCommandFallback(value, docObj) {
   if (!doc || !doc.body || typeof doc.createElement !== 'function' || typeof doc.execCommand !== 'function') {
     return false;
   }
+  // showModal() で開いた <dialog> 表示中は document.body が inert になり
+  // textarea.select() / execCommand('copy') が失敗するため、開いている dialog 内へ一時配置する。
+  const openDialog = typeof doc.querySelector === 'function' ? doc.querySelector('dialog[open]') : null;
+  const host = openDialog && typeof openDialog.appendChild === 'function' ? openDialog : doc.body;
   const textarea = doc.createElement('textarea');
   textarea.className = 'clipboard-fallback';
   textarea.value = value;
   textarea.setAttribute('readonly', '');
-  doc.body.appendChild(textarea);
+  host.appendChild(textarea);
   try {
     if (typeof textarea.select === 'function') textarea.select();
     return Boolean(doc.execCommand('copy'));
@@ -1638,14 +1642,18 @@ async function runSearch(query) {
 
 // FileSystemDirectoryHandle.entries() を非同期イテレーションし、
 // 表示用エントリ配列（ディレクトリ/ファイル、取得可能なサイズ・更新日時）を構築する。
-async function readDirectoryHandleEntries(handle) {
+const MAX_DIRECTORY_ENTRIES = 10_000;
+
+async function readDirectoryHandleEntries(handle, maxEntries = MAX_DIRECTORY_ENTRIES) {
   if (!handle || typeof handle.entries !== 'function') {
     throw new Error('有効なディレクトリハンドルではありません');
   }
+  const cap = Number.isInteger(maxEntries) && maxEntries > 0 ? maxEntries : MAX_DIRECTORY_ENTRIES;
   const rootName = typeof handle.name === 'string' && handle.name ? handle.name : '.';
   const basePath = rootName === '.' ? '.' : `/${rootName}`;
   const loaded = [];
   for await (const [entryName, entryHandle] of handle.entries()) {
+    if (loaded.length >= cap) break;
     const name = String(entryName || entryHandle?.name || '');
     if (!name) continue;
     const isDir = entryHandle?.kind === 'directory';
@@ -1654,7 +1662,7 @@ async function readDirectoryHandleEntries(handle) {
     if (!isDir && typeof entryHandle?.getFile === 'function') {
       try {
         const file = await entryHandle.getFile();
-        if (file && Number.isFinite(file.size)) size = file.size;
+        if (file && Number.isFinite(file.size) && file.size >= 0) size = file.size;
         if (file && Number.isFinite(file.lastModified)) modified = file.lastModified;
       } catch {
         // 個別ファイルのメタデータ取得失敗は一覧全体を止めず、取得可能な範囲で継続する。

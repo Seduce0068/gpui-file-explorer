@@ -2673,3 +2673,59 @@ test('PWA 詳細ダイアログ: HTML/CSS/SW にコピー導線・折返しフ�
   const sw = readPwaFile('sw.js');
   assert.match(sw, /const CACHE_NAME = 'gfe-viewer-v6';/);
 });
+
+test('copyTextToClipboard mounts fallback textarea inside open modal dialog when present', async () => {
+  let mountedParent = null;
+  let removed = false;
+  const dialogEl = {
+    appendChild(node) {
+      mountedParent = 'dialog';
+      node.parentNode = dialogEl;
+    },
+    removeChild() {
+      removed = true;
+    },
+  };
+  const docMock = {
+    body: {
+      appendChild() {
+        mountedParent = 'body';
+      },
+    },
+    querySelector(sel) {
+      return sel === 'dialog[open]' ? dialogEl : null;
+    },
+    createElement() {
+      return {
+        value: '',
+        className: '',
+        setAttribute() {},
+        select() {},
+      };
+    },
+    execCommand(cmd) {
+      return cmd === 'copy';
+    },
+  };
+  const ok = await main.copyTextToClipboard('/demo/file.txt', {}, docMock);
+  assert.equal(ok, true);
+  assert.equal(mountedParent, 'dialog');
+  assert.equal(removed, true);
+});
+
+test('readDirectoryHandleEntries enforces maxEntries cap and clamps negative file sizes', async () => {
+  const handle = {
+    name: 'bigdir',
+    async *entries() {
+      yield ['a.txt', { kind: 'file', async getFile() { return { size: -42, lastModified: 1000 }; } }];
+      yield ['b.txt', { kind: 'file', async getFile() { return { size: 128, lastModified: 2000 }; } }];
+      yield ['c.txt', { kind: 'file', async getFile() { return { size: 256, lastModified: 3000 }; } }];
+    },
+  };
+  const loaded = await main.readDirectoryHandleEntries(handle, 2);
+  assert.equal(loaded.length, 2);
+  assert.equal(loaded[0].name, 'a.txt');
+  assert.equal(loaded[0].size, 0);
+  assert.equal(loaded[1].name, 'b.txt');
+  assert.equal(loaded[1].size, 128);
+});
