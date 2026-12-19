@@ -16,7 +16,8 @@
 //! データ契約 [`TrashItem`] と純粋な変換関数のみを持ち、全ターゲットで
 //! 単体テストが通る。UI スレッドへの橋渡しも呼び出し側が担当する。
 
-use std::ffi::OsString;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -52,14 +53,15 @@ impl TrashItem {
 /// order of `ids`, and a repeated id yields a repeated item (and a missing id
 /// is counted once per occurrence), mirroring the previous inline behaviour.
 pub fn partition_restore_ids(items: &[TrashItem], ids: &[OsString]) -> (Vec<TrashItem>, usize) {
-    let mut to_restore = Vec::new();
+    let mut by_id: HashMap<&OsStr, &TrashItem> = HashMap::with_capacity(items.len());
+    for item in items {
+        by_id.entry(item.id.as_os_str()).or_insert(item);
+    }
+    let mut to_restore = Vec::with_capacity(ids.len().min(items.len()));
     let mut missing = 0usize;
     for id in ids {
-        match items
-            .iter()
-            .find(|item| item.id.as_os_str() == id.as_os_str())
-        {
-            Some(item) => to_restore.push(item.clone()),
+        match by_id.get(id.as_os_str()) {
+            Some(item) => to_restore.push((*item).clone()),
             None => missing += 1,
         }
     }
@@ -71,12 +73,9 @@ pub fn partition_restore_ids(items: &[TrashItem], ids: &[OsString]) -> (Vec<Tras
 /// `missing` count in [`partition_restore_ids`] that keeps the ids themselves,
 /// so the caller can leave them in the undo entry for a later retry.
 pub fn missing_restore_ids(items: &[TrashItem], ids: &[OsString]) -> Vec<OsString> {
+    let present: HashSet<&OsStr> = items.iter().map(|item| item.id.as_os_str()).collect();
     ids.iter()
-        .filter(|id| {
-            !items
-                .iter()
-                .any(|item| item.id.as_os_str() == id.as_os_str())
-        })
+        .filter(|id| !present.contains(id.as_os_str()))
         .cloned()
         .collect()
 }
@@ -154,13 +153,11 @@ pub fn redo_trash_targets(
     recorded: &[(PathBuf, OsString)],
     trash_items: &[TrashItem],
 ) -> Vec<PathBuf> {
+    let still_trashed: HashSet<&OsStr> =
+        trash_items.iter().map(|item| item.id.as_os_str()).collect();
     recorded
         .iter()
-        .filter(|(_, id)| {
-            !trash_items
-                .iter()
-                .any(|item| item.id.as_os_str() == id.as_os_str())
-        })
+        .filter(|(_, id)| !still_trashed.contains(id.as_os_str()))
         .map(|(path, _)| path.clone())
         .collect()
 }
@@ -171,11 +168,9 @@ pub fn entries_from_items(items: &[TrashItem]) -> Vec<Entry> {
     let mut entries: Vec<Entry> = items
         .iter()
         .map(|item| {
-            let modified = if item.time_deleted >= 0 {
-                Some(UNIX_EPOCH + Duration::from_secs(item.time_deleted as u64))
-            } else {
-                None
-            };
+            let modified = u64::try_from(item.time_deleted)
+                .ok()
+                .and_then(|secs| UNIX_EPOCH.checked_add(Duration::from_secs(secs)));
             Entry {
                 name_text: item.name.to_string_lossy().into_owned(),
                 name: item.name.clone(),
@@ -212,9 +207,10 @@ pub fn original_parent_for_path(items: &[TrashItem], path: &std::path::Path) -> 
 /// from row indices. Pure: no filesystem access, and the order follows
 /// `items` (newest first) so multi-selection restores stay deterministic.
 pub fn items_for_paths(items: &[TrashItem], paths: &[PathBuf]) -> Vec<TrashItem> {
+    let wanted: HashSet<&OsStr> = paths.iter().map(|path| path.as_os_str()).collect();
     items
         .iter()
-        .filter(|item| paths.contains(&PathBuf::from(&item.id)))
+        .filter(|item| wanted.contains(item.id.as_os_str()))
         .cloned()
         .collect()
 }
@@ -230,13 +226,24 @@ pub fn items_for_paths(items: &[TrashItem], paths: &[PathBuf]) -> Vec<TrashItem>
 /// the listing. Paths with no matching item are skipped, matching the previous
 /// inline behaviour (an empty result simply means the undo entry stays empty).
 pub fn record_ids(items: &[TrashItem], paths: &[PathBuf]) -> Vec<(PathBuf, OsString)> {
+    let mut latest_by_path: HashMap<PathBuf, &TrashItem> = HashMap::with_capacity(items.len());
+    for item in items {
+        let original = item.original_path();
+        latest_by_path
+            .entry(original)
+            .and_modify(|existing| {
+                // Match `Iterator::max_by_key`: later items win on equal timestamps.
+                if item.time_deleted >= existing.time_deleted {
+                    *existing = item;
+                }
+            })
+            .or_insert(item);
+    }
     paths
         .iter()
         .filter_map(|path| {
-            items
-                .iter()
-                .filter(|item| item.original_path() == *path)
-                .max_by_key(|item| item.time_deleted)
+            latest_by_path
+                .get(path)
                 .map(|item| (path.clone(), item.id.clone()))
         })
         .collect()
@@ -616,5 +623,50 @@ mod tests {
         assert_eq!(to_restore.len(), 1);
         assert_eq!(to_restore[0].id.as_os_str().as_bytes(), id_bytes.as_slice());
         assert_eq!(missing, 0);
+    }
+
+    #[test]
+    fn extreme_deleted_timestamp_never_panics_and_preserves_order() {
+        let items = vec![
+            item("/trash/info/max.trashinfo", "max.txt", "/home/u", i64::MAX),
+            item("/trash/info/min.trashinfo", "min.txt", "/home/u", i64::MIN),
+            item(
+                "/trash/info/ok.trashinfo",
+                "ok.txt",
+                "/home/u",
+                1_700_000_000,
+            ),
+        ];
+        let entries = entries_from_items(&items);
+        assert_eq!(entries.len(), 3);
+        let min_entry = entries
+            .iter()
+            .find(|entry| entry.name == "min.txt")
+            .expect("min entry");
+        assert_eq!(min_entry.modified, None);
+    }
+
+    #[test]
+    fn duplicate_ids_keep_first_match_and_equal_timestamps_keep_last_match() {
+        let items = vec![
+            item("/trash/info/dup.trashinfo", "first.txt", "/home/u", 100),
+            item("/trash/info/dup.trashinfo", "second.txt", "/home/u", 200),
+            item("/trash/info/tie-1.trashinfo", "tie.txt", "/home/u", 300),
+            item("/trash/info/tie-2.trashinfo", "tie.txt", "/home/u", 300),
+        ];
+        let (restored, missing) =
+            partition_restore_ids(&items, &[OsString::from("/trash/info/dup.trashinfo")]);
+        assert_eq!(missing, 0);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].name, "first.txt");
+
+        let recorded = record_ids(&items, &[PathBuf::from("/home/u/tie.txt")]);
+        assert_eq!(
+            recorded,
+            vec![(
+                PathBuf::from("/home/u/tie.txt"),
+                OsString::from("/trash/info/tie-2.trashinfo")
+            )]
+        );
     }
 }

@@ -732,8 +732,13 @@ pub fn step_selection(selected: usize, len: usize, delta: isize) -> usize {
     if len == 0 {
         return 0;
     }
-    let last = (len - 1) as isize;
-    (selected as isize + delta).clamp(0, last) as usize
+    let last = len - 1;
+    let stepped = if delta >= 0 {
+        selected.saturating_add(delta as usize)
+    } else {
+        selected.saturating_sub(delta.unsigned_abs())
+    };
+    stepped.min(last)
 }
 
 pub fn first_index(_len: usize) -> usize {

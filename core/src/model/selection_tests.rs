@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Unit tests (`selection_tests`) for `crate::model`.
 
-use super::Selection;
+use super::{step_selection, Selection};
 use std::path::{Path, PathBuf};
 
 fn paths(names: &[&str]) -> Vec<PathBuf> {
@@ -123,4 +123,15 @@ fn hash_index_stays_in_sync_with_ordered_paths() {
     assert_in_sync(&selection);
     selection.clear();
     assert_in_sync(&selection);
+}
+
+#[test]
+fn step_selection_saturates_extreme_indices_and_deltas_without_overflow() {
+    assert_eq!(step_selection(0, 0, isize::MAX), 0);
+    assert_eq!(step_selection(0, 0, isize::MIN), 0);
+    assert_eq!(step_selection(usize::MAX, 5, 1), 4);
+    assert_eq!(step_selection(usize::MAX, 5, isize::MAX), 4);
+    assert_eq!(step_selection(2, 5, isize::MAX), 4);
+    assert_eq!(step_selection(2, 5, isize::MIN), 0);
+    assert_eq!(step_selection(10, 5, -1), 4);
 }
