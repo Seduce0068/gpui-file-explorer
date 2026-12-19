@@ -8,7 +8,6 @@
 
 use std::cmp::Ordering;
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -58,10 +57,39 @@ pub enum UpdateStatus {
 /// Validates that a download URL belongs strictly to this repository's
 /// GitHub Releases download prefix over HTTPS.
 pub fn is_allowed_download_url(url: &str) -> bool {
-    url.starts_with(ALLOWED_DOWNLOAD_PREFIX)
-        && !url.contains("..")
-        && !url.chars().any(char::is_control)
-        && !url.contains('\\')
+    let Some(rest) = url.strip_prefix(ALLOWED_DOWNLOAD_PREFIX) else {
+        return false;
+    };
+    if rest.is_empty()
+        || rest.starts_with('/')
+        || rest.ends_with('/')
+        || rest.contains("//")
+        || rest.contains("..")
+        || rest.contains('\\')
+        || rest.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '?' | '#' | '@' | '[' | ']' | '{' | '}')
+        })
+    {
+        return false;
+    }
+    let lower = rest.to_ascii_lowercase();
+    if lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || lower.contains("%00")
+    {
+        return false;
+    }
+    let mut segments = 0usize;
+    for segment in rest.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return false;
+        }
+        segments += 1;
+    }
+    segments >= 2
 }
 
 /// Parsed semantic version with optional pre-release identifiers.
@@ -327,11 +355,14 @@ fn create_exclusive_temp_path(dir: &Path, prefix: &str) -> Result<PathBuf, Strin
         .unwrap_or(0);
     for attempt in 0..8u32 {
         let candidate = dir.join(format!("{prefix}.{pid}.{nanos}.{attempt}.tmp"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
             Ok(_) => return Ok(candidate),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(format!("一時ファイル作成失敗: {err}")),
@@ -340,36 +371,104 @@ fn create_exclusive_temp_path(dir: &Path, prefix: &str) -> Result<PathBuf, Strin
     Err("一時ファイルの作成に失敗しました".to_string())
 }
 
+fn strip_ansi_and_control(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn truncate_stderr(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
-    let line = text.lines().next().unwrap_or("").trim();
-    if line.is_empty() {
+    let line = text.lines().next().unwrap_or("");
+    let cleaned = strip_ansi_and_control(line);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
         String::new()
     } else {
-        let clipped: String = line.chars().take(120).collect();
+        let clipped: String = trimmed.chars().take(120).collect();
         format!(": {clipped}")
     }
 }
 
+fn build_fetch_curl_args(url: &str, max_bytes: u64) -> Vec<String> {
+    vec![
+        "-fsSL".to_string(),
+        "--globoff".to_string(),
+        "--proto".to_string(),
+        "=https".to_string(),
+        "--proto-redir".to_string(),
+        "=https".to_string(),
+        "--tlsv1.2".to_string(),
+        "--max-time".to_string(),
+        "15".to_string(),
+        "--max-filesize".to_string(),
+        max_bytes.to_string(),
+        "-H".to_string(),
+        "Accept: application/vnd.github+json".to_string(),
+        "-H".to_string(),
+        "User-Agent: gpui-file-explorer-updater".to_string(),
+        "--".to_string(),
+        url.to_string(),
+    ]
+}
+
+fn build_download_curl_args(url: &str, dest_str: &str, max_bytes: u64) -> Vec<String> {
+    vec![
+        "-fsSL".to_string(),
+        "--globoff".to_string(),
+        "--proto".to_string(),
+        "=https".to_string(),
+        "--proto-redir".to_string(),
+        "=https".to_string(),
+        "--tlsv1.2".to_string(),
+        "--max-time".to_string(),
+        "120".to_string(),
+        "--max-filesize".to_string(),
+        max_bytes.to_string(),
+        "-o".to_string(),
+        dest_str.to_string(),
+        "--".to_string(),
+        url.to_string(),
+    ]
+}
+
 fn fetch_https_text(url: &str, max_bytes: u64) -> Result<String, String> {
     let output = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--tlsv1.2",
-            "--max-time",
-            "15",
-            "--max-filesize",
-            &max_bytes.to_string(),
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            "User-Agent: gpui-file-explorer-updater",
-            url,
-        ])
+        .args(build_fetch_curl_args(url, max_bytes))
         .output()
         .map_err(|err| format!("curl 実行失敗: {err}"))?;
     if !output.status.success() {
@@ -390,21 +489,7 @@ fn download_https_file(url: &str, dest: &Path, max_bytes: u64) -> Result<(), Str
         .to_str()
         .ok_or_else(|| "一時ファイルパスが不正です".to_string())?;
     let output = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--tlsv1.2",
-            "--max-time",
-            "120",
-            "--max-filesize",
-            &max_bytes.to_string(),
-            "-o",
-            dest_str,
-            url,
-        ])
+        .args(build_download_curl_args(url, dest_str, max_bytes))
         .output()
         .map_err(|err| format!("ダウンロード起動失敗: {err}"))?;
     if !output.status.success() {
@@ -421,6 +506,18 @@ fn download_https_file(url: &str, dest: &Path, max_bytes: u64) -> Result<(), Str
     Ok(())
 }
 
+fn parse_sha256sum_output(stdout: &str) -> Result<String, String> {
+    let raw_token = stdout
+        .split_whitespace()
+        .next()
+        .ok_or_else(|| "sha256sum 出力が空です".to_string())?;
+    let digest = raw_token.strip_prefix('\\').unwrap_or(raw_token);
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("sha256sum 出力形式が不正です".to_string());
+    }
+    Ok(digest.to_ascii_lowercase())
+}
+
 fn compute_sha256(path: &Path) -> Result<String, String> {
     let path_str = path
         .to_str()
@@ -434,19 +531,7 @@ fn compute_sha256(path: &Path) -> Result<String, String> {
         return Err(format!("sha256sum 失敗 (status {})", output.status));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let digest = stdout
-        .split_whitespace()
-        .next()
-        .ok_or_else(|| "sha256sum 出力が空です".to_string())?;
-    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("sha256sum 出力形式が不正です".to_string());
-    }
-    let mut file = File::open(path).map_err(|err| format!("再読込失敗: {err}"))?;
-    let mut head = [0u8; 4];
-    let _ = file
-        .read(&mut head)
-        .map_err(|err| format!("読込失敗: {err}"))?;
-    Ok(digest.to_ascii_lowercase())
+    parse_sha256sum_output(&stdout)
 }
 
 #[cfg(test)]
@@ -482,6 +567,91 @@ mod tests {
         assert!(!is_allowed_download_url(
             "https://github.com/Seduce0068/gpui-file-explorer/releases/download/v0.2.0/../other"
         ));
+        assert!(!is_allowed_download_url(ALLOWED_DOWNLOAD_PREFIX));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-file-explorer/releases/download/v0.2.0/"
+        ));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-file-explorer/releases/download/v0.2.0/%2e%2e/other"
+        ));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-file-explorer/releases/download/v0.2.0/a%2Fb"
+        ));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-file-explorer/releases/download/v0.2.0/bin?token=1"
+        ));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-file-explorer/releases/download/v0.2.0/bin#frag"
+        ));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-file-explorer/releases/download/v0.2.0/bin[1-2]"
+        ));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-file-explorer/releases/download/v0.2.0/bin{a,b}"
+        ));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-file-explorer/releases/download/v0.2.0/bin name"
+        ));
+    }
+
+    #[test]
+    fn curl_args_disable_globbing_and_terminate_options_before_url() {
+        let url = "https://github.com/Seduce0068/gpui-file-explorer/releases/download/v0.2.0/bin";
+        let fetch = build_fetch_curl_args(url, MAX_META_BYTES);
+        assert!(fetch.iter().any(|arg| arg == "--globoff"));
+        assert_eq!(fetch[fetch.len() - 2], "--");
+        assert_eq!(fetch[fetch.len() - 1], url);
+
+        let dl = build_download_curl_args(url, "/tmp/out.tmp", MAX_BINARY_BYTES);
+        assert!(dl.iter().any(|arg| arg == "--globoff"));
+        assert_eq!(dl[dl.len() - 2], "--");
+        assert_eq!(dl[dl.len() - 1], url);
+    }
+
+    #[test]
+    fn truncate_stderr_strips_ansi_escape_and_control_characters() {
+        let raw = b"\x1b[31mcurl: (22) failed\x1b[0m\x07\x1b]0;evil-title\x07\r\nsecond line";
+        assert_eq!(truncate_stderr(raw), ": curl: (22) failed");
+        assert_eq!(truncate_stderr(b"\x1b[2J\x07\r"), "");
+    }
+
+    #[test]
+    fn parse_sha256sum_output_handles_escaped_prefix_and_rejects_invalid() {
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let upper = digest.to_ascii_uppercase();
+        assert_eq!(
+            parse_sha256sum_output(&format!("{upper}  /tmp/bin\n")).as_deref(),
+            Ok(digest)
+        );
+        assert_eq!(
+            parse_sha256sum_output(&format!("\\{upper}  /tmp/dir\\\\bin\n")).as_deref(),
+            Ok(digest)
+        );
+        assert!(parse_sha256sum_output("").is_err());
+        assert!(parse_sha256sum_output("not-a-digest  /tmp/bin\n").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_exclusive_temp_path_restricts_permissions_to_owner() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-updater-perm-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let path = create_exclusive_temp_path(&dir, ".update-test").unwrap();
+        let mode = fs::symlink_metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

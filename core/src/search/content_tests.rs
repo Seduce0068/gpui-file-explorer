@@ -580,3 +580,18 @@ fn mixed_lf_and_crlf_line_endings() {
     assert_eq!(found[0].match_line, Some(3));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn open_content_file_refuses_symlink_without_following() {
+    let dir = scratch("open-nofollow");
+    let real = dir.join("real.txt");
+    write(&real, b"TARGET\n");
+    let link = dir.join("link.txt");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    assert!(super::open_content_file(&real).is_ok());
+    assert!(super::open_content_file(&link).is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}

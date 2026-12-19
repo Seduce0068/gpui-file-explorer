@@ -163,6 +163,14 @@ pub fn search_by_name(
         if cancel.load(Ordering::SeqCst) || extra_match_found {
             break;
         }
+        if depth > 0 {
+            let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
+        }
         let Ok(reader) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -487,7 +495,18 @@ fn open_content_file(path: &Path) -> std::io::Result<std::fs::File> {
     if let Some(swap) = SWAP_OPEN_WITH.with(|cell| cell.borrow().clone()) {
         return std::fs::File::open(swap);
     }
-    std::fs::File::open(path)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::File::open(path)
+    }
 }
 
 /// Return the 1-based line number of the first line containing `needle`
@@ -548,7 +567,7 @@ fn first_matching_line_in_file_checked(
         // `File::metadata` is fstat on the *opened* descriptor, so this sees
         // the replacement even if the path was swapped after our check.
         let opened = file.metadata()?;
-        if opened.dev() != expected.dev || opened.ino() != expected.ino {
+        if !opened.is_file() || opened.dev() != expected.dev || opened.ino() != expected.ino {
             return Ok(None);
         }
     }
@@ -651,6 +670,14 @@ pub fn search_contents(
     while let Some((dir, depth)) = stack.pop() {
         if cancel.load(Ordering::SeqCst) || extra_match_found {
             break;
+        }
+        if depth > 0 {
+            let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
         }
         let Ok(reader) = std::fs::read_dir(&dir) else {
             continue;

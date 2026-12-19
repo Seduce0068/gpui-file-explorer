@@ -472,6 +472,12 @@ pub fn dir_stats(root: &Path, cancel: &CancelFlag) -> DirStats {
         if cancel.is_cancelled() {
             break;
         }
+        let Ok(dir_meta) = fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+            continue;
+        }
         let Ok(reader) = fs::read_dir(&dir) else {
             continue;
         };
@@ -484,15 +490,15 @@ pub fn dir_stats(root: &Path, cancel: &CancelFlag) -> DirStats {
                 continue;
             };
             if metadata.file_type().is_symlink() {
-                stats.files += 1;
+                stats.files = stats.files.saturating_add(1);
                 continue;
             }
             if metadata.is_dir() {
-                stats.dirs += 1;
+                stats.dirs = stats.dirs.saturating_add(1);
                 stack.push(path);
             } else if metadata.is_file() {
-                stats.files += 1;
-                stats.bytes += metadata.len();
+                stats.files = stats.files.saturating_add(1);
+                stats.bytes = stats.bytes.saturating_add(metadata.len());
             }
         }
     }

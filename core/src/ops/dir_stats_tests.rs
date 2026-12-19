@@ -66,6 +66,21 @@ fn symlinks_are_counted_but_not_followed() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn dir_stats_does_not_follow_root_directory_symlink() {
+    let dir = scratch("root-symlink");
+    let target = dir.join("target");
+    write(&target.join("nested/secret.txt"), 42);
+    let link = dir.join("root-link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let stats = dir_stats(&link, &CancelFlag::new());
+    assert_eq!(stats, super::DirStats::default());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn cancellation_returns_early() {
     let dir = scratch("cancel");

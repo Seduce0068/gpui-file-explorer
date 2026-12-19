@@ -1066,3 +1066,22 @@ fn default_app_icon_strips_extension_for_themes_and_rejects_traversal() {
     assert_eq!(resolver.icon_path_for_app_icon("メモ", 48), None);
     assert_eq!(resolver.icon_path_for_app_icon("メモ.png", 48), None);
 }
+
+#[test]
+fn env_theme_and_desktop_names_reject_path_traversal() {
+    for unsafe_theme in ["../escape", "/etc", "a/b", "a\\b", ".", "..", "bad\0name"] {
+        let themes = super::theme_names_for(Some("KDE"), Some(unsafe_theme));
+        assert!(
+            !themes.iter().any(|t| t == unsafe_theme),
+            "unsafe theme name {unsafe_theme:?} must not enter search ladder: {themes:?}"
+        );
+    }
+    assert_eq!(
+        super::theme_names_for(Some("KDE"), Some("Papirus-Dark"))[0],
+        "Papirus-Dark"
+    );
+
+    let desktops =
+        super::default_app::parse_xdg_desktops("KDE:../evil:/etc/shadow:GNOME:bad\\seg:..");
+    assert_eq!(desktops, vec!["kde", "gnome"]);
+}
