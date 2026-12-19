@@ -147,6 +147,12 @@ pub trait OpenRevealPrompt {
 /// 1 回の uri-list 読み取りで受け付けるファイル URI の上限。
 pub const MAX_CLIPBOARD_FILE_URIS: usize = 256;
 
+/// 1 行の `file://` URI に許可する最大バイト長（16 KiB）。
+///
+/// Linux の `PATH_MAX` (4096) を全バイト `%XX` エンコードしても収まる上限とし、
+/// 異常に長いクリップボード行による過大アロケーションを防ぐ。
+pub const MAX_CLIPBOARD_URI_BYTES: usize = 16 * 1024;
+
 /// `text/uri-list` の各行を検証し、絶対ファイルパスへデコードする。
 ///
 /// std のみの純粋関数。`file` scheme（大文字小文字不問、authority は空または
@@ -184,7 +190,7 @@ fn parse_file_uri(uri: &str) -> Option<PathBuf> {
 /// `file://` URI をデコードし、必要に応じて Windows ドライブ表現（RFC 8089）を正規化する。
 fn decode_file_uri_bytes(uri: &str, windows_drive_syntax: bool) -> Option<Vec<u8>> {
     let line = uri.trim();
-    if line.is_empty() || line.starts_with('#') {
+    if line.is_empty() || line.len() > MAX_CLIPBOARD_URI_BYTES || line.starts_with('#') {
         return None;
     }
     let rest = line
@@ -198,9 +204,9 @@ fn decode_file_uri_bytes(uri: &str, windows_drive_syntax: bool) -> Option<Vec<u8
     if raw_path.is_empty() {
         return None;
     }
-    // `split_once('/')` が落とした先頭の '/' を戻し、絶対パスだけを通す。
-    let encoded = format!("/{raw_path}");
-    let bytes = percent_decode(encoded.as_bytes())?;
+    // `split_once('/')` が落とした先頭の '/' を直接先頭に積んでデコードし、
+    // 中間 String アロケーションを避ける。
+    let bytes = percent_decode_path(raw_path.as_bytes())?;
     let bytes = normalize_decoded_uri_bytes(bytes, windows_drive_syntax);
     if bytes.is_empty() || bytes.iter().any(|&b| b == 0 || b == b'\r' || b == b'\n') {
         return None;
@@ -212,7 +218,7 @@ fn decode_file_uri_bytes(uri: &str, windows_drive_syntax: bool) -> Option<Vec<u8
 ///
 /// ドライブ相対パス（`/C:foo` のように `:` 直後に区切りがない形）は変換せず、
 /// 後段の `Path::is_absolute()` で拒否させる。Unix ではパスを変更しない。
-fn normalize_decoded_uri_bytes(bytes: Vec<u8>, windows_drive_syntax: bool) -> Vec<u8> {
+fn normalize_decoded_uri_bytes(mut bytes: Vec<u8>, windows_drive_syntax: bool) -> Vec<u8> {
     if windows_drive_syntax
         && bytes.len() >= 4
         && bytes[0] == b'/'
@@ -220,23 +226,23 @@ fn normalize_decoded_uri_bytes(bytes: Vec<u8>, windows_drive_syntax: bool) -> Ve
         && bytes[2] == b':'
         && matches!(bytes[3], b'/' | b'\\')
     {
-        bytes[1..].to_vec()
-    } else {
-        bytes
+        bytes.remove(0);
     }
+    bytes
 }
 
-/// パーセントエスケープをバイト列へデコードする（不正な列は拒否）。
-fn percent_decode(input: &[u8]) -> Option<Vec<u8>> {
-    let mut decoded = Vec::with_capacity(input.len());
+/// 先頭に `/` を補いつつパーセントエスケープをバイト列へデコードする（不正な列は拒否）。
+fn percent_decode_path(input: &[u8]) -> Option<Vec<u8>> {
+    let mut decoded = Vec::with_capacity(input.len().saturating_add(1));
+    decoded.push(b'/');
     let mut index = 0;
     while index < input.len() {
         match input[index] {
             b'%' => {
-                let high = *input.get(index + 1)?;
-                let low = *input.get(index + 2)?;
+                let high = *input.get(index.checked_add(1)?)?;
+                let low = *input.get(index.checked_add(2)?)?;
                 decoded.push((hex_value(high)? << 4) | hex_value(low)?);
-                index += 3;
+                index = index.checked_add(3)?;
             }
             b'\r' | b'\n' => return None,
             byte => {
@@ -481,5 +487,31 @@ mod tests {
         let parsed = parse_file_uri_list(&uris);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].as_os_str().as_bytes(), b"/tmp/\xFF.bin");
+    }
+
+    #[test]
+    fn parse_file_uri_list_rejects_oversized_uri_entries() {
+        let uri_root = if cfg!(windows) { "C:/tmp" } else { "tmp" };
+        let path_root = if cfg!(windows) { "C:/tmp" } else { "/tmp" };
+        let prefix = format!("file:///{uri_root}/");
+        let at_limit = format!(
+            "{prefix}{}",
+            "a".repeat(MAX_CLIPBOARD_URI_BYTES - prefix.len())
+        );
+        assert_eq!(at_limit.len(), MAX_CLIPBOARD_URI_BYTES);
+        let over_limit = format!("{at_limit}b");
+        assert_eq!(over_limit.len(), MAX_CLIPBOARD_URI_BYTES + 1);
+        let valid_after = format!("file:///{uri_root}/ok.txt");
+
+        let parsed = parse_file_uri_list(&[over_limit, at_limit, valid_after]);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed[0],
+            PathBuf::from(format!(
+                "{path_root}/{}",
+                "a".repeat(MAX_CLIPBOARD_URI_BYTES - prefix.len())
+            ))
+        );
+        assert_eq!(parsed[1], PathBuf::from(format!("{path_root}/ok.txt")));
     }
 }
