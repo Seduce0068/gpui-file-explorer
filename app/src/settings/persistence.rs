@@ -3,13 +3,14 @@
 
 use super::{
     canonical_chord_key, clamp_active_tab, dedupe_paths, dedupe_strings,
-    detect_unknown_nested_keys, detect_unknown_persisted_enum, retain_last_n, salvage_settings,
-    sane_keymap_entry, sane_path, sane_query, sane_terminal_command, schema_status, warn_over_cap,
-    ChangedOnDisk, DiskFingerprint, SalvageResult, SchemaStatus, Settings, SettingsSaveError,
-    ThemeChoice, ThemeMode, MAX_BOOKMARKS, MAX_BOOKMARK_LABELS, MAX_HISTORY_ENTRIES,
-    MAX_KEYMAP_OVERRIDES, MAX_RECENT_DIRS, MAX_RECENT_SEARCHES, MAX_SAVED_SEARCHES,
-    MAX_SETTINGS_BYTES, MAX_TABS, MAX_WINDOW_SESSIONS, SCHEMA_VERSION,
+    detect_unknown_nested_keys, detect_unknown_persisted_enum, salvage_settings, sane_keymap_entry,
+    sane_path, sane_query, sane_terminal_command, schema_status, warn_over_cap, ChangedOnDisk,
+    DiskFingerprint, SalvageResult, SchemaStatus, Settings, SettingsSaveError, ThemeChoice,
+    ThemeMode, MAX_BOOKMARKS, MAX_BOOKMARK_LABELS, MAX_HISTORY_ENTRIES, MAX_KEYMAP_OVERRIDES,
+    MAX_RECENT_DIRS, MAX_RECENT_SEARCHES, MAX_SAVED_SEARCHES, MAX_SETTINGS_BYTES, MAX_TABS,
+    MAX_WINDOW_SESSIONS, SCHEMA_VERSION,
 };
+use crate::history::retain_last_n;
 use crate::strings::STATUS_SETTINGS_RESET_PREFIX;
 use std::collections::HashSet;
 use std::io::Write;
