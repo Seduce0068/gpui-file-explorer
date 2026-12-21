@@ -441,17 +441,17 @@ impl Explorer {
         mode: NavMode,
         cx: &mut Context<Self>,
     ) {
+        if path != self.cwd && !path.is_dir() {
+            self.set_load_error(format!("{STATUS_NOT_DIRECTORY}: {}", display_path(&path)));
+            cx.notify();
+            return;
+        }
         self.clear_search();
         self.view = ViewSource::Directory;
         if path == self.cwd {
             // Re-loading the same directory must not touch history.
             self.history.apply(self.cwd.clone(), path, NavMode::Replace);
             self.reload(cx);
-            return;
-        }
-        if !path.is_dir() {
-            self.set_load_error(format!("{STATUS_NOT_DIRECTORY}: {}", display_path(&path)));
-            cx.notify();
             return;
         }
         self.history.apply(self.cwd.clone(), path.clone(), mode);

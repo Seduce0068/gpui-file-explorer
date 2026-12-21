@@ -111,14 +111,11 @@ pub(crate) fn restore_trash_ids(entries: &[(PathBuf, OsString)]) -> RestoreByIdO
     // branches share the same id-level occupancy facts and pure outcome fold.
     let items = match trash_view::list() {
         Ok(items) => items,
-        Err(_) => {
+        Err(error) => {
             // Without a listing no id can be confirmed. Keep the whole entry
-            // in undo for a later retry instead of claiming a partial success.
-            return RestoreByIdOutcome {
-                restored_ids: Vec::new(),
-                missing_ids: entries.iter().map(|(_, id)| id.clone()).collect(),
-                failed: Vec::new(),
-            };
+            // in undo for a later retry and report the listing failure with
+            // its reason instead of misclassifying the ids as missing.
+            return restore_listing_error_outcome(entries, &error);
         }
     };
     let core_items = core_trash_items(&items);
@@ -210,6 +207,23 @@ pub(crate) fn restore_trash_ids(entries: &[(PathBuf, OsString)]) -> RestoreByIdO
     restore_outcome_with_occupied_paths(partition_restore_outcome(&missing, &attempts), &occupied)
 }
 
+/// Classify every requested id as failed with the trash-listing error detail,
+/// preserving the undo entry for retry without claiming it vanished.
+pub(crate) fn restore_listing_error_outcome(
+    entries: &[(PathBuf, OsString)],
+    error: &str,
+) -> RestoreByIdOutcome {
+    let reason = format!("ゴミ箱一覧の取得に失敗しました: {error}");
+    RestoreByIdOutcome {
+        restored_ids: Vec::new(),
+        missing_ids: Vec::new(),
+        failed: entries
+            .iter()
+            .map(|(_, id)| (id.clone(), reason.clone()))
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +294,30 @@ mod tests {
         // Re-applying the same facts must not duplicate the failure entry.
         let again = restore_outcome_with_occupied_paths(outcome.clone(), &occupied);
         assert_eq!(again, outcome);
+    }
+
+    #[test]
+    fn listing_error_reports_failed_ids_with_detail_not_missing() {
+        let entries = vec![
+            (PathBuf::from("/tmp/a.txt"), OsString::from("id-a")),
+            (PathBuf::from("/tmp/b.txt"), OsString::from("id-b")),
+        ];
+        let outcome = restore_listing_error_outcome(&entries, "permission denied");
+        assert!(outcome.restored_ids.is_empty());
+        assert!(
+            outcome.missing_ids.is_empty(),
+            "listing failure must not claim items vanished"
+        );
+        assert_eq!(outcome.failed.len(), 2);
+        assert_eq!(outcome.failed[0].0, OsString::from("id-a"));
+        assert_eq!(outcome.failed[1].0, OsString::from("id-b"));
+        for (_, reason) in &outcome.failed {
+            assert!(reason.contains("ゴミ箱一覧の取得に失敗しました"));
+            assert!(reason.contains("permission denied"));
+        }
+        assert_eq!(
+            outcome.remaining_ids(),
+            vec![OsString::from("id-a"), OsString::from("id-b")]
+        );
     }
 }

@@ -1170,7 +1170,7 @@ function wireDetailsCopyButton(btn, label, getEntry, pickText, statusEl, notifyS
   });
 }
 
-function showEntryMeta(entry) {
+function showEntryMeta(entry, { suppressClick = true } = {}) {
   if (!entry) return;
   state.detailsEntry = entry;
   const kind = entry.isDir ? 'フォルダ' : 'ファイル';
@@ -1189,8 +1189,10 @@ function showEntryMeta(entry) {
     resetDetailsCopyStatus(els.detailsCopyStatus);
     openNativeDialog(els.detailsDialog);
   }
-  // 長押し / 右クリック後の click が選択として誤処理されないようにする。
-  state.suppressClickUntil = performance.now() + CLICK_SUPPRESS_MS;
+  if (suppressClick) {
+    // 長押し / 右クリック後の click が選択として誤処理されないようにする。
+    state.suppressClickUntil = performance.now() + CLICK_SUPPRESS_MS;
+  }
 }
 
 // BM03: 選択操作行の「詳細」ボタンを配線する。長押しは選択モード突入へ変更され、
@@ -1201,7 +1203,7 @@ function wireSelectDetailsButton(button) {
   button.addEventListener('click', () => {
     showEntryMeta(detailTargetEntry(
       state.renderedEntries, state.selectedPaths, state.focusIndex, state.anchorPath,
-    ));
+    ), { suppressClick: false });
   });
 }
 
@@ -1433,7 +1435,7 @@ function onListKeyDown(event) {
       // 未選択行へフォーカスが動いても anchorPath（最後に触れた行）を優先する。
       showEntryMeta(detailTargetEntry(
         state.renderedEntries, state.selectedPaths, state.focusIndex, state.anchorPath,
-      ));
+      ), { suppressClick: false });
       return;
     }
     case 'enter': {

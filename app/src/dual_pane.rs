@@ -101,7 +101,30 @@ impl DualPaneState {
 
 /// Returns true when a cross-pane move targets the same directory (no-op).
 pub(crate) fn is_same_dir_cross_pane_move(cut: bool, source_dir: &Path, target_dir: &Path) -> bool {
-    cut && source_dir == target_dir
+    if !cut {
+        return false;
+    }
+    match (
+        std::fs::canonicalize(source_dir),
+        std::fs::canonicalize(target_dir),
+    ) {
+        (Ok(source), Ok(target)) => source == target,
+        _ => source_dir == target_dir,
+    }
+}
+
+/// Seed the secondary pane from the active listing only in directory view;
+/// Search results and trash rows must not briefly appear as directory rows.
+pub(crate) fn dual_pane_seed_entries(
+    directory_view: bool,
+    all_entries: Vec<Entry>,
+    entries: Vec<Entry>,
+) -> (Vec<Entry>, Vec<Entry>) {
+    if directory_view {
+        (all_entries, entries)
+    } else {
+        (Vec::new(), Vec::new())
+    }
 }
 
 /// Reconcile a secondary pane's `selection`, `selected` cursor index, and
@@ -176,11 +199,12 @@ impl Explorer {
             return;
         }
         let seed_dir = self.cwd.clone();
-        self.dual_pane = Some(DualPaneState::new(
-            seed_dir,
+        let (seed_all, seed_entries) = dual_pane_seed_entries(
+            self.view == ViewSource::Directory,
             self.all_entries.clone(),
             self.entries.clone(),
-        ));
+        );
+        self.dual_pane = Some(DualPaneState::new(seed_dir, seed_all, seed_entries));
         self.status = "2ペインモードに切り替えました（Tab で左右切替）".to_string();
         self.reload_secondary_pane(cx);
         cx.notify();
@@ -771,6 +795,58 @@ mod tests {
         assert!(!is_same_dir_cross_pane_move(false, a, a));
         assert!(!is_same_dir_cross_pane_move(true, a, b));
         assert!(!is_same_dir_cross_pane_move(false, a, b));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_dir_cross_pane_move_resolves_aliases_and_falls_back_lexically() {
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-dual-same-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let real = dir.join("real");
+        let alias = dir.join("alias");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+
+        assert!(is_same_dir_cross_pane_move(true, &real, &alias));
+        assert!(!is_same_dir_cross_pane_move(false, &real, &alias));
+
+        // Both canonicalize calls fail for vanished paths: use lexical comparison.
+        let missing_a = dir.join("missing-a");
+        let missing_b = dir.join("missing-b");
+        assert!(is_same_dir_cross_pane_move(true, &missing_a, &missing_a));
+        assert!(!is_same_dir_cross_pane_move(true, &missing_a, &missing_b));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dual_pane_seed_entries_drops_non_directory_rows() {
+        let entry = test_file_entry("/tmp/result.txt", 10);
+        let (all, visible) = dual_pane_seed_entries(true, vec![entry.clone()], vec![entry.clone()]);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].path, entry.path);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].path, entry.path);
+
+        let (all, visible) = dual_pane_seed_entries(false, vec![entry.clone()], vec![entry]);
+        assert!(all.is_empty());
+        assert!(visible.is_empty());
+
+        let source = include_str!("dual_pane.rs");
+        let toggle = &source[source
+            .find("pub(super) fn toggle_dual_pane(")
+            .expect("missing toggle_dual_pane")..];
+        assert!(
+            toggle.contains("dual_pane_seed_entries(")
+                && toggle.contains("self.view == ViewSource::Directory"),
+            "toggle_dual_pane must gate the seed on directory view"
+        );
     }
 
     #[test]

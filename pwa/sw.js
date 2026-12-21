@@ -254,17 +254,35 @@ self.addEventListener('fetch', (event) => {
       // 静的アセットは cache-first（precache 済みならオフラインでも返す）。
       const { response: cached, staleCache } = await cachedAsset(request);
       if (cached && isFresh(cached)) return cached;
-      if (staleCache) await staleCache.delete(request); // 期限切れ runtime のみ破棄
 
-      const response = await fetch(request);
-      if (response && response.ok && isCacheable(url)) {
-        try {
-          await putRuntime(request, response);
-        } catch (error) {
-          console.warn('runtime cache write failed (best-effort)', error);
+      // 期限切れ runtime エントリは fetch 前に消さない。オフライン時に
+      // stale response をフォールバックとして返せるようにする。
+      try {
+        const response = await fetch(request);
+        if (response && response.ok && isCacheable(url)) {
+          try {
+            await putRuntime(request, response);
+          } catch (error) {
+            console.warn('runtime cache write failed (best-effort)', error);
+          }
+        } else if (staleCache) {
+          // putRuntime が同じキーを上書きしない経路だけ、fetch 成功後に
+          // 期限切れ runtime エントリを片付ける。
+          try {
+            await staleCache.delete(request);
+          } catch (error) {
+            console.warn('stale runtime asset removal failed (best-effort)', error);
+          }
         }
+        return response;
+      } catch (error) {
+        if (cached) return cached;
+        return new Response('オフラインのため取得できません', {
+          status: 503,
+          statusText: 'Service Unavailable',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        });
       }
-      return response;
     })()
   );
 });

@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use notify_debouncer_full::notify::event::{EventKind, ModifyKind, RenameMode};
 use notify_debouncer_full::notify::{
-    Config, Error, EventHandler, RecommendedWatcher, RecursiveMode, Result as NotifyResult,
-    Watcher, WatcherKind,
+    Config, Error, ErrorKind as NotifyErrorKind, EventHandler, RecommendedWatcher, RecursiveMode,
+    Result as NotifyResult, Watcher, WatcherKind,
 };
 use notify_debouncer_full::{new_debouncer_opt, DebounceEventResult, Debouncer, RecommendedCache};
 use tracing::error;
@@ -116,6 +116,27 @@ pub fn normalize_events(result: &DebounceEventResult) -> Vec<FsEvent> {
 /// Debounce window for change events.
 pub const DEBOUNCE: Duration = Duration::from_millis(400);
 
+/// Maximum retry attempts for a failed `unwatch` before dropping it.
+pub(crate) const MAX_UNWATCH_RETRIES: u8 = 3;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingUnwatch {
+    path: PathBuf,
+    attempts: u8,
+}
+
+fn is_permanent_unwatch_error(error: &Error) -> bool {
+    match &error.kind {
+        NotifyErrorKind::PathNotFound | NotifyErrorKind::WatchNotFound => true,
+        NotifyErrorKind::Io(io) => io.kind() == std::io::ErrorKind::NotFound,
+        _ => false,
+    }
+}
+
+fn should_retain_pending_unwatch(error: &Error, attempts: u8) -> bool {
+    !is_permanent_unwatch_error(error) && attempts < MAX_UNWATCH_RETRIES
+}
+
 /// Fail-soft adapter around the platform watcher.
 ///
 /// `new_debouncer_opt` spawns its worker thread *before* calling `T::new(...)?`.
@@ -194,7 +215,7 @@ pub struct DirWatcher {
     /// Paths whose `unwatch` failed during the previous replacement. Without
     /// retaining them, the OS-level watch stays alive and keeps firing events
     /// while the manager has already forgotten the path (AU18).
-    pending_unwatch: Vec<PathBuf>,
+    pending_unwatch: Vec<PendingUnwatch>,
     last_error: Option<String>,
 }
 
@@ -299,22 +320,28 @@ impl DirWatcher {
         // Failed unwatches must be retried on the next replacement: dropping
         // them here leaves a live OS watch the manager no longer knows about,
         // whose events can trigger spurious reloads (AU18). `pending_unwatch`
-        // keeps those paths; the boolean marks an already-reported retry so a
-        // permanently stale path does not produce an ever-growing error.
-        let mut to_unwatch: Vec<(PathBuf, bool)> = Vec::new();
+        // keeps transient failures with an attempt count, while permanent
+        // not-found errors and the retry cap stop unbounded churn.
+        let mut to_unwatch: Vec<(PathBuf, Option<u8>)> = Vec::new();
         for path in std::mem::take(&mut self.watched) {
-            to_unwatch.push((path, false));
+            to_unwatch.push((path, None));
         }
-        for path in std::mem::take(&mut self.pending_unwatch) {
-            if !to_unwatch.iter().any(|(other, _)| other == &path) {
-                to_unwatch.push((path, true));
+        for pending in std::mem::take(&mut self.pending_unwatch) {
+            if !to_unwatch.iter().any(|(other, _)| other == &pending.path) {
+                to_unwatch.push((pending.path, Some(pending.attempts)));
             }
         }
         let mut pending = Vec::new();
-        for (old, retry) in to_unwatch {
+        for (old, prior_attempts) in to_unwatch {
             if let Err(err) = debouncer.unwatch(&old) {
-                pending.push(old.clone());
-                if !retry {
+                let attempts = prior_attempts.unwrap_or(0).saturating_add(1);
+                if should_retain_pending_unwatch(&err, attempts) {
+                    pending.push(PendingUnwatch {
+                        path: old.clone(),
+                        attempts,
+                    });
+                }
+                if prior_attempts.is_none() {
                     // A stale watch may still fire; report it instead of
                     // silently dropping the failure (cross-review Low finding).
                     errors.push(format!("{} の監視解除に失敗: {err}", old.display()));
@@ -326,7 +353,7 @@ impl DirWatcher {
                 Ok(()) => {
                     // Re-watching a pending path means its watch is healthy
                     // again and tracked in `watched`; no retry is needed.
-                    pending.retain(|path| path != dir);
+                    pending.retain(|entry| entry.path.as_path() != dir.as_path());
                     self.watched.push(dir.clone());
                 }
                 Err(err) => errors.push(format!("{}: {err}", dir.display())),

@@ -247,6 +247,46 @@ pub fn validate_file_name(name: &str) -> Result<(), OpError> {
     Ok(())
 }
 
+/// Validate a single file name supplied as an OS string, preserving raw
+/// non-UTF-8 bytes on Unix instead of collapsing them through lossy text.
+pub fn validate_file_name_os(name: &std::ffi::OsStr) -> Result<(), OpError> {
+    if let Some(text) = name.to_str() {
+        return validate_file_name(text);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = name.as_bytes();
+        if bytes.is_empty() {
+            return Err(OpError::InvalidTarget(
+                crate::strings::STATUS_RENAME_INVALID_EMPTY.to_string(),
+            ));
+        }
+        if bytes == b"." || bytes == b".." {
+            return Err(OpError::InvalidTarget(
+                crate::strings::STATUS_RENAME_INVALID_DOT.to_string(),
+            ));
+        }
+        if bytes.contains(&b'/') {
+            return Err(OpError::InvalidTarget(
+                crate::strings::STATUS_RENAME_INVALID_SEPARATOR.to_string(),
+            ));
+        }
+        if bytes.contains(&0) {
+            return Err(OpError::InvalidTarget(
+                crate::strings::STATUS_RENAME_INVALID_NUL.to_string(),
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        Err(OpError::InvalidTarget(
+            crate::strings::STATUS_RENAME_INVALID_CHAR.to_string(),
+        ))
+    }
+}
+
 /// Windows-specific filename restrictions (kept unconditional so Unix CI also
 /// exercises the rules via unit tests).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -544,7 +584,7 @@ use copy::{
     copy_file_atomic, fnv1a_update, next_partial_nonce, partial_temp_name, reserve_partial,
     FNV1A_OFFSET,
 };
-pub use move_rename::{batch_rename, move_entry, rename_entry};
+pub use move_rename::{batch_rename, move_entry, rename_entry, rename_entry_os};
 #[cfg(test)]
 use move_rename::{reserve_rename_temp, Reservation};
 

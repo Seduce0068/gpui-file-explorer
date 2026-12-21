@@ -290,6 +290,104 @@ fn redo_rename_preflight_refuses_missing_and_occupied_targets() {
 }
 
 #[test]
+fn trash_confirm_prompt_handles_paths_without_file_name() {
+    use crate::undo_controller::trash_confirm_prompt;
+
+    let (message, detail) = trash_confirm_prompt(&[PathBuf::from("/")]);
+    assert_eq!(message, "「/」をゴミ箱へ移動しますか？");
+    assert!(detail.contains("ゴミ箱"));
+
+    let (message, detail) =
+        trash_confirm_prompt(&[PathBuf::from("/"), PathBuf::from("/tmp/a.txt")]);
+    assert_eq!(message, "2 件をゴミ箱へ移動しますか？");
+    assert!(detail.contains("a.txt"));
+
+    let (_, detail) = trash_confirm_prompt(&[PathBuf::from("/"), PathBuf::from("/")]);
+    assert!(detail.contains("/"));
+
+    let (message, _) = trash_confirm_prompt(&[PathBuf::from("/tmp/foo.txt")]);
+    assert_eq!(message, "「foo.txt」をゴミ箱へ移動しますか？");
+}
+
+#[cfg(unix)]
+#[test]
+fn rename_undo_and_redo_preserve_non_utf8_file_names() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    use gfe_core::ops::rename_entry_os;
+
+    let dir = std::env::temp_dir().join(format!(
+        "gpui-fe-undo-non-utf8-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let old_name = OsString::from_vec(b"old-\xff.txt".to_vec());
+    let new_name = OsString::from_vec(b"new-\xfe.txt".to_vec());
+    let old = dir.join(&old_name);
+    std::fs::write(&old, b"payload").unwrap();
+
+    let renamed = rename_entry_os(&old, &new_name).unwrap();
+    assert_eq!(renamed.file_name().unwrap().as_bytes(), new_name.as_bytes());
+    let restored = rename_entry_os(&renamed, &old_name).unwrap();
+    assert_eq!(
+        restored.file_name().unwrap().as_bytes(),
+        old_name.as_bytes()
+    );
+    assert_eq!(std::fs::read(&restored).unwrap(), b"payload");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let source = include_str!("../undo_controller.rs");
+    let undo_start = source
+        .find("UndoAction::Rename { from, to } => {")
+        .expect("missing undo rename branch");
+    let undo_end = source[undo_start..]
+        .find("UndoAction::Trash { items } => {")
+        .expect("missing undo trash branch");
+    let undo_region = &source[undo_start..undo_start + undo_end];
+    assert!(undo_region.contains("to_os_string()"));
+    assert!(undo_region.contains("rename_entry_os("));
+    assert!(!undo_region.contains("to_string_lossy"));
+
+    let redo_start = source[undo_start + undo_end..]
+        .find("UndoAction::Rename { from, to } => {")
+        .map(|offset| undo_start + undo_end + offset)
+        .expect("missing redo rename branch");
+    let redo_end = source[redo_start..]
+        .find("UndoAction::Trash { items } => {")
+        .expect("missing redo trash branch");
+    let redo_region = &source[redo_start..redo_start + redo_end];
+    assert!(redo_region.contains("to_os_string()"));
+    assert!(redo_region.contains("rename_entry_os("));
+    assert!(!redo_region.contains("to_string_lossy"));
+}
+
+#[test]
+fn failed_navigation_does_not_clear_search_or_switch_view_first() {
+    let tabs_nav = include_str!("../tabs_nav.rs");
+    let navigate = source_region(
+        tabs_nav,
+        "    pub(super) fn navigate_with_mode(",
+        "    pub(super) fn go_back(",
+    );
+    let dir_check = navigate.find("!path.is_dir()").expect("missing dir check");
+    let clear_search = navigate
+        .find("self.clear_search();")
+        .expect("missing clear_search");
+    let switch_view = navigate
+        .find("self.view = ViewSource::Directory;")
+        .expect("missing view switch");
+    assert!(
+        dir_check < clear_search && clear_search < switch_view,
+        "failed navigation must validate path.is_dir() before clearing search/switching view"
+    );
+}
+
+#[test]
 fn undo_action_detail_covers_all_four_branches() {
     // U09: Rename（file_name あり／なし）と Trash（単件／複数件）を網羅する。
     let rename = UndoAction::Rename {

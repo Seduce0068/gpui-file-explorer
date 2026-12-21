@@ -157,7 +157,7 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<ImageDimensions> {
         return None;
     }
     let mut at = 2usize;
-    for _ in 0..64 {
+    for _ in 0..256 {
         while bytes.get(at) == Some(&0xff) {
             at += 1;
         }
