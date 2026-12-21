@@ -144,7 +144,11 @@ fn dialog_and_bar_hints_are_wired_as_constants_in_main_rs() {
     // の両方を source-guard で固定する。
     let main_source = include_str!("../main.rs");
     let dialogs_source = include_str!("../dialogs.rs");
-    let bars_source = include_str!("../bars.rs");
+    let bars_source = concat!(
+        include_str!("../bars.rs"),
+        "\n",
+        include_str!("../bars/menu.rs")
+    );
     for (reference, constant, literal, owner_name, owner_source) in [
         (
             "crate::strings::HISTORY_DIALOG_FOOTER_HINT",
