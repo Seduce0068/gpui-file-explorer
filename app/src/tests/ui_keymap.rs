@@ -950,7 +950,11 @@ fn sidebar_and_breadcrumb_wire_middle_click_new_tab_and_active_accent() {
     assert!(mid_helper.contains("MouseButton::Middle"));
     assert!(mid_helper.contains("this.new_tab_at(target.clone(), cx)"));
 
-    let bars_src = include_str!("../bars.rs");
+    let bars_src = concat!(
+        include_str!("../bars.rs"),
+        "\n",
+        include_str!("../bars/menu.rs")
+    );
     let breadcrumb_region = source_region(
         bars_src,
         "        let mut breadcrumb = div()",
@@ -1024,7 +1028,11 @@ fn list_grid_focus_zero_shift_dir_new_tab_menu_and_hidden_counter() {
         );
     }
 
-    let bars = include_str!("../bars.rs");
+    let bars = concat!(
+        include_str!("../bars.rs"),
+        "\n",
+        include_str!("../bars/menu.rs")
+    );
     let status_bar = without_comments(source_region(
         bars,
         "    pub(super) fn status_bar(",
@@ -1070,7 +1078,11 @@ fn list_grid_focus_zero_shift_dir_new_tab_menu_and_hidden_counter() {
 
 #[test]
 fn search_pills_active_tab_and_undo_counter_polish() {
-    let bars = include_str!("../bars.rs");
+    let bars = concat!(
+        include_str!("../bars.rs"),
+        "\n",
+        include_str!("../bars/menu.rs")
+    );
     let search_bar = without_comments(source_region(
         bars,
         "    pub(super) fn search_bar(",
@@ -1120,7 +1132,11 @@ fn search_pills_active_tab_and_undo_counter_polish() {
 
 #[test]
 fn toolbar_wires_grouping_copy_path_quick_preview_terminal_and_active_toggle() {
-    let bars = include_str!("../bars.rs");
+    let bars = concat!(
+        include_str!("../bars.rs"),
+        "\n",
+        include_str!("../bars/menu.rs")
+    );
     let toolbar = without_comments(source_region(
         bars,
         "    pub(super) fn toolbar(",
@@ -1150,7 +1166,11 @@ fn toolbar_wires_grouping_copy_path_quick_preview_terminal_and_active_toggle() {
 
 #[test]
 fn status_bar_wires_multi_selection_summary_outside_trash() {
-    let bars = include_str!("../bars.rs");
+    let bars = concat!(
+        include_str!("../bars.rs"),
+        "\n",
+        include_str!("../bars/menu.rs")
+    );
     let status_bar = without_comments(source_region(
         bars,
         "    pub(super) fn status_bar(",
@@ -1195,7 +1215,11 @@ fn sidebar_context_menu_menubar_tab_order_and_settings_tabs_are_wired() {
         "top chrome order must be menu_bar -> tab_bar -> toolbar (tabs above path)"
     );
 
-    let bars = super::without_comments(include_str!("../bars.rs"));
+    let bars = super::without_comments(concat!(
+        include_str!("../bars.rs"),
+        "\n",
+        include_str!("../bars/menu.rs")
+    ));
     for label in [
         r#""ファイル""#,
         r#""編集""#,
@@ -1219,7 +1243,11 @@ fn sidebar_context_menu_menubar_tab_order_and_settings_tabs_are_wired() {
 
 #[test]
 fn dual_pane_wiring_covers_toolbar_menubar_tab_switch_and_transfer_reload() {
-    let bars = include_str!("../bars.rs");
+    let bars = concat!(
+        include_str!("../bars.rs"),
+        "\n",
+        include_str!("../bars/menu.rs")
+    );
     assert!(
         bars.contains("\"toggle-dual-pane\""),
         "toolbar must expose the dual-pane toggle button"
