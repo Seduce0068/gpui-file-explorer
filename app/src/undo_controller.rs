@@ -30,6 +30,46 @@ use crate::trash_view;
 use crate::undo::UndoAction;
 use crate::{Explorer, ViewSource, SELF_OP_SUPPRESS};
 
+/// Build the trash confirmation prompt, falling back to the displayed path when
+/// an entry has no `file_name()` component instead of indexing an empty list.
+pub(crate) fn trash_confirm_prompt(paths: &[PathBuf]) -> (String, String) {
+    let count = paths.len();
+    let names: Vec<String> = paths
+        .iter()
+        .filter_map(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .collect();
+    if count == 1 {
+        let name = names.first().cloned().unwrap_or_else(|| {
+            paths
+                .first()
+                .map(|path| display_path(path))
+                .unwrap_or_default()
+        });
+        (
+            format!("「{name}」をゴミ箱へ移動しますか？"),
+            "システムのゴミ箱へ移動します（あとで元に戻せます）。".to_string(),
+        )
+    } else {
+        let preview = if names.is_empty() {
+            paths
+                .iter()
+                .take(3)
+                .map(|path| display_path(path))
+                .collect::<Vec<_>>()
+                .join("、")
+        } else {
+            names.iter().take(3).cloned().collect::<Vec<_>>().join("、")
+        };
+        (
+            format!("{count} 件をゴミ箱へ移動しますか？"),
+            format!("{preview} ほか。システムのゴミ箱へ移動します（あとで元に戻せます）。"),
+        )
+    }
+}
+
 impl Explorer {
     // ------------------------------------------------------------------ undo
 
@@ -138,10 +178,12 @@ impl Explorer {
             UndoAction::Rename { from, to } => {
                 let target = from.clone();
                 let current = to.clone();
-                let name = from
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let Some(name) = from.file_name().map(|name| name.to_os_string()) else {
+                    self.status = format!("{STATUS_UNDO_FAILED}: {}", display_path(&from));
+                    self.undo.push_undo(retry.clone());
+                    cx.notify();
+                    return;
+                };
                 if !path_present(&current) {
                     self.status = undo_missing_status(&current);
                     // Keep the action so a later retry or other undo is possible.
@@ -167,7 +209,7 @@ impl Explorer {
                     if cancel.is_cancelled() {
                         None
                     } else {
-                        Some(ops::rename_entry(&rename_source, &name))
+                        Some(ops::rename_entry_os(&rename_source, &name))
                     }
                 });
                 // BF05: keep the old path for the Search-snapshot patch below.
@@ -308,10 +350,12 @@ impl Explorer {
             UndoAction::Rename { from, to } => {
                 // Redo performs the rename again: from -> to.
                 let current = from.clone();
-                let name = to
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let Some(name) = to.file_name().map(|name| name.to_os_string()) else {
+                    self.status = format!("{STATUS_REDO_FAILED}: {}", display_path(&to));
+                    self.undo.push_redo(retry);
+                    cx.notify();
+                    return;
+                };
                 let action_for_undo = UndoAction::Rename {
                     from: from.clone(),
                     to: to.clone(),
@@ -346,7 +390,7 @@ impl Explorer {
                     if cancel.is_cancelled() {
                         None
                     } else {
-                        Some(ops::rename_entry(&current, &name))
+                        Some(ops::rename_entry_os(&current, &name))
                     }
                 });
                 let task = cx.spawn(async move |this, cx| {
@@ -607,26 +651,7 @@ impl Explorer {
             self.reload(cx);
             return;
         }
-        let count = existing.len();
-        let names: Vec<String> = existing
-            .iter()
-            .filter_map(|path| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            })
-            .collect();
-        let (message, detail) = if count == 1 {
-            (
-                format!("「{}」をゴミ箱へ移動しますか？", names[0]),
-                "システムのゴミ箱へ移動します（あとで元に戻せます）。".to_string(),
-            )
-        } else {
-            let preview = names.iter().take(3).cloned().collect::<Vec<_>>().join("、");
-            (
-                format!("{count} 件をゴミ箱へ移動しますか？"),
-                format!("{preview} ほか。システムのゴミ箱へ移動します（あとで元に戻せます）。"),
-            )
-        };
+        let (message, detail) = trash_confirm_prompt(&existing);
         let receiver = window.prompt(
             PromptLevel::Warning,
             &message,

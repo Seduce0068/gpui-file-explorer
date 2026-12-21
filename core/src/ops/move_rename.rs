@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Exclusive-reservation move, rename, and batch-rename operations.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -10,8 +11,8 @@ use super::copy::{
 };
 use super::{
     ensure_not_into_itself, io_error, remove_entry_safe, require_directory, require_entry,
-    resolve_destination, total_bytes_of, validate_file_name, with_cleanup_failure, CancelFlag,
-    ConflictPolicy, OpError, OpStats,
+    resolve_destination, total_bytes_of, validate_file_name, validate_file_name_os,
+    with_cleanup_failure, CancelFlag, ConflictPolicy, OpError, OpStats,
 };
 
 /// An exclusive reservation of a destination path, created before `fs::rename`
@@ -295,6 +296,17 @@ pub fn move_entry(
 /// work on case-insensitive filesystems too.
 pub fn rename_entry(src: &Path, new_name: &str) -> Result<PathBuf, OpError> {
     validate_file_name(new_name)?;
+    rename_entry_validated(src, OsStr::new(new_name))
+}
+
+/// Rename using an arbitrary OS filename so non-UTF-8 names (for example in
+/// undo/redo) survive byte-for-byte without lossy conversion.
+pub fn rename_entry_os(src: &Path, new_name: &OsStr) -> Result<PathBuf, OpError> {
+    validate_file_name_os(new_name)?;
+    rename_entry_validated(src, new_name)
+}
+
+fn rename_entry_validated(src: &Path, new_name: &OsStr) -> Result<PathBuf, OpError> {
     // `src.exists()` would hide EACCES behind a `false`; `require_entry`
     // preserves the OS error category while still accepting dangling symlinks.
     require_entry(src)?;
@@ -320,7 +332,10 @@ pub fn rename_entry(src: &Path, new_name: &str) -> Result<PathBuf, OpError> {
         let case_only_name = src
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|src_name| src_name.to_lowercase() == new_name.to_lowercase());
+            .zip(new_name.to_str())
+            .is_some_and(|(src_name, target_name)| {
+                src_name.to_lowercase() == target_name.to_lowercase()
+            });
         #[cfg(unix)]
         let same_file = case_only_name && {
             use std::os::unix::fs::MetadataExt;

@@ -883,6 +883,26 @@ fn rename_entry_refuses_overwrite() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn rename_entry_os_preserves_non_utf8_names() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let dir = scratch("rename-non-utf8");
+    let src_name = OsString::from_vec(b"old-\xff.txt".to_vec());
+    let dst_name = OsString::from_vec(b"new-\xfe.txt".to_vec());
+    let src = dir.join(&src_name);
+    write(&src, b"data");
+
+    let renamed = rename_entry_os(&src, &dst_name).unwrap();
+    assert_eq!(renamed, dir.join(&dst_name));
+    assert_eq!(renamed.file_name().unwrap().as_bytes(), dst_name.as_bytes());
+    assert_eq!(fs::read(&renamed).unwrap(), b"data");
+    assert!(!src.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn reservation_cleanup_only_removes_what_it_owns() {
     let dir = scratch("reservation-owned");

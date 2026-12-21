@@ -341,6 +341,9 @@ pub fn install_update(version: &str, asset_url: &str, expected_sha256: &str) -> 
         let _ = fs::remove_file(&temp_path);
         return UpdateStatus::Error(format!("バイナリ置換失敗: {err}"));
     }
+    // Best-effort durability: the binary is already replaced, so a parent
+    // directory sync failure must not turn a completed update into an error.
+    let _ = sync_parent_dir(install_dir);
 
     UpdateStatus::Installed {
         version: version.to_string(),
@@ -369,6 +372,18 @@ fn create_exclusive_temp_path(dir: &Path, prefix: &str) -> Result<PathBuf, Strin
         }
     }
     Err("一時ファイルの作成に失敗しました".to_string())
+}
+
+fn sync_parent_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
 }
 
 fn strip_ansi_and_control(raw: &str) -> String {
@@ -666,5 +681,44 @@ mod tests {
             Some(digest)
         );
         assert_eq!(parse_sha256_for_asset(&sums, "missing"), None);
+    }
+
+    #[test]
+    fn install_syncs_parent_dir_best_effort_after_rename() {
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-updater-sync-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(sync_parent_dir(&dir).is_ok());
+        #[cfg(unix)]
+        assert!(sync_parent_dir(&dir.join("missing")).is_err());
+        let _ = fs::remove_dir_all(&dir);
+
+        let source = include_str!("updater.rs");
+        let rename_at = source
+            .find("fs::rename(&temp_path, &exe_path)")
+            .expect("missing binary rename in updater.rs");
+        let sync_at = source
+            .find("sync_parent_dir(install_dir)")
+            .expect("missing parent dir sync in updater.rs");
+        assert!(
+            rename_at < sync_at,
+            "parent dir sync must follow the rename"
+        );
+        let line_start = source[..sync_at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let line_end = source[sync_at..]
+            .find('\n')
+            .map(|i| sync_at + i)
+            .unwrap_or(source.len());
+        assert!(
+            source[line_start..line_end].contains("let _ ="),
+            "parent dir sync failure must be ignored (best-effort)"
+        );
     }
 }

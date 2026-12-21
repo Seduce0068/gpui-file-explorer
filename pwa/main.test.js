@@ -1072,8 +1072,11 @@ test('BM03: vm DOM モックで「詳細」ボタンが選択行/フォーカス
     mainSource, 'function detailTargetEntry(', '// --- 自然順ソートの pure helper');
   const selectionHelpers = 'function entryAt(index) {' + sourceRegion(
     mainSource, 'function entryAt(index) {', '// 複数選択 listbox では aria-selected');
-  const showEntryMetaSource = 'function showEntryMeta(entry) {' + sourceRegion(
-    mainSource, 'function showEntryMeta(entry) {', '// BM03: 選択操作行の「詳細」ボタン');
+  const showEntryMetaSource = 'function showEntryMeta(entry, { suppressClick = true } = {}) {'
+    + sourceRegion(
+      mainSource,
+      'function showEntryMeta(entry, { suppressClick = true } = {}) {',
+      '// BM03: 選択操作行の「詳細」ボタン');
   const wireSource = 'function wireSelectDetailsButton(button) {' + sourceRegion(
     mainSource, 'function wireSelectDetailsButton(button) {', 'function entryFromEvent(');
 
@@ -1115,7 +1118,7 @@ test('BM03: vm DOM モックで「詳細」ボタンが選択行/フォーカス
   button.handlers.click[0]();
   assert.equal(messages.length, 1);
   assert.match(messages[0].message, /^詳細: \/a\.txt · size: 10 B \(10 B\) · isDir: false · ファイル$/);
-  assert.equal(state.suppressClickUntil, 1700, '長押し/右クリックと同様に後続 click を抑止する');
+  assert.equal(state.suppressClickUntil, 0, 'ボタン起動では後続 click を抑止しない');
 
   // 選択行があればフォーカス行より優先される。
   state.selectedPaths = ['/b.txt'];
@@ -1176,8 +1179,11 @@ test('BN05: vm の詳細ボタンで複数/範囲選択の最後に触れた行�
     mainSource, 'function humanSize(bytes) {', '// --- 描画（テキストはすべて textContent');
   const detailTargetSource = 'function detailTargetEntry(' + sourceRegion(
     mainSource, 'function detailTargetEntry(', '// --- 自然順ソートの pure helper');
-  const showEntryMetaSource = 'function showEntryMeta(entry) {' + sourceRegion(
-    mainSource, 'function showEntryMeta(entry) {', '// BM03: 選択操作行の「詳細」ボタン');
+  const showEntryMetaSource = 'function showEntryMeta(entry, { suppressClick = true } = {}) {'
+    + sourceRegion(
+      mainSource,
+      'function showEntryMeta(entry, { suppressClick = true } = {}) {',
+      '// BM03: 選択操作行の「詳細」ボタン');
   const wireSource = 'function wireSelectDetailsButton(button) {' + sourceRegion(
     mainSource, 'function wireSelectDetailsButton(button) {', 'function entryFromEvent(');
 
@@ -1292,7 +1298,10 @@ test('BN05/BO04: 詳細ボタン・ダブルクリック・details キーが同�
   const source = (start, end) => start + sourceRegion(mainSource, start, end);
   const humanSizeSource = source('function humanSize(bytes) {', '// --- 描画（テキストはすべて textContent');
   const selectionHelpers = source('function entryAt(index) {', '// 複数選択 listbox では aria-selected');
-  const showMetaSource = source('function showEntryMeta(entry) {', '// BM03: 選択操作行の「詳細」ボタン');
+  const showMetaSource = source(
+    'function showEntryMeta(entry, { suppressClick = true } = {}) {',
+    '// BM03: 選択操作行の「詳細」ボタン',
+  );
   const wireSource = source('function wireSelectDetailsButton(button) {', 'function entryFromEvent(');
   const eventSource = source('function entryFromEvent(event) {', 'function onListClick(');
   const dblClickSource = source('function onListDblClick(event) {', 'function onListContextMenu(');
@@ -1362,6 +1371,7 @@ test('BN05/BO04: 詳細ボタン・ダブルクリック・details キーが同�
   button.handlers.click[0]();
   assert.match(messages.at(-1).message, /^詳細: \/c\.txt · size: 30 B/);
   assert.equal(detailCalls, 1, '詳細ボタンが detailTargetEntry を呼ぶ');
+  assert.equal(state.suppressClickUntil, 0, '詳細ボタン起動では click 抑止を掛けない');
 
   // 2) ダブルクリック: イベント行は未選択の /d.txt でも /c.txt を表示。
   state.suppressClickUntil = 0;
@@ -1369,12 +1379,14 @@ test('BN05/BO04: 詳細ボタン・ダブルクリック・details キーが同�
   assert.match(messages.at(-2).message, /^詳細: \/c\.txt · size: 30 B/);
   assert.match(messages.at(-1).message, /^選択確定: c\.txt（3 件）$/);
   assert.equal(detailCalls, 2, 'dblclick が detailTargetEntry を呼ぶ');
+  assert.equal(state.suppressClickUntil, 1700, 'ポインタ起動の既定抑止は維持する');
 
   // 3) details キー（Space）: 未選択行 /d.txt へフォーカスしても /c.txt。
   state.suppressClickUntil = 0;
   sandbox.__key(fakeEvent({ key: ' ' }));
   assert.match(messages.at(-1).message, /^詳細: \/c\.txt · size: 30 B/);
   assert.equal(detailCalls, 3, 'details キーが detailTargetEntry を呼ぶ');
+  assert.equal(state.suppressClickUntil, 0, 'キーボード起動では click 抑止を掛けない');
 
   assert.equal(
     messages.filter(({ message }) => message.startsWith('詳細: /c.txt ·')).length,
@@ -1946,6 +1958,29 @@ test('BJ09/BJ10/BJ11: runtime cache の即時 return・期限切れ削除・put 
     !/if \(keys\.length >= RUNTIME_MAX_ENTRIES\) await cache\.delete\(keys\[0\]\)/.test(putRuntime),
     'pre-put eviction must be gone'
   );
+});
+
+test('expired runtime asset is kept for offline fallback and fetch failure returns stale or 503', () => {
+  const sw = readPwaFile('sw.js');
+  const staticAsset = sourceRegion(
+    sw,
+    'const { response: cached, staleCache } = await cachedAsset(request);',
+    '\n    })()',
+  );
+  const fetchAt = staticAsset.indexOf('const response = await fetch(request)');
+  assert.notEqual(fetchAt, -1, 'static asset path must fetch the network response');
+  const staleDeleteAt = staticAsset.indexOf('staleCache.delete(request)');
+  assert.ok(
+    staleDeleteAt === -1 || staleDeleteAt > fetchAt,
+    'expired runtime cache must not be deleted before fetch',
+  );
+  const tryAt = staticAsset.indexOf('try {');
+  assert.ok(tryAt !== -1 && tryAt < fetchAt, 'fetch must be enclosed in try/catch');
+  const catchAt = staticAsset.lastIndexOf('} catch (error) {');
+  assert.notEqual(catchAt, -1, 'fetch failure must have a catch fallback');
+  const catchRegion = staticAsset.slice(catchAt);
+  assert.match(catchRegion, /if \(cached\) return cached;/, 'offline fallback must serve stale cache');
+  assert.match(catchRegion, /status:\s*503/, 'offline fallback must return 503 without stale cache');
 });
 
 // --- Issue #48: Modern Web Guidance & File System Access 実読込 --------------

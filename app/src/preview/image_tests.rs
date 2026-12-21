@@ -646,6 +646,24 @@ fn declared_dimensions_reads_every_jpeg_sof_marker() {
 }
 
 #[test]
+fn declared_dimensions_skips_more_than_64_jpeg_markers_before_sof() {
+    let mut bytes = vec![0xff, 0xd8];
+    for _ in 0..200 {
+        // Standalone-length APP1 segment (length 4 = 2 length bytes + 2 payload).
+        bytes.extend_from_slice(&[0xff, 0xe1, 0x00, 0x04, 0x00, 0x00]);
+    }
+    bytes.extend_from_slice(&jpeg_header(0xc0, 640, 480)[2..]);
+    assert_eq!(
+        declared_dimensions(&bytes),
+        Some(ImageDimensions {
+            width: 640,
+            height: 480
+        }),
+        "SOF after 200 markers must still be found (old limit was 64)"
+    );
+}
+
+#[test]
 fn declared_dimensions_reads_tiff_short_and_long_tag_types() {
     for little in [true, false] {
         // Type 3 (SHORT): the value is left-aligned in the 4-byte field.

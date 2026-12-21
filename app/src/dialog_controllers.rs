@@ -37,6 +37,19 @@ use crate::thumbnails::*;
 use crate::undo::UndoAction;
 use crate::{Explorer, ViewSource, SELF_OP_SUPPRESS};
 
+/// Whether `destination` already exists as a distinct entry, including a
+/// dangling symlink that `Path::exists()` would miss.
+fn rename_destination_conflicts(target: &Path, destination: &Path) -> bool {
+    let same_file = matches!(
+        (
+            std::fs::canonicalize(target),
+            std::fs::canonicalize(destination)
+        ),
+        (Ok(a), Ok(b)) if a == b
+    );
+    std::fs::symlink_metadata(destination).is_ok() && !same_file
+}
+
 impl Explorer {
     // ------------------------------------------------ terminal command settings
 
@@ -1030,11 +1043,7 @@ impl Explorer {
             return;
         };
         let destination = parent.join(&value);
-        let same_file = matches!(
-            (std::fs::canonicalize(&target), std::fs::canonicalize(&destination)),
-            (Ok(a), Ok(b)) if a == b
-        );
-        if destination.exists() && !same_file {
+        if rename_destination_conflicts(&target, &destination) {
             self.set_rename_error(
                 &format!("{STATUS_RENAME_EXISTS_PREFIX}{}", destination.display()),
                 cx,
@@ -1147,5 +1156,55 @@ impl Explorer {
         // 設定していたが、同期側が欠けていた）。
         self.status = settings_validation_status(message);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rename_destination_conflicts;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-dialog-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn rename_destination_conflict_detects_broken_symlink_and_same_file() {
+        let dir = scratch("rename-conflict");
+        let target = dir.join("a.txt");
+        fs::write(&target, b"a").unwrap();
+
+        let free = dir.join("free.txt");
+        assert!(!rename_destination_conflicts(&target, &free));
+        assert!(!rename_destination_conflicts(&target, &target));
+
+        #[cfg(unix)]
+        {
+            let broken = dir.join("broken.txt");
+            std::os::unix::fs::symlink(dir.join("missing-target"), &broken).unwrap();
+            assert!(
+                !broken.exists(),
+                "dangling symlink must not report exists()"
+            );
+            assert!(
+                rename_destination_conflicts(&target, &broken),
+                "a dangling symlink destination must be rejected as occupied"
+            );
+        }
+
+        fs::write(&free, b"free").unwrap();
+        assert!(rename_destination_conflicts(&target, &free));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

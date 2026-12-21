@@ -561,10 +561,10 @@ fn same_dirs_with_last_error_rewatches_and_clears_the_error() {
 }
 
 #[test]
-fn failed_unwatch_is_retained_and_retried_on_the_next_replacement() {
-    // AU18: when `unwatch(old)` fails the OS-level watch is still alive.
-    // Dropping the path from `watched` alone would leave that stale watch
-    // firing events the manager can no longer attribute to a directory.
+fn missing_os_watch_is_reported_once_and_not_retained() {
+    // AU18: a failed unwatch may leave the OS-level watch alive, but an
+    // already-missing watch (WatchNotFound) is permanent and must be dropped
+    // instead of being retried forever on every replacement.
     let dir = scratch("pending-unwatch");
     let old = dir.join("old");
     let next = dir.join("next");
@@ -588,32 +588,57 @@ fn failed_unwatch_is_retained_and_retried_on_the_next_replacement() {
         debouncer.unwatch(&old).expect("seed watch exists");
     }
     watcher.watch(std::slice::from_ref(&next));
-    assert_eq!(
-        watcher.pending_unwatch,
-        vec![old.clone()],
-        "a failed unwatch must stay pending for a later retry"
+    assert!(
+        watcher.pending_unwatch.is_empty(),
+        "an already-missing OS watch must not stay pending forever"
     );
     assert!(watcher
         .last_error()
         .is_some_and(|error| error.contains(&old.display().to_string())));
     assert_eq!(watcher.watched_paths(), std::slice::from_ref(&next));
 
-    // The retry fails again in this setup (the OS watch was removed), but
-    // it must be attempted and must not leave a permanent error behind.
+    // A missing OS watch is a permanent unwatch failure, so the next
+    // replacement does not retry it or leave a sticky error behind.
     watcher.watch(std::slice::from_ref(&after));
-    assert_eq!(
-        watcher.pending_unwatch,
-        vec![old.clone()],
-        "the retryable path is retained until an unwatch succeeds"
-    );
+    assert!(watcher.pending_unwatch.is_empty());
     assert!(
         watcher.last_error().is_none(),
-        "a reported failure must not become sticky on retry: {:?}",
+        "a permanent not-found failure must not become sticky on retry: {:?}",
         watcher.last_error()
     );
     assert_eq!(watcher.watched_paths(), std::slice::from_ref(&after));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn permanent_unwatch_errors_and_retry_budget_stop_pending_churn() {
+    use notify_debouncer_full::notify::Error as NotifyError;
+
+    use super::{is_permanent_unwatch_error, should_retain_pending_unwatch, MAX_UNWATCH_RETRIES};
+
+    let watch_not_found = NotifyError::watch_not_found();
+    let path_not_found = NotifyError::path_not_found();
+    let io_not_found = NotifyError::io(std::io::Error::from(std::io::ErrorKind::NotFound));
+    for error in [&watch_not_found, &path_not_found, &io_not_found] {
+        assert!(is_permanent_unwatch_error(error));
+        assert!(
+            !should_retain_pending_unwatch(error, 1),
+            "permanent not-found errors must be dropped immediately"
+        );
+    }
+
+    let transient = NotifyError::io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    assert!(!is_permanent_unwatch_error(&transient));
+    assert!(should_retain_pending_unwatch(&transient, 1));
+    assert!(should_retain_pending_unwatch(
+        &transient,
+        MAX_UNWATCH_RETRIES - 1
+    ));
+    assert!(
+        !should_retain_pending_unwatch(&transient, MAX_UNWATCH_RETRIES),
+        "transient unwatch failures must stop retrying at the cap"
+    );
 }
 
 #[test]
