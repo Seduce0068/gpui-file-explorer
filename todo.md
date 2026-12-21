@@ -34,7 +34,6 @@ status: current
   — 根拠 `app/src/main.rs:5312-5316` 他 / confirmed / 要解决
 - [x] **R2-FG01** status 正規定数が未使用で main.rs が監視イベントに上書きされる — 対応: d3eba3f
   — 根拠 `app/src/strings.rs:240-246` / confirmed / 要解决
-
 - [x] **F6-01** Undo/Trash 項目の黙っての消失 — `pop_undo()` 後の早期 return と
   `trash_view::list()` 成功依存 — 対応:
   a2375e8
@@ -95,9 +94,7 @@ status: current
   対応: ad5949c（定数と共存ルール、呼び出し側は 44 箇所を定数へ移行済み（aeb687c））
 - [x] **F6-37** 作業効率ロードマップ — 転送後検証と一括リネーム API を実装。ターミナル起動は F6-50 へ分離。
 - [x] **F6-38** 個人化ロードマップ — データモデル完了（保存検索 / ブックマークラベル、11テスト）。UI 配線は F6-49 へ分離。
-
 - [x] **F6-49** 個人化 UI 配線 — 保存検索とブックマークラベルを接続。Fuzzy jump / キーマップは F6-51 へ分離。
-
 - [x] **F6-50** ターミナル起動 — 設定可能コマンド（Linux 既定 konsole）と F4 / コンテキストメニューを追加
 - [x] **F6-51** Fuzzy jump と個人化キーマップ — Ctrl+P オーバーレイとテーブル駆動キーマップを追加（再割当はメモリ上のみ）
 
@@ -1623,7 +1620,6 @@ status: current
 
 - **既知の制限（実装しないと判断済み）**: キーマップ一括リセット UI は未配線。
   F1 / README / 設定カードで `keymap` を `[]` にする手順を案内済み（R30 AI10）。
-
 - グローバルTODO: 複数プロジェクト横断のタスクは各環境の管理場所（または別リポジトリのトラッカー）で管理する。
 - 前回実行の 55 項目は `notes/archive/task-discovery/round-6/consolidated.md` に存在したが未反映だった。
   今回の 54 項目がそれを吸収・更新している（[最終レポート](notes/archive/task-discovery-2/round-6/consolidated.md)）。
