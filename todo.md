@@ -1624,7 +1624,7 @@ status: current
 - **既知の制限（実装しないと判断済み）**: キーマップ一括リセット UI は未配線。
   F1 / README / 設定カードで `keymap` を `[]` にする手順を案内済み（R30 AI10）。
 
-- グローバルTODO: `~/.config/opencode/todo.md`（複数プロジェクト横断のタスク用）。
+- グローバルTODO: 複数プロジェクト横断のタスクは各環境の管理場所（または別リポジトリのトラッカー）で管理する。
 - 前回実行の 55 項目は `notes/archive/task-discovery/round-6/consolidated.md` に存在したが未反映だった。
   今回の 54 項目がそれを吸収・更新している（[最終レポート](notes/archive/task-discovery-2/round-6/consolidated.md)）。
 - 全レビューは読み取り専用で実施。ソースコードの修正は行っていない。
