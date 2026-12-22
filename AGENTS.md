@@ -23,13 +23,16 @@
 
 ## ローカル検証（CI パリティ）
 
-通常は `scripts/check.sh` を使ってローカルで CI と同等のゲートを実行する。
+通常は純 Rust 版の `scripts/check.rs`（`scripts/check.sh` 互換）を使ってローカルで CI と同等のゲートを実行する。
 
 ```bash
-# フル検証（app debug/release, core, win32, poc, PWA, desktop, supply-chain）
-bash scripts/check.sh
+# 純 Rust 版をコンパイルして実行
+rustc --edition 2021 -D warnings scripts/check.rs -o /tmp/gfe-check
+/tmp/gfe-check        # フル検証（app debug/release, core, win32, poc, PWA, desktop, supply-chain）
+/tmp/gfe-check --fast # 高速ループ（release ビルドとオンライン監査を省略）
 
-# 高速ループ（release ビルドとオンライン監査を省略）
+# 互換用シェルスクリプト
+bash scripts/check.sh
 bash scripts/check.sh --fast
 ```
 
