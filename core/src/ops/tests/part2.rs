@@ -43,6 +43,38 @@ fn remove_entry_safe_does_not_follow_symlinks() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn directory_recheck_rejects_a_swapped_entry() {
+    let dir = scratch("remove-recheck");
+    let first = dir.join("first");
+    let second = dir.join("second");
+    fs::create_dir_all(&first).unwrap();
+    fs::create_dir_all(&second).unwrap();
+    let first_meta = fs::symlink_metadata(&first).unwrap();
+    let second_meta = fs::symlink_metadata(&second).unwrap();
+    let expected = entry_identity(&first_meta);
+
+    assert!(!directory_replaced(expected, &first_meta));
+    if expected.is_some() {
+        // Same path, different (dev, ino): nothing may be deleted.
+        assert!(directory_replaced(expected, &second_meta));
+    }
+
+    #[cfg(unix)]
+    {
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&first, &link).unwrap();
+        let link_meta = fs::symlink_metadata(&link).unwrap();
+        assert!(directory_replaced(expected, &link_meta));
+    }
+
+    write(&dir.join("file"), b"x");
+    let file_meta = fs::symlink_metadata(dir.join("file")).unwrap();
+    assert!(directory_replaced(expected, &file_meta));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn exdev_maps_to_crosses_devices() {

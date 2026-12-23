@@ -8,7 +8,10 @@
 //!   [`ConflictPolicy::Rename`]; there is deliberately no "overwrite" policy.
 //! - **Never follow symlinks when deleting.** [`remove_entry_safe`] inspects
 //!   `symlink_metadata` first, so a symlink to a directory is removed as a
-//!   link, not recursively traversed.
+//!   link, not recursively traversed. A directory being emptied is
+//!   re-identified by its file identity (`(device, inode)` on Unix) after
+//!   `read_dir` opened it and before any child is unlinked; if the path was
+//!   swapped meanwhile, the delete aborts without removing anything.
 //! - **Copy files atomically.** Data is written to a `.partial-*` sibling and
 //!   linked/renamed into place only after a complete, flushed copy; partial
 //!   files are removed on error or cancellation.
@@ -37,6 +40,14 @@
 //! copy succeeded but *before* verification/cleanup can therefore still have
 //! its entry removed; the fix closes the common check→create race, not every
 //! theoretically racy interleaving.
+//!
+//! Recursive deletion has its own residual window: `std` offers no
+//! `openat`/`unlinkat`, so the parent path is resolved again for every unlink.
+//! A directory swapped for a symlink *after* the identity re-check can still
+//! redirect unlinks that happen later; the re-check guarantees only that
+//! nothing is deleted when the swap is visible before the child loop. Targets
+//! without a stable file identity in `std` (Windows and other non-Unix
+//! targets) fall back to the entry-type re-check alone.
 //!
 //! This module is intentionally GPUI-free so it can be unit tested headlessly.
 //! It is exercised by the tests below and backs the cut/copy/paste UI.
@@ -434,6 +445,50 @@ fn ensure_not_into_itself(src: &Path, dest_dir: &Path) -> Result<(), OpError> {
     Ok(())
 }
 
+/// Identity of a filesystem entry, used to detect that a directory path was
+/// swapped for a different entry: `(device, inode)` on Unix.
+type EntryIdentity = (u64, u64);
+
+#[cfg(unix)]
+fn entry_identity(metadata: &fs::Metadata) -> Option<EntryIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn entry_identity(_metadata: &fs::Metadata) -> Option<EntryIdentity> {
+    // `std`'s Windows `MetadataExt` file id accessors are still unstable
+    // (`windows_by_handle`), so only the entry-type re-check remains there.
+    None
+}
+
+/// Whether `current` no longer describes the directory identified by
+/// `expected`. Also true when the path stopped being a directory (a symlink,
+/// a file, or a vanished/replaced entry).
+fn directory_replaced(expected: Option<EntryIdentity>, current: &fs::Metadata) -> bool {
+    if current.file_type().is_symlink() || !current.is_dir() {
+        return true;
+    }
+    matches!(
+        (expected, entry_identity(current)),
+        (Some(expected), Some(current)) if expected != current
+    )
+}
+
+/// Re-inspect `path` and abort if it no longer names the directory that was
+/// opened, so a recursive delete never unlinks children through a swapped-in
+/// symlink.
+fn verify_directory_unchanged(path: &Path, expected: Option<EntryIdentity>) -> Result<(), OpError> {
+    let current = fs::symlink_metadata(path).map_err(|e| io_error(path, e))?;
+    if directory_replaced(expected, &current) {
+        return Err(OpError::InvalidTarget(format!(
+            "削除対象が途中で置換されました: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Process-wide, monotonically increasing nonce for `.partial-*` temp names.
 ///
 /// Remove `path` without following symlinks. Directories are emptied
@@ -444,6 +499,7 @@ pub fn remove_entry_safe(path: &Path) -> Result<(), OpError> {
         return fs::remove_file(path).map_err(|e| io_error(path, e));
     }
     if metadata.is_dir() {
+        let expected = entry_identity(&metadata);
         // Collect the child paths first and finish with `read_dir` before
         // recursing: holding a directory handle open while deleting its
         // children prevents removing the directory itself on Windows, and
@@ -456,21 +512,21 @@ pub fn remove_entry_safe(path: &Path) -> Result<(), OpError> {
             return fs::remove_file(path).map_err(|e| io_error(path, e));
         }
         let reader = fs::read_dir(path).map_err(|e| io_error(path, e))?;
+        // `read_dir` is a separate syscall from the check above: `path` can be
+        // swapped for a symlink in between, and the listing would then come
+        // from the link target. Abort before unlinking anything unless the
+        // path still names the directory inspected at the top.
+        verify_directory_unchanged(path, expected)?;
         for entry in reader {
             let entry = entry.map_err(|e| io_error(path, e))?;
             children.push(entry.path());
         }
         children.sort();
         for child in children {
+            verify_directory_unchanged(path, expected)?;
             remove_entry_safe(&child)?;
         }
-        let recheck = fs::symlink_metadata(path).map_err(|e| io_error(path, e))?;
-        if recheck.file_type().is_symlink() || !recheck.is_dir() {
-            return Err(OpError::InvalidTarget(format!(
-                "削除対象が途中で置換されました: {}",
-                path.display()
-            )));
-        }
+        verify_directory_unchanged(path, expected)?;
         return fs::remove_dir(path).map_err(|e| io_error(path, e));
     }
     Err(OpError::Unsupported(format!(
