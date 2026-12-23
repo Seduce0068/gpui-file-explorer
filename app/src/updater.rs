@@ -202,17 +202,31 @@ pub fn parse_sha256_for_asset(sums_text: &str, asset_name: &str) -> Option<Strin
             continue;
         };
         let file_token = raw_token.strip_prefix('*').unwrap_or(raw_token);
-        if file_token == asset_name
-            && digest.len() == 64
-            && digest.bytes().all(|b| b.is_ascii_hexdigit())
-        {
+        if file_token == asset_name && is_sha256_hex(digest) {
             return Some(digest.to_ascii_lowercase());
         }
     }
     None
 }
 
+/// Next step derived from release metadata alone (no network or disk I/O).
+#[derive(Debug, PartialEq, Eq)]
+enum ReleaseDecision {
+    /// Latest release is not newer than the running version.
+    UpToDate { latest: String },
+    /// A newer release exists; its checksums manifest still has to be read.
+    NeedsChecksum {
+        version: String,
+        asset_url: String,
+        sums_url: String,
+    },
+}
+
 /// Checks the latest GitHub Release and returns the resulting [`UpdateStatus`].
+///
+/// Why not wired: no menu/settings entry calls this yet, so it stays dead code
+/// until the update UI lands. The decision rules live in [`decide_update`] and
+/// [`available_update`] so they can be tested without network access.
 #[allow(dead_code)]
 pub fn check_for_update(current_version: &str) -> UpdateStatus {
     if !PLATFORM_SUPPORTED {
@@ -226,23 +240,45 @@ pub fn check_for_update(current_version: &str) -> UpdateStatus {
         Ok(value) => value,
         Err(err) => return UpdateStatus::Error(format!("リリース情報解析失敗: {err}")),
     };
-    let Some(tag) = parsed.get("tag_name").and_then(|v| v.as_str()) else {
-        return UpdateStatus::Error("tag_name が見つかりません".to_string());
+    match decide_update(current_version, &parsed) {
+        Ok(ReleaseDecision::UpToDate { latest }) => UpdateStatus::UpToDate { latest },
+        Ok(ReleaseDecision::NeedsChecksum {
+            version,
+            asset_url,
+            sums_url,
+        }) => match fetch_https_text(&sums_url, MAX_META_BYTES) {
+            Ok(sums_text) => available_update(&version, &asset_url, &sums_text),
+            Err(err) => UpdateStatus::Error(format!("SHA256SUMS 取得失敗: {err}")),
+        },
+        Err(err) => UpdateStatus::Error(err),
+    }
+}
+
+/// Decides whether a newer release must be installed from parsed release JSON.
+///
+/// Only assets whose download URL passes [`is_allowed_download_url`] are
+/// considered, so a tampered manifest cannot redirect the updater.
+fn decide_update(
+    current_version: &str,
+    release: &serde_json::Value,
+) -> Result<ReleaseDecision, String> {
+    let Some(tag) = release.get("tag_name").and_then(|v| v.as_str()) else {
+        return Err("tag_name が見つかりません".to_string());
     };
     let Some(current_ver) = parse_semver(current_version) else {
-        return UpdateStatus::Error(format!("現在バージョン形式が不正です: {current_version}"));
+        return Err(format!("現在バージョン形式が不正です: {current_version}"));
     };
     let Some(latest_ver) = parse_semver(tag) else {
-        return UpdateStatus::Error(format!("最新タグ形式が不正です: {tag}"));
+        return Err(format!("最新タグ形式が不正です: {tag}"));
     };
     if latest_ver <= current_ver {
-        return UpdateStatus::UpToDate {
+        return Ok(ReleaseDecision::UpToDate {
             latest: tag.to_string(),
-        };
+        });
     }
 
-    let Some(assets) = parsed.get("assets").and_then(|v| v.as_array()) else {
-        return UpdateStatus::Error("リリースアセットが見つかりません".to_string());
+    let Some(assets) = release.get("assets").and_then(|v| v.as_array()) else {
+        return Err("リリースアセットが見つかりません".to_string());
     };
 
     let find_url = |name: &str| {
@@ -260,40 +296,44 @@ pub fn check_for_update(current_version: &str) -> UpdateStatus {
     };
 
     let Some(asset_url) = find_url(LINUX_ASSET_NAME) else {
-        return UpdateStatus::Error(format!("{LINUX_ASSET_NAME} がリリースにありません"));
+        return Err(format!("{LINUX_ASSET_NAME} がリリースにありません"));
     };
     let Some(sums_url) = find_url(SHA256SUMS_ASSET_NAME) else {
-        return UpdateStatus::Error("SHA256SUMS がリリースにありません".to_string());
+        return Err("SHA256SUMS がリリースにありません".to_string());
     };
 
-    let sums_text = match fetch_https_text(&sums_url, MAX_META_BYTES) {
-        Ok(text) => text,
-        Err(err) => return UpdateStatus::Error(format!("SHA256SUMS 取得失敗: {err}")),
-    };
-    let Some(sha256) = parse_sha256_for_asset(&sums_text, LINUX_ASSET_NAME) else {
-        return UpdateStatus::Error("対象バイナリの SHA-256 が見つかりません".to_string());
-    };
-
-    UpdateStatus::Available {
+    Ok(ReleaseDecision::NeedsChecksum {
         version: tag.to_string(),
         asset_url,
-        sha256,
+        sums_url,
+    })
+}
+
+/// Resolves the expected digest for the binary from the `SHA256SUMS` text.
+fn available_update(version: &str, asset_url: &str, sums_text: &str) -> UpdateStatus {
+    match parse_sha256_for_asset(sums_text, LINUX_ASSET_NAME) {
+        Some(sha256) => UpdateStatus::Available {
+            version: version.to_string(),
+            asset_url: asset_url.to_string(),
+            sha256,
+        },
+        None => UpdateStatus::Error("対象バイナリの SHA-256 が見つかりません".to_string()),
     }
 }
 
 /// Downloads, verifies SHA-256, and atomically replaces the current executable.
+///
+/// Why not wired: no menu/settings entry calls this yet, so it stays dead code
+/// until the update UI lands. The verification/replacement step is split into
+/// [`verify_and_replace`] so it can be exercised against a temporary directory.
 #[allow(dead_code)]
 pub fn install_update(version: &str, asset_url: &str, expected_sha256: &str) -> UpdateStatus {
     if !PLATFORM_SUPPORTED {
         return UpdateStatus::Error("自動更新は Linux x86_64 のみ対応しています".to_string());
     }
-    if !is_allowed_download_url(asset_url) {
-        return UpdateStatus::Error("許可されていないダウンロード URL です".to_string());
+    if let Err(err) = validate_install_request(asset_url, expected_sha256) {
+        return UpdateStatus::Error(err);
     }
-    if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return UpdateStatus::Error("SHA-256 形式が不正です".to_string());
-    }
-
     let exe_path = match std::env::current_exe() {
         Ok(path) => path,
         Err(err) => return UpdateStatus::Error(format!("実行パス取得失敗: {err}")),
@@ -311,35 +351,9 @@ pub fn install_update(version: &str, asset_url: &str, expected_sha256: &str) -> 
         return UpdateStatus::Error(err);
     }
 
-    let actual_sha = match compute_sha256(&temp_path) {
-        Ok(digest) => digest,
-        Err(err) => {
-            let _ = fs::remove_file(&temp_path);
-            return UpdateStatus::Error(err);
-        }
-    };
-    if !actual_sha.eq_ignore_ascii_case(expected_sha256) {
+    if let Err(err) = verify_and_replace(&temp_path, &exe_path, expected_sha256) {
         let _ = fs::remove_file(&temp_path);
-        return UpdateStatus::Error("SHA-256 検証に失敗しました（更新中止）".to_string());
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(err) = fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o755)) {
-            let _ = fs::remove_file(&temp_path);
-            return UpdateStatus::Error(format!("実行権限付与失敗: {err}"));
-        }
-    }
-
-    if let Err(err) = File::open(&temp_path).and_then(|f| f.sync_all()) {
-        let _ = fs::remove_file(&temp_path);
-        return UpdateStatus::Error(format!("同期失敗: {err}"));
-    }
-
-    if let Err(err) = fs::rename(&temp_path, &exe_path) {
-        let _ = fs::remove_file(&temp_path);
-        return UpdateStatus::Error(format!("バイナリ置換失敗: {err}"));
+        return UpdateStatus::Error(err);
     }
     // Best-effort durability: the binary is already replaced, so a parent
     // directory sync failure must not turn a completed update into an error.
@@ -348,6 +362,55 @@ pub fn install_update(version: &str, asset_url: &str, expected_sha256: &str) -> 
     UpdateStatus::Installed {
         version: version.to_string(),
     }
+}
+
+/// Rejects untrusted download URLs and malformed digests before any I/O.
+fn validate_install_request(asset_url: &str, expected_sha256: &str) -> Result<(), String> {
+    if !is_allowed_download_url(asset_url) {
+        return Err("許可されていないダウンロード URL です".to_string());
+    }
+    if !is_sha256_hex(expected_sha256) {
+        return Err("SHA-256 形式が不正です".to_string());
+    }
+    Ok(())
+}
+
+/// Whether `digest` is exactly 64 ASCII hex characters.
+fn is_sha256_hex(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Case-insensitive digest comparison; manifests may use uppercase hex.
+fn digests_match(expected: &str, actual: &str) -> bool {
+    actual.eq_ignore_ascii_case(expected)
+}
+
+/// Verifies `downloaded` and atomically renames it over `target`.
+///
+/// On error `target` is left untouched and `downloaded` stays in place for the
+/// caller to remove.
+fn verify_and_replace(
+    downloaded: &Path,
+    target: &Path,
+    expected_sha256: &str,
+) -> Result<(), String> {
+    let actual_sha = compute_sha256(downloaded)?;
+    if !digests_match(expected_sha256, &actual_sha) {
+        return Err("SHA-256 検証に失敗しました（更新中止）".to_string());
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(downloaded, fs::Permissions::from_mode(0o755))
+            .map_err(|err| format!("実行権限付与失敗: {err}"))?;
+    }
+
+    File::open(downloaded)
+        .and_then(|f| f.sync_all())
+        .map_err(|err| format!("同期失敗: {err}"))?;
+
+    fs::rename(downloaded, target).map_err(|err| format!("バイナリ置換失敗: {err}"))
 }
 
 fn create_exclusive_temp_path(dir: &Path, prefix: &str) -> Result<PathBuf, String> {
@@ -527,7 +590,7 @@ fn parse_sha256sum_output(stdout: &str) -> Result<String, String> {
         .next()
         .ok_or_else(|| "sha256sum 出力が空です".to_string())?;
     let digest = raw_token.strip_prefix('\\').unwrap_or(raw_token);
-    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !is_sha256_hex(digest) {
         return Err("sha256sum 出力形式が不正です".to_string());
     }
     Ok(digest.to_ascii_lowercase())
@@ -683,8 +746,191 @@ mod tests {
         assert_eq!(parse_sha256_for_asset(&sums, "missing"), None);
     }
 
+    const ASSET_URL: &str = "https://github.com/Seduce0068/gpui-file-explorer/releases/download/v0.2.0/gpui-file-explorer-linux-x86_64";
+    const SUMS_URL: &str =
+        "https://github.com/Seduce0068/gpui-file-explorer/releases/download/v0.2.0/SHA256SUMS";
+
+    fn release_json(tag: &str, asset_url: &str, sums_url: &str) -> serde_json::Value {
+        serde_json::json!({
+            "tag_name": tag,
+            "assets": [
+                { "name": LINUX_ASSET_NAME, "browser_download_url": asset_url },
+                { "name": SHA256SUMS_ASSET_NAME, "browser_download_url": sums_url },
+            ],
+        })
+    }
+
     #[test]
-    fn install_syncs_parent_dir_best_effort_after_rename() {
+    fn decide_update_rejects_malformed_release_metadata() {
+        let missing_tag = serde_json::json!({ "assets": [] });
+        assert_eq!(
+            decide_update("0.1.0", &missing_tag).unwrap_err(),
+            "tag_name が見つかりません"
+        );
+
+        let bad_tag = release_json("not-a-version", ASSET_URL, SUMS_URL);
+        assert!(decide_update("0.1.0", &bad_tag)
+            .unwrap_err()
+            .contains("最新タグ形式が不正"));
+
+        let bad_current = release_json("v0.2.0", ASSET_URL, SUMS_URL);
+        assert!(decide_update("oops", &bad_current)
+            .unwrap_err()
+            .contains("現在バージョン形式が不正"));
+
+        let no_assets = serde_json::json!({ "tag_name": "v0.2.0" });
+        assert_eq!(
+            decide_update("0.1.0", &no_assets).unwrap_err(),
+            "リリースアセットが見つかりません"
+        );
+    }
+
+    #[test]
+    fn decide_update_reports_up_to_date_for_same_or_older_release() {
+        let same = release_json("v0.1.0", ASSET_URL, SUMS_URL);
+        assert_eq!(
+            decide_update("0.1.0", &same),
+            Ok(ReleaseDecision::UpToDate {
+                latest: "v0.1.0".to_string()
+            })
+        );
+
+        let older = release_json("v0.1.0", ASSET_URL, SUMS_URL);
+        assert!(matches!(
+            decide_update("0.2.0", &older),
+            Ok(ReleaseDecision::UpToDate { .. })
+        ));
+    }
+
+    #[test]
+    fn decide_update_requires_allowed_assets_and_checksums_manifest() {
+        let release = release_json("v0.2.0", ASSET_URL, SUMS_URL);
+        assert_eq!(
+            decide_update("0.1.0", &release),
+            Ok(ReleaseDecision::NeedsChecksum {
+                version: "v0.2.0".to_string(),
+                asset_url: ASSET_URL.to_string(),
+                sums_url: SUMS_URL.to_string(),
+            })
+        );
+
+        let untrusted = release_json(
+            "v0.2.0",
+            "https://evil.example/gpui-file-explorer-linux-x86_64",
+            SUMS_URL,
+        );
+        assert_eq!(
+            decide_update("0.1.0", &untrusted).unwrap_err(),
+            format!("{LINUX_ASSET_NAME} がリリースにありません")
+        );
+
+        let no_sums = serde_json::json!({
+            "tag_name": "v0.2.0",
+            "assets": [{ "name": LINUX_ASSET_NAME, "browser_download_url": ASSET_URL }],
+        });
+        assert_eq!(
+            decide_update("0.1.0", &no_sums).unwrap_err(),
+            "SHA256SUMS がリリースにありません"
+        );
+    }
+
+    #[test]
+    fn available_update_requires_matching_checksum() {
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let sums = format!("{digest}  {LINUX_ASSET_NAME}\n");
+        assert_eq!(
+            available_update("v0.2.0", ASSET_URL, &sums),
+            UpdateStatus::Available {
+                version: "v0.2.0".to_string(),
+                asset_url: ASSET_URL.to_string(),
+                sha256: digest.to_string(),
+            }
+        );
+        assert_eq!(
+            available_update("v0.2.0", ASSET_URL, "no entries\n"),
+            UpdateStatus::Error("対象バイナリの SHA-256 が見つかりません".to_string())
+        );
+    }
+
+    #[test]
+    fn validate_install_request_rejects_untrusted_url_and_malformed_digest() {
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert!(validate_install_request(ASSET_URL, digest).is_ok());
+        assert_eq!(
+            validate_install_request("https://evil.example/bin", digest).unwrap_err(),
+            "許可されていないダウンロード URL です"
+        );
+        assert_eq!(
+            validate_install_request(ASSET_URL, "abc").unwrap_err(),
+            "SHA-256 形式が不正です"
+        );
+        assert_eq!(
+            validate_install_request(ASSET_URL, &"z".repeat(64)).unwrap_err(),
+            "SHA-256 形式が不正です"
+        );
+    }
+
+    #[test]
+    fn digests_match_ignores_hex_case_but_not_content() {
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert!(digests_match(digest, &digest.to_ascii_uppercase()));
+        assert!(!digests_match(digest, &"0".repeat(64)));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-fe-updater-{tag}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn verify_and_replace_installs_verified_binary() {
+        let dir = temp_test_dir("replace-ok");
+        let downloaded = dir.join("downloaded.tmp");
+        let target = dir.join("binary");
+        fs::write(&downloaded, b"new-binary").unwrap();
+        fs::write(&target, b"old-binary").unwrap();
+        let expected = compute_sha256(&downloaded).unwrap();
+
+        verify_and_replace(&downloaded, &target, &expected).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"new-binary");
+        assert!(!downloaded.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn verify_and_replace_keeps_target_on_digest_mismatch() {
+        let dir = temp_test_dir("replace-bad-digest");
+        let downloaded = dir.join("downloaded.tmp");
+        let target = dir.join("binary");
+        fs::write(&downloaded, b"tampered").unwrap();
+        fs::write(&target, b"old-binary").unwrap();
+
+        let err = verify_and_replace(&downloaded, &target, &"0".repeat(64)).unwrap_err();
+
+        assert!(err.contains("SHA-256 検証に失敗"));
+        assert_eq!(fs::read(&target).unwrap(), b"old-binary");
+        assert!(
+            downloaded.exists(),
+            "caller owns cleanup of the rejected download"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_syncs_parent_dir_best_effort_after_replace() {
         let dir = std::env::temp_dir().join(format!(
             "gpui-fe-updater-sync-{}-{}",
             std::process::id(),
@@ -701,15 +947,20 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
 
         let source = include_str!("updater.rs");
-        let rename_at = source
-            .find("fs::rename(&temp_path, &exe_path)")
-            .expect("missing binary rename in updater.rs");
-        let sync_at = source
+        let install_at = source
+            .find("pub fn install_update")
+            .expect("missing install_update in updater.rs");
+        let replace_at = source[install_at..]
+            .find("verify_and_replace(&temp_path, &exe_path")
+            .map(|i| install_at + i)
+            .expect("missing verified replacement in install_update");
+        let sync_at = source[install_at..]
             .find("sync_parent_dir(install_dir)")
+            .map(|i| install_at + i)
             .expect("missing parent dir sync in updater.rs");
         assert!(
-            rename_at < sync_at,
-            "parent dir sync must follow the rename"
+            replace_at < sync_at,
+            "parent dir sync must follow the replacement"
         );
         let line_start = source[..sync_at].rfind('\n').map(|i| i + 1).unwrap_or(0);
         let line_end = source[sync_at..]
@@ -719,6 +970,22 @@ mod tests {
         assert!(
             source[line_start..line_end].contains("let _ ="),
             "parent dir sync failure must be ignored (best-effort)"
+        );
+
+        let verify_at = source
+            .find("fn verify_and_replace")
+            .expect("missing verify_and_replace in updater.rs");
+        let digest_at = source[verify_at..]
+            .find("digests_match(expected_sha256")
+            .map(|i| verify_at + i)
+            .expect("missing digest verification in verify_and_replace");
+        let rename_at = source[verify_at..]
+            .find("fs::rename(")
+            .map(|i| verify_at + i)
+            .expect("missing binary rename in verify_and_replace");
+        assert!(
+            digest_at < rename_at,
+            "the binary must be renamed only after its digest is verified"
         );
     }
 }
