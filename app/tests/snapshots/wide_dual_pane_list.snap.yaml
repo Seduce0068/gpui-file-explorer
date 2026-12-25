@@ -1,0 +1,46 @@
+viewport:
+  width_px: 1280
+  height_px: 800
+layout:
+  view_mode: list
+  sidebar_forced_open: false
+  sidebar_width_px: 190
+  sidebar_visible: true
+  grid_columns: 9
+  dialog_width_px: 820
+  dialog_height_px: 640
+  visible_columns:
+    - name
+    - kind
+    - size
+    - modified
+primary_pane:
+  cwd: "/work/project"
+  show_hidden: false
+  sort: name:asc
+  name_filter: null
+  total_entries: 8
+  visible_entries: 7
+  rows:
+    - { name: "docs", kind: folder, size: "-", selected: false }
+    - { name: "src", kind: folder, size: "-", selected: false }
+    - { name: "banner.png", kind: image, size: "512.0 K", selected: true }
+    - { name: "latest-link", kind: symlink, size: "0 B", selected: false }
+    - { name: "main.rs", kind: code, size: "4.0 K", selected: true }
+    - { name: "notes.md", kind: text, size: "1.5 K", selected: false }
+    - { name: "release.tar.gz", kind: archive, size: "2.0 M", selected: false }
+dual_pane:
+  enabled: true
+  active_side: "左ペイン"
+  transfer_arrow: "→"
+  inactive_cwd: "/work/archive"
+  inactive_visible_entries: 2
+status_bar:
+  status_text: "準備完了"
+  selection_text: "2 件選択"
+  multi_selection_summary: "合計 516.0 K"
+  visible_secondary_slots:
+    - hidden_count
+    - undo_count
+    - version
+    - watch

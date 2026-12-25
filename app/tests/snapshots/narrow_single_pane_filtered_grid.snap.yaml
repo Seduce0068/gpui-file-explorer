@@ -1,0 +1,36 @@
+viewport:
+  width_px: 390
+  height_px: 844
+layout:
+  view_mode: grid
+  sidebar_forced_open: false
+  sidebar_width_px: 0
+  sidebar_visible: false
+  grid_columns: 3
+  dialog_width_px: 358
+  dialog_height_px: 675
+  visible_columns:
+    - name
+    - kind
+    - size
+    - modified
+primary_pane:
+  cwd: "/work/project"
+  show_hidden: true
+  sort: size:desc
+  name_filter: "rs"
+  total_entries: 8
+  visible_entries: 1
+  rows:
+    - { name: "main.rs", kind: code, size: "4.0 K", selected: true }
+dual_pane:
+  enabled: false
+status_bar:
+  status_text: "ネットワーク共有先の再読み込みが遅延しているため一部の更新が待機中です — 再試行ボタンで最新状態を取得できます"
+  selection_text: "カーソル: main.rs"
+  multi_selection_summary: "合計 4.0 K"
+  visible_secondary_slots:
+    - hidden_count
+    - undo_count
+    - version
+    - watch
