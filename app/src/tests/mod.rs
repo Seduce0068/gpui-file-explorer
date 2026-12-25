@@ -3,7 +3,9 @@
 
 mod search_watch;
 mod settings_theme;
+mod tests_snapshots;
 mod ui_keymap;
+mod ui_snapshot;
 mod undo_trash;
 
 // Z14: the successful read must actually clear the held RESCAN_FAILED
