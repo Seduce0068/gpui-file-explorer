@@ -100,6 +100,12 @@ pub(crate) fn grid_columns_for_viewport(viewport: f32, sidebar_width: f32) -> us
     grid_columns_for_width(viewport - sidebar_width)
 }
 
+/// Icon-grid column count for the active pane in dual-pane mode. The active
+/// pane owns half of the width left after the sidebar and the 1px divider.
+pub(crate) fn dual_pane_grid_columns(viewport: f32, sidebar_width: f32) -> usize {
+    grid_columns_for_width(((viewport - sidebar_width - 1.0) / 2.0).max(0.0))
+}
+
 /// Icon-grid column count for the width left after the sidebar, folding the
 /// row padding and inter-cell gaps into `grid_columns`.
 pub(crate) fn grid_columns_for_width(content_width: f32) -> usize {
@@ -268,6 +274,34 @@ mod tests {
             grid_columns_for_viewport(1280.0, effective_sidebar_width(1280.0))
                 >= grid_columns_for_viewport(390.0, effective_sidebar_width(390.0))
         );
+    }
+
+    #[test]
+    fn dual_pane_grid_columns_use_half_of_the_post_sidebar_width() {
+        let viewport = 1280.0;
+        let sidebar = SIDEBAR_WIDTH_PX;
+        let expected_content = (viewport - sidebar - 1.0) / 2.0;
+        assert_eq!(expected_content, 544.5);
+        assert_eq!(
+            dual_pane_grid_columns(viewport, sidebar),
+            grid_columns_for_width(expected_content)
+        );
+        assert_eq!(dual_pane_grid_columns(viewport, sidebar), 4);
+        assert!(
+            dual_pane_grid_columns(viewport, sidebar)
+                < grid_columns_for_viewport(viewport, sidebar)
+        );
+        // Narrow viewports with the sidebar collapsed still split the content.
+        assert_eq!(
+            dual_pane_grid_columns(390.0, 0.0),
+            grid_columns_for_width((390.0 - 1.0) / 2.0)
+        );
+        // Degenerate widths clamp the half-width to zero before column rounding.
+        assert_eq!(
+            dual_pane_grid_columns(0.0, SIDEBAR_WIDTH_PX),
+            grid_columns_for_width(0.0)
+        );
+        assert_eq!(dual_pane_grid_columns(0.0, SIDEBAR_WIDTH_PX), 1);
     }
 
     #[test]

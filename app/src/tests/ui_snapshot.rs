@@ -6,8 +6,10 @@
 //! dual-pane, and status-bar helpers so UI regressions are caught by headless
 //! `cargo test` in milliseconds without requiring a live GPUI window.
 
+use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gfe_core::model::{human_size, Entry, SortOrder};
 
@@ -15,13 +17,13 @@ use crate::column_prefs::{column_key, visible_columns};
 use crate::dual_pane::PaneSide;
 use crate::icons::{kind_for_entry, FileKind};
 use crate::layout::{
-    effective_dialog_height, effective_dialog_width, grid_columns_for_viewport,
-    resolved_sidebar_width,
+    dual_pane_grid_columns, effective_dialog_height, effective_dialog_width,
+    grid_columns_for_viewport, resolved_sidebar_width,
 };
 use crate::list_ops::directory_view_entries;
 use crate::settings::ColumnPrefs;
 use crate::status_format::{
-    format_multi_selection_summary, selection_status_text, visible_secondary_slots, SecondarySlot,
+    format_multi_selection_summary, format_selection_status, visible_secondary_slots, SecondarySlot,
 };
 
 /// Active view presentation mode captured in a semantic UI snapshot.
@@ -90,16 +92,45 @@ fn secondary_slot_name(slot: SecondarySlot) -> &'static str {
     }
 }
 
-fn yaml_quote(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
+pub(super) fn yaml_quote(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len() + 2);
+    escaped.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            '\0' => escaped.push_str("\\0"),
+            '\u{08}' => escaped.push_str("\\b"),
+            '\u{0c}' => escaped.push_str("\\f"),
+            '\u{0b}' => escaped.push_str("\\v"),
+            '\u{1b}' => escaped.push_str("\\e"),
+            ch if ch.is_control() => {
+                let code = ch as u32;
+                if code <= 0xFF {
+                    let _ = write!(escaped, "\\x{code:02X}");
+                } else {
+                    let _ = write!(escaped, "\\u{code:04X}");
+                }
+            }
+            ch => escaped.push(ch),
+        }
+    }
+    escaped.push('"');
+    escaped
 }
 
 /// Renders an [`ExplorerSnapshotInput`] into canonical YAML by invoking the
 /// production layout, listing, icon, and status helpers directly.
 pub(super) fn render_semantic_snapshot(input: &ExplorerSnapshotInput) -> String {
     let sidebar_width = resolved_sidebar_width(input.viewport_width, input.sidebar_forced_open);
-    let grid_cols = grid_columns_for_viewport(input.viewport_width, sidebar_width);
+    let grid_cols = if input.secondary_pane.is_some() {
+        dual_pane_grid_columns(input.viewport_width, sidebar_width)
+    } else {
+        grid_columns_for_viewport(input.viewport_width, sidebar_width)
+    };
     let dialog_width = effective_dialog_width(input.dialog_requested_width, input.viewport_width);
     let dialog_height = effective_dialog_height(input.viewport_height);
     let columns = visible_columns(&input.column_prefs);
@@ -119,12 +150,17 @@ pub(super) fn render_semantic_snapshot(input: &ExplorerSnapshotInput) -> String 
     } else {
         None
     };
-    let selection_text = selection_status_text(
+    let multi_summary = if selected_entries.len() >= 2 {
+        format_multi_selection_summary(selected_entries.iter().copied())
+    } else {
+        None
+    };
+    let selection_text = format_selection_status(
         selected_entries.len(),
         selection_detail,
+        multi_summary.as_deref(),
         input.selection_implicit,
     );
-    let multi_summary = format_multi_selection_summary(selected_entries.iter().copied());
     let secondary_slots = visible_secondary_slots(input.status_text);
 
     let mut out = String::new();
@@ -234,17 +270,80 @@ pub(super) fn render_semantic_snapshot(input: &ExplorerSnapshotInput) -> String 
     out
 }
 
+pub(super) fn snapshot_update_mode(
+    update: Option<&OsStr>,
+    ci_present: bool,
+) -> Result<bool, String> {
+    if update != Some(OsStr::new("1")) {
+        return Ok(false);
+    }
+    if ci_present {
+        return Err(
+            "refusing to update UI snapshots with UPDATE_SNAPSHOTS=1 while CI is set; \
+             regenerate snapshots locally and commit the result"
+                .to_string(),
+        );
+    }
+    Ok(true)
+}
+
+pub(super) fn validate_snapshot_name(name: &str) -> Result<(), String> {
+    let mut components = Path::new(name).components();
+    let is_single_normal =
+        matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
+    if !is_single_normal || name.contains('/') || name.contains('\\') {
+        return Err(format!(
+            "invalid snapshot name `{name}`: expected a single path component"
+        ));
+    }
+    Ok(())
+}
+
+static SNAPSHOT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn write_snapshot_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("snapshot path has no parent: {}", path.display()),
+        )
+    })?;
+    let file_name = path.file_name().and_then(OsStr::to_str).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("snapshot path has no file name: {}", path.display()),
+        )
+    })?;
+    std::fs::create_dir_all(parent)?;
+    let seq = SNAPSHOT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp_path = parent.join(format!(".{file_name}.tmp-{}-{seq}", std::process::id()));
+    let result = (|| {
+        std::fs::write(&temp_path, contents)?;
+        std::fs::rename(&temp_path, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    result
+}
+
 /// Compares `actual` against `app/tests/snapshots/<name>.snap.yaml`.
 ///
 /// When `UPDATE_SNAPSHOTS=1` is set in the environment, writes `actual` to the
-/// snapshot file instead of failing.
+/// snapshot file instead of failing. Updates are refused when `CI` is present.
 pub(super) fn assert_semantic_snapshot(name: &str, actual: &str) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots");
+    validate_snapshot_name(name).unwrap_or_else(|err| panic!("{err}"));
+    let update = snapshot_update_mode(
+        std::env::var_os("UPDATE_SNAPSHOTS").as_deref(),
+        std::env::var_os("CI").is_some(),
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
     let path = dir.join(format!("{name}.snap.yaml"));
 
-    if std::env::var("UPDATE_SNAPSHOTS").as_deref() == Ok("1") {
-        std::fs::create_dir_all(&dir).expect("create snapshot directory");
-        std::fs::write(&path, actual).expect("write snapshot file");
+    if update {
+        write_snapshot_atomic(&path, actual)
+            .unwrap_or_else(|err| panic!("write snapshot {}: {err}", path.display()));
         return;
     }
 

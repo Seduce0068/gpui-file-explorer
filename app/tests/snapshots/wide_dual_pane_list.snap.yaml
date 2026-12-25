@@ -6,7 +6,7 @@ layout:
   sidebar_forced_open: false
   sidebar_width_px: 190
   sidebar_visible: true
-  grid_columns: 9
+  grid_columns: 4
   dialog_width_px: 820
   dialog_height_px: 640
   visible_columns:
@@ -37,7 +37,7 @@ dual_pane:
   inactive_visible_entries: 2
 status_bar:
   status_text: "準備完了"
-  selection_text: "2 件選択"
+  selection_text: "2 件選択（合計 516.0 K）"
   multi_selection_summary: "合計 516.0 K"
   visible_secondary_slots:
     - hidden_count

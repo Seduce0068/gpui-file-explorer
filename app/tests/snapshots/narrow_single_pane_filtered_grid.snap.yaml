@@ -28,7 +28,7 @@ dual_pane:
 status_bar:
   status_text: "ネットワーク共有先の再読み込みが遅延しているため一部の更新が待機中です — 再試行ボタンで最新状態を取得できます"
   selection_text: "カーソル: main.rs"
-  multi_selection_summary: "合計 4.0 K"
+  multi_selection_summary: null
   visible_secondary_slots:
     - hidden_count
     - undo_count
