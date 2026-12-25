@@ -688,12 +688,11 @@ impl Render for Explorer {
         // render below actually draws (Ctrl+B can force it open on a narrow
         // viewport). Without this the grid would overflow behind the sidebar.
         let sidebar_width = resolved_sidebar_width(viewport_width, self.sidebar_forced_open);
-        let grid_viewport_width = if self.is_dual_pane() {
-            sidebar_width + ((viewport_width - sidebar_width - 1.0) / 2.0).max(0.0)
+        let columns = if self.is_dual_pane() {
+            dual_pane_grid_columns(viewport_width, sidebar_width)
         } else {
-            viewport_width
+            grid_columns_for_viewport(viewport_width, sidebar_width)
         };
-        let columns = grid_columns_for_viewport(grid_viewport_width, sidebar_width);
         self.grid_column_count = columns;
         let item_count = if grid_mode {
             grid_row_count(self.entries.len(), columns)
