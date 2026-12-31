@@ -115,8 +115,8 @@ fmt / clippy は同ワークフローが `rustfmt` / `clippy` コンポーネン
 | [packaging/linux/](packaging/linux/) | Linux DEB ビルド（`build-deb.sh`、`.desktop`、hicolor アイコン）。root 不要・ホストへインストールしない |
 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | 個人リポジトリ共通の Rust ゲート（`Seduce0068/workflows` の rust-gates をコミット SHA で pin）へ委譲。`app/` に加え `extra_gates` で release build/test、core の check と wasm32 check、win32 の check/test/clippy、poc の fmt/check/test/clippy、`gfe-win32` の `-D clippy::undocumented_unsafe_blocks` clippy を含む |
 
-> `notes/` は元の開発ワークスペース（`work/gpui-file-explorer/`）で作成した調査記録です。
-> 一部に `work/gpui-file-explorer/...` や `security-review/Argus`（リポジトリ外）への参照が残っています。
+> `notes/` は開発時に作成した調査記録です。
+> 一部に当時のローカル作業ディレクトリ名や、このリポジトリ外のレビュー資料への参照が残っています。
 
 ## 試作の検証結果（2026-11-11 実機 / テスト数は 2026-11-21 更新）
 
