@@ -15,10 +15,35 @@
 //! no-op fallback keeps the rest of the app compiling with the trash view
 //! simply unavailable.
 
+use std::ffi::OsString;
+use std::path::PathBuf;
+
 pub use gfe_core::trash_view::{
     entries_from_items, items_for_paths, original_parent_for_path, partition_restore_ids,
     record_ids, TrashItem,
 };
+
+fn restore_by_id_with<L, R>(
+    entries: &[(PathBuf, OsString)],
+    list_fn: L,
+    restore_fn: R,
+) -> Result<(usize, usize), String>
+where
+    L: FnOnce() -> Result<Vec<TrashItem>, String>,
+    R: FnOnce(Vec<TrashItem>) -> Result<(), String>,
+{
+    if entries.is_empty() {
+        return Ok((0, 0));
+    }
+    let items = list_fn()?;
+    let ids: Vec<OsString> = entries.iter().map(|(_path, id)| id.clone()).collect();
+    let (to_restore, missing) = partition_restore_ids(&items, &ids);
+    let restored = to_restore.len();
+    if restored > 0 {
+        restore_fn(to_restore)?;
+    }
+    Ok((restored, missing))
+}
 
 /// Mirrors `trash` 5.x's `os_limited` cfg: `target_os = "windows"` or
 /// `all(unix, not(macos), not(ios), not(android), feature = "freedesktop")`.
@@ -37,7 +62,7 @@ mod platform {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
-    use super::TrashItem;
+    use super::{restore_by_id_with, TrashItem};
 
     fn from_platform_item(item: trash::TrashItem) -> TrashItem {
         TrashItem {
@@ -81,14 +106,7 @@ mod platform {
     /// trash id are compared exactly instead of being collapsed by a lossy
     /// conversion.
     pub fn restore_by_id(entries: &[(PathBuf, OsString)]) -> Result<(usize, usize), String> {
-        let items = list()?;
-        let ids: Vec<OsString> = entries.iter().map(|(_path, id)| id.clone()).collect();
-        let (to_restore, missing) = super::partition_restore_ids(&items, &ids);
-        let restored = to_restore.len();
-        if restored > 0 {
-            restore(to_restore)?;
-        }
-        Ok((restored, missing))
+        restore_by_id_with(entries, list, restore)
     }
 }
 
@@ -131,29 +149,67 @@ pub use platform::{delete, list, restore, restore_by_id};
 
 #[cfg(test)]
 mod restore_by_id_tests {
-    use super::restore_by_id;
+    use super::{restore_by_id, restore_by_id_with, TrashItem};
     use std::ffi::OsString;
+    use std::path::PathBuf;
 
-    #[test]
-    fn unknown_ids_are_reported_as_missing() {
-        // A non-existent id must not restore anything and must not error.
-        let result = restore_by_id(&[(
-            std::path::PathBuf::from("/definitely/not/in/trash.txt"),
-            OsString::from("definitely-not-a-real-trash-id"),
-        )]);
-        // A system without a usable trash directory is acceptable in CI.
-        if let Ok((restored, missing)) = result {
-            assert_eq!(restored, 0);
-            assert_eq!(missing, 1);
+    fn sample_item(id: &str, name: &str) -> TrashItem {
+        TrashItem {
+            id: OsString::from(id),
+            name: OsString::from(name),
+            original_parent: PathBuf::from("/tmp/original"),
+            time_deleted: 1_700_000_000,
         }
     }
 
     #[test]
+    fn unknown_ids_are_reported_as_missing() {
+        // A non-existent id must report as missing without invoking OS restore.
+        let result = restore_by_id_with(
+            &[(
+                PathBuf::from("/definitely/not/in/trash.txt"),
+                OsString::from("definitely-not-a-real-trash-id"),
+            )],
+            || Ok(vec![sample_item("other-id", "other.txt")]),
+            |_items| panic!("restore must not be called when no trash ids match"),
+        );
+        assert_eq!(result, Ok((0, 1)));
+    }
+
+    #[test]
     fn empty_input_is_a_noop() {
-        let result = restore_by_id(&[]);
-        if let Ok((restored, missing)) = result {
-            assert_eq!(restored, 0);
-            assert_eq!(missing, 0);
-        }
+        // Empty input short-circuits before touching OS trash directories.
+        assert_eq!(restore_by_id(&[]), Ok((0, 0)));
+    }
+
+    #[test]
+    fn list_error_is_propagated() {
+        let result = restore_by_id_with(
+            &[(PathBuf::from("/tmp/a.txt"), OsString::from("id-a"))],
+            || Err("trash directory unavailable".to_string()),
+            |_items| panic!("restore must not be called when listing fails"),
+        );
+        assert_eq!(result, Err("trash directory unavailable".to_string()));
+    }
+
+    #[test]
+    fn matching_ids_are_passed_to_restore() {
+        let mut restored_ids = Vec::new();
+        let result = restore_by_id_with(
+            &[
+                (PathBuf::from("/tmp/a.txt"), OsString::from("id-a")),
+                (
+                    PathBuf::from("/tmp/missing.txt"),
+                    OsString::from("id-missing"),
+                ),
+            ],
+            || Ok(vec![sample_item("id-a", "a.txt")]),
+            |items| {
+                restored_ids.extend(items.into_iter().map(|item| item.id));
+                Ok(())
+            },
+        );
+        assert_eq!(result, Ok((1, 1)));
+        assert_eq!(restored_ids, vec![OsString::from("id-a")]);
     }
 }
